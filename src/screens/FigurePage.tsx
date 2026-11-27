@@ -9,6 +9,7 @@ import { Button, Card, Notice } from '../components/ui'
 import { useData } from '../data/store'
 import { BUCKET_SHORT, BUCKETS, type Figure, type Release } from '../data/types'
 import type { Entry, Partner } from '../lib/catalogue/build'
+import { ageLabel } from '../lib/listings/check'
 import { formatCents, formatCentsOrUnknown } from '../lib/money'
 
 /** Everything about one figure (or one release's sealed blind boxes). */
@@ -42,7 +43,7 @@ export function FigurePage() {
     <div className="space-y-4" key={entry.key}>
       <div>
         <Link to={back} className="inline-flex min-h-11 items-center text-sm font-semibold text-accent">
-          ‹ {back.startsWith('/collections') ? 'Collections' : 'Catalogue'}
+          ‹ {back.startsWith('/collections') ? 'Collections' : back.startsWith('/not-listed') ? 'Not listed' : back.startsWith('/listing') ? 'Listings' : 'Catalogue'}
         </Link>
         <h1 className="text-2xl font-bold tracking-tight">
           {entry.kind === 'sealed' ? 'Sealed blind box' : entry.title} {entry.kind === 'sealed' ? null : <VariantChip variant={entry.variant} />}
@@ -125,24 +126,32 @@ export function FigurePage() {
           ) : (
             <ul className="mt-2 divide-y divide-line">
               {entry.live.map((view) => (
-                <li key={view.listing.id} className="py-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Chip tone="good">{view.platform}</Chip>
-                    {view.isSet ? <Chip>Set</Chip> : null}
-                    {view.listing.quantity > 1 ? <Chip>Quantity {view.listing.quantity}</Chip> : null}
-                    {view.listing.needs_review ? <Chip tone="warn">To review</Chip> : null}
-                    <span className="font-semibold tabular-nums">{formatCentsOrUnknown(view.listing.price_cents, 'No price')}</span>
-                  </div>
-                  {view.listing.title ? <p className="mt-0.5 text-sm text-ink-2">{view.listing.title}</p> : null}
-                  <p className="text-sm text-ink-3">
-                    {view.listing.listed_on ? `Listed ${view.listing.listed_on}` : 'Date listed not recorded'}
-                    {view.listing.external_id ? ` · ${view.platform} number ${view.listing.external_id}` : ''}
-                  </p>
+                <li key={view.listing.id}>
+                  <Link to={`/listing/${encodeURIComponent(view.listing.id)}`} state={{ back: `/figure/${encodeURIComponent(entry.key)}` }} className="block py-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Chip tone="good">{view.platform}</Chip>
+                      {view.isSet ? <Chip>Set</Chip> : null}
+                      {view.listing.quantity > 1 ? <Chip>Quantity {view.listing.quantity}</Chip> : null}
+                      {view.listing.needs_review ? <Chip tone="warn">To review</Chip> : null}
+                      <span className="font-semibold tabular-nums">{formatCentsOrUnknown(view.listing.price_cents, 'No price')}</span>
+                    </div>
+                    {view.listing.title ? <p className="mt-0.5 text-sm text-ink-2">{view.listing.title}</p> : null}
+                    <p className="text-sm text-ink-2">
+                      {ageLabel(view.listing.listed_on)}
+                      {view.listing.external_id ? ` · ${view.platform} number ${view.listing.external_id}` : ''}
+                    </p>
+                  </Link>
                 </li>
               ))}
             </ul>
           )}
-          <p className="mt-2 text-sm text-ink-3">Creating and editing listings arrives in the next stage.</p>
+          <Link
+            to={`/listing/new?figure=${encodeURIComponent(entry.key)}`}
+            state={{ back: `/figure/${encodeURIComponent(entry.key)}` }}
+            className="mt-2 inline-flex min-h-11 items-center rounded-xl border border-line bg-surface px-3 font-semibold"
+          >
+            Create a listing for this figure
+          </Link>
         </Card>
       ) : null}
 

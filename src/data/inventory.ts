@@ -11,6 +11,9 @@ import type { Db } from './types'
 
 const PAGE = 1000
 
+export const LISTING_COLUMNS =
+  'id, code, platform_id, status, title, price_cents, floor_cents, quantity, external_id, url, listed_on, ended_on, reminder_on, reminder_note, note, needs_review'
+
 type Options = { optional?: boolean }
 
 /** Reads every row of a table, a page at a time (the database hands back at most 1,000 rows per request). */
@@ -76,7 +79,7 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     fetchAll<Db['listings'][number]>(
       client,
       'listings',
-      'id, code, platform_id, status, title, price_cents, floor_cents, quantity, external_id, url, listed_on, note, needs_review',
+      LISTING_COLUMNS,
       ['id'],
     ),
     fetchAll<Db['listingFigures'][number]>(client, 'listing_figures', 'listing_id, figure_id, position', ['listing_id', 'figure_id']),

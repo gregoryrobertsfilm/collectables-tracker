@@ -82,6 +82,9 @@ export type Listing = {
   external_id: string | null
   url: string | null
   listed_on: string | null
+  ended_on: string | null
+  reminder_on: string | null
+  reminder_note: string | null
   note: string | null
   needs_review: boolean
 }

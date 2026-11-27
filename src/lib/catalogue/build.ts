@@ -80,6 +80,8 @@ export type Entry = {
 export type Catalogue = {
   entries: Entry[]
   byKey: Map<string, Entry>
+  /** Every listing, whatever its status (drafts and ended ones included). */
+  listings: ListingView[]
   /** Every value that can be filtered on, with how many entries carry it. */
   facets: Facets
 }
@@ -129,18 +131,17 @@ export function buildCatalogue(db: Db): Catalogue {
     (row) => row.listing_id,
     (row) => row.copy_id,
   )
-  const liveListings: ListingView[] = db.listings
-    .filter((listing) => listing.status === 'live')
-    .map((listing) => {
-      const figureIds = figuresOfListing.get(listing.id) ?? []
-      return {
-        listing,
-        platform: platformName.get(listing.platform_id) ?? 'Unknown',
-        figureIds,
-        copyIds: copiesOfListing.get(listing.id) ?? [],
-        isSet: figureIds.length > 1,
-      }
-    })
+  const allListings: ListingView[] = db.listings.map((listing) => {
+    const figureIds = figuresOfListing.get(listing.id) ?? []
+    return {
+      listing,
+      platform: platformName.get(listing.platform_id) ?? 'Unknown',
+      figureIds,
+      copyIds: copiesOfListing.get(listing.id) ?? [],
+      isSet: figureIds.length > 1,
+    }
+  })
+  const liveListings = allListings.filter((view) => view.listing.status === 'live')
   const liveByFigure = new Map<string, ListingView[]>()
   const liveByCopy = new Map<string, ListingView[]>()
   for (const view of liveListings) {
@@ -281,7 +282,7 @@ export function buildCatalogue(db: Db): Catalogue {
   }
 
   entries.sort(byEntryName)
-  return { entries, byKey: new Map(entries.map((e) => [e.key, e])), facets: buildFacets(entries) }
+  return { entries, byKey: new Map(entries.map((e) => [e.key, e])), listings: allListings, facets: buildFacets(entries) }
 }
 
 /**

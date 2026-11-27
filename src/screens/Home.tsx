@@ -12,6 +12,7 @@ export function Home() {
   const { email } = useAuth()
   const data = useData()
   const { reload } = data
+  const toReview = data.catalogue.listings.filter((view) => view.listing.needs_review && view.listing.status === 'live').length
   const state = data.status === 'ready' ? { status: 'ready' as const, stats: data.stats, isEmpty: data.isEmpty } : data.status === 'error' ? { status: 'error' as const, message: data.error ?? 'Could not load your data.' } : { status: 'loading' as const }
 
   return (
@@ -59,12 +60,23 @@ export function Home() {
             <Tile label="Units on a live listing" value={state.stats.listedUnits} />
             <Tile label="For sale, not listed" value={state.stats.forSaleNotListed} />
           </div>
+          {toReview > 0 ? (
+            <Notice tone="warn">
+              {toReview} Vinted {toReview === 1 ? 'listing needs' : 'listings need'} a quick check, because they came from screenshots.{' '}
+              <Link to="/listings/review" className="font-bold underline">
+                Review them
+              </Link>
+            </Notice>
+          ) : null}
           <div className="grid grid-cols-2 gap-3">
             <Link to="/catalogue" className="flex min-h-14 items-center justify-center rounded-2xl bg-accent px-4 text-center font-semibold text-accent-ink">
               Browse the catalogue
             </Link>
-            <Link to="/catalogue?f=listed%3Ano" className="flex min-h-14 items-center justify-center rounded-2xl border border-line bg-surface px-4 text-center font-semibold">
+            <Link to="/not-listed" className="flex min-h-14 items-center justify-center rounded-2xl border border-line bg-surface px-4 text-center font-semibold">
               What still needs listing
+            </Link>
+            <Link to="/listing/new" state={{ back: '/' }} className="flex min-h-14 items-center justify-center rounded-2xl border border-line bg-surface px-4 text-center font-semibold">
+              Create listing
             </Link>
             <Link to="/add" className="flex min-h-14 items-center justify-center rounded-2xl border border-line bg-surface px-4 text-center font-semibold">
               Add copies

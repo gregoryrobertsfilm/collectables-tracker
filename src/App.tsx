@@ -14,6 +14,11 @@ import { DataCheck } from './screens/DataCheck'
 import { FigurePage } from './screens/FigurePage'
 import { Home } from './screens/Home'
 import { Import } from './screens/Import'
+import { ListingForm } from './screens/ListingForm'
+import { ListingReview } from './screens/ListingReview'
+import { Listings } from './screens/Listings'
+import { More } from './screens/More'
+import { NotListed } from './screens/NotListed'
 import { Login } from './screens/Login'
 import { NotConnected } from './screens/NotConnected'
 import { SetNewPassword } from './screens/SetNewPassword'
@@ -58,6 +63,12 @@ function AuthGate() {
               <Route path="collections" element={<Navigate to="/collections/greg" replace />} />
               <Route path="collections/:who" element={<Loaded><Collections /></Loaded>} />
               <Route path="add" element={<Loaded><AddCopies /></Loaded>} />
+              <Route path="listings" element={<Loaded><Listings /></Loaded>} />
+              <Route path="listings/review" element={<Loaded><ListingReview /></Loaded>} />
+              <Route path="listing/new" element={<Loaded><ListingForm /></Loaded>} />
+              <Route path="listing/:id" element={<Loaded><ListingForm /></Loaded>} />
+              <Route path="not-listed" element={<Loaded><NotListed /></Loaded>} />
+              <Route path="more" element={<More />} />
               <Route path="settings" element={<Settings />} />
               <Route path="import" element={<Import />} />
               <Route path="check" element={<DataCheck />} />

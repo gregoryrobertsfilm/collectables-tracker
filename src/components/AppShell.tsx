@@ -8,17 +8,19 @@ import { UpdateBanner } from './update'
  * the main navigation. On a phone the navigation sits at the bottom within thumb reach; on
  * a computer it moves to the top. New sections are added to NAV as each stage is built.
  */
-const NAV = [
+type NavItem = { to: string; label: string; icon: () => ReactNode; end: boolean; match?: string[] }
+// "match" lists every address that belongs under a tab, so the tab stays lit on those screens.
+const NAV: NavItem[] = [
   { to: '/', label: 'Home', icon: HomeIcon, end: true },
-  { to: '/catalogue', label: 'Catalogue', icon: ListIcon, end: false },
-  { to: '/collections/greg', label: 'Collections', icon: HeartIcon, end: false, match: '/collections' },
+  { to: '/catalogue', label: 'Catalogue', icon: ListIcon, end: false, match: ['/catalogue', '/figure'] },
+  { to: '/listings', label: 'Listings', icon: TagIcon, end: false, match: ['/listing', '/not-listed'] },
   { to: '/add', label: 'Add', icon: PlusIcon, end: false },
-  { to: '/settings', label: 'Settings', icon: GearIcon, end: false },
+  { to: '/more', label: 'More', icon: MoreIcon, end: false, match: ['/more', '/collections', '/settings', '/import', '/check'] },
 ]
 
 export function AppShell() {
   const { pathname } = useLocation()
-  const isActive = (item: (typeof NAV)[number]) => (item.end ? pathname === item.to : pathname.startsWith(item.match ?? item.to))
+  const isActive = (item: NavItem) => (item.end ? pathname === item.to : (item.match ?? [item.to]).some((prefix) => pathname.startsWith(prefix)))
 
   // A new screen always opens at its top. (Changing only the search or filters keeps your place.)
   useEffect(() => {
@@ -155,10 +157,19 @@ function ListIcon() {
   )
 }
 
-function HeartIcon() {
+function TagIcon() {
   return (
     <Icon>
-      <path d="M20.8 5.6a5 5 0 0 0-7.1 0L12 7.300l-1.700-1.700a5 5 0 0 0-7.100 7.100L12 21.500l8.800-8.800a5 5 0 0 0 0-7.100Z" />
+      <path d="M20.6 13.4 13.400 20.600a2 2 0 0 1-2.800 0L3 13V4h9l8.600 8.600a.600.600 0 0 1 0 .800Z" />
+      <path d="M7.500 8h.010" />
+    </Icon>
+  )
+}
+
+function MoreIcon() {
+  return (
+    <Icon>
+      <path d="M5 12h.010M12 12h.010M19 12h.010" />
     </Icon>
   )
 }
@@ -168,15 +179,6 @@ function PlusIcon() {
     <Icon>
       <circle cx="12" cy="12" r="9" />
       <path d="M12 8v8M8 12h8" />
-    </Icon>
-  )
-}
-
-function GearIcon() {
-  return (
-    <Icon>
-      <circle cx="12" cy="12" r="3" />
-      <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" />
     </Icon>
   )
 }

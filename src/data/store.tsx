@@ -4,8 +4,24 @@ import { buildCatalogue, type Catalogue } from '../lib/catalogue/build'
 import { nextCodes } from '../lib/codes'
 import { computeStats, type Stats } from '../lib/inventory/stats'
 import { supabase } from '../lib/supabase'
-import { DataError, friendlyDataError, loadAll, snapshotFromDb } from './inventory'
-import { EMPTY_DB, type Bucket, type Copy, type CopyStatus, type Db, type Figure, type Release, type SavedFilter, type StorageLocation, type Tag } from './types'
+import { DataError, friendlyDataError, LISTING_COLUMNS, loadAll, snapshotFromDb } from './inventory'
+import {
+  EMPTY_DB,
+  type Bucket,
+  type Copy,
+  type CopyStatus,
+  type Db,
+  type Figure,
+  type Listing,
+  type ListingCopy,
+  type ListingFigure,
+  type ListingStatus,
+  type Platform,
+  type Release,
+  type SavedFilter,
+  type StorageLocation,
+  type Tag,
+} from './types'
 
 /**
  * The app's memory. Everything is loaded once after sign-in and kept here, so every
@@ -59,7 +75,46 @@ export type NewRelease = {
   figures: Array<{ name: string; variant: string }>
 }
 
+/** A listing as the listing form hands it over. Amounts are whole cents; dates are YYYY-MM-DD or null. */
+/** Everything about a listing that the app can set. */
+export type ListingFields = {
+  platform_id: string
+  status: ListingStatus
+  title: string | null
+  price_cents: number | null
+  floor_cents: number | null
+  quantity: number
+  external_id: string | null
+  url: string | null
+  listed_on: string | null
+  ended_on: string | null
+  reminder_on: string | null
+  reminder_note: string | null
+  note: string | null
+  needs_review: boolean
+  figure_ids: string[]
+  /** Specific copies attached to the listing, if it matters which ones. */
+  copy_ids: string[]
+}
+
+/**
+ * A new listing. new_id is an ID the form makes up once; saving twice with the same one
+ * (a retry after a dropped connection) creates the listing only once.
+ */
+export type NewListing = ListingFields & { new_id: string }
+
+/** A change to a listing: only the fields given are written. add_copy_ids attaches more copies without touching the others. */
+export type ListingPatch = Partial<ListingFields> & { add_copy_ids?: string[] }
+
 export type Actions = {
+  /** Creates or changes a listing with its figures and attached copies, all or nothing. Returns its id. */
+  createListing: (input: NewListing) => Promise<string>
+  /** Changes a listing. Only the fields given are written, so older data on this device cannot undo a change made elsewhere. */
+  updateListing: (id: string, patch: ListingPatch) => Promise<void>
+  /** Removes a listing that was only ever a draft. */
+  deleteDraftListing: (id: string) => Promise<void>
+  /** Adds a selling site (Whatnot, Mercari ...) to the list, or returns the one that exists. */
+  addPlatform: (name: string) => Promise<Platform>
   /** Changes one copy. Only the fields given are written. */
   updateCopy: (id: string, patch: CopyPatch) => Promise<void>
   /** Makes the same change to several copies at once. */
@@ -238,12 +293,105 @@ export function DataProvider({ children }: { children: ReactNode }) {
       if (!problem) setDb((now) => ({ ...now, tags: now.tags.filter((t) => t.id !== tag.id) }))
     }
 
+    /** Reads one listing back from the database (with its figures and copies) into memory. */
+    async function pullListing(id: string) {
+      const [listing, figures, copies] = await Promise.all([
+        client().from('listings').select(LISTING_COLUMNS).eq('id', id).maybeSingle(),
+        client().from('listing_figures').select('listing_id, figure_id, position').eq('listing_id', id),
+        client().from('listing_copies').select('listing_id, copy_id').eq('listing_id', id).order('copy_id'),
+      ])
+      if (listing.error) fail(listing.error)
+      if (figures.error) fail(figures.error)
+      if (copies.error) fail(copies.error)
+      const row = listing.data as Listing | null
+      setDb((current) => ({
+        ...current,
+        listings: row ? [...current.listings.filter((l) => l.id !== id), row] : current.listings.filter((l) => l.id !== id),
+        listingFigures: [...current.listingFigures.filter((f) => f.listing_id !== id), ...((figures.data ?? []) as ListingFigure[])],
+        listingCopies: [...current.listingCopies.filter((c) => c.listing_id !== id), ...((copies.data ?? []) as ListingCopy[])],
+      }))
+    }
+
+    /**
+     * After a save that worked: bring memory up to date. If this read fails (the signal
+     * dropped at that moment) the save still happened, so it must not be reported as a
+     * failure; memory is marked as behind and catches up at the next refresh.
+     */
+    async function pullSaved(id: string) {
+      try {
+        await pullListing(id)
+      } catch {
+        loadedAt.current = 1
+        await refresh().catch(() => {})
+      }
+    }
+
     const replaceCopies = (saved: Copy[]) => {
       const byId = new Map(saved.map((copy) => [copy.id, copy]))
       setDb((current) => ({ ...current, copies: current.copies.map((copy) => byId.get(copy.id) ?? copy) }))
     }
 
     return {
+      async createListing(input) {
+        if (input.figure_ids.length === 0) throw new DataError('Choose at least one figure for the listing.', null)
+        if (!Number.isInteger(input.quantity) || input.quantity < 1) throw new DataError('Quantity should be a whole number, 1 or more.', null)
+        if (!input.platform_id) throw new DataError('Choose which site the listing is on.', null)
+        const id = await withFreshCodes<string>(() => {
+          const code = nextCodes(
+            'L',
+            3,
+            latest.current.listings.map((l) => l.code),
+            1,
+          )[0]
+          return client().rpc('save_listing', { payload: { ...input, code } })
+        })
+        await pullSaved(id)
+        return id
+      },
+
+      async updateListing(id, patch) {
+        if (Object.keys(patch).length === 0) return
+        if (patch.figure_ids && patch.figure_ids.length === 0) throw new DataError('Choose at least one figure for the listing.', null)
+        if (patch.quantity !== undefined && (!Number.isInteger(patch.quantity) || patch.quantity < 1)) {
+          throw new DataError('Quantity should be a whole number, 1 or more.', null)
+        }
+        const { error: problem } = await client().rpc('save_listing', { payload: { ...patch, id } })
+        if (problem) fail(problem)
+        await pullSaved(id)
+      },
+
+      async deleteDraftListing(id) {
+        const { error: problem } = await client().rpc('delete_draft_listing', { listing: id })
+        if (problem) fail(problem)
+        setDb((current) => ({
+          ...current,
+          listings: current.listings.filter((l) => l.id !== id),
+          listingFigures: current.listingFigures.filter((f) => f.listing_id !== id),
+          listingCopies: current.listingCopies.filter((c) => c.listing_id !== id),
+        }))
+      },
+
+      async addPlatform(rawName) {
+        const name = rawName.trim().replace(/\s+/g, ' ')
+        if (!name) throw new DataError('The site needs a name.', null)
+        const find = () => latest.current.platforms.find((p) => p.name.toLowerCase() === name.toLowerCase())
+        const existing = find()
+        if (existing) return existing
+        const nextOrder = latest.current.platforms.reduce((max, p) => Math.max(max, p.sort_order), 0) + 1
+        const { data, error: problem } = await client().from('platforms').insert({ name, sort_order: nextOrder }).select('id, name, sort_order').single()
+        if (problem) {
+          if (problem.code === '23505') {
+            await refresh()
+            const now = find()
+            if (now) return now
+          }
+          fail(problem)
+        }
+        const saved = data as Platform
+        setDb((current) => ({ ...current, platforms: [...current.platforms, saved] }))
+        return saved
+      },
+
       async updateCopy(id, patch) {
         if (Object.keys(patch).length === 0) return
         const { data, error: problem } = await client().from('copies').update(patch).eq('id', id).select(COPY_COLUMNS).maybeSingle()
