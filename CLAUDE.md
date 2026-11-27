@@ -25,8 +25,9 @@ A private web app that is the single home for Greg's Thrilljoy PIX! figures (and
 10. Every change must be undoable: commit to git, push to the private GitHub repository.
 11. Run `npm run check` (lint + tests + build) before every deploy. Never deploy with a failing test. Deploy only with `npm run deploy:preview` / `npm run deploy:live`, never by calling wrangler directly.
 12. **At the start of every session, check the backups**: `git fetch origin backups` then `git log -1 --format=%cd origin/backups`. If the newest backup is more than two days old, tell Greg first and fix it before other work.
-13. **Keep his part tiny.** On 2026-11-26 he said the multi-step setup was exhausting and asked Claude to do it through his Chrome instead. Do everything possible for him (he is happy for Claude to use the Chrome extension on Supabase, GitHub and Cloudflare); design each step so what is left for him is one paste or one click; never hand him a list of manual steps when Claude could do them. Claude still may not type or handle passwords, keys or other secrets: for those, open the right page, fill in everything else, and leave him the single paste.
-14. Keep him informed during long jobs. He asked "What's going on?" when a session went quiet for a long stretch (2026-11-26).
+13. **Testing with real data:** Claude cannot sign in to the app (no password). When screens need checking with real data, show the app's sign-in page in the side panel (`npm run dev`, Browser pane at http://localhost:5173) and ask Greg to sign in there; that session then lets Claude click through everything. It is lost if he changes his password. Only make changes that can be undone straight away, and undo them.
+14. **Keep his part tiny.** On 2026-11-26 he said the multi-step setup was exhausting and asked Claude to do it through his Chrome instead. Do everything possible for him (he is happy for Claude to use the Chrome extension on Supabase, GitHub and Cloudflare); design each step so what is left for him is one paste or one click; never hand him a list of manual steps when Claude could do them. Claude still may not type or handle passwords, keys or other secrets: for those, open the right page, fill in everything else, and leave him the single paste.
+15. Keep him informed during long jobs. He asked "What's going on?" when a session went quiet for a long stretch (2026-11-26).
 
 ## Decisions already made (do not re-ask)
 
@@ -59,7 +60,7 @@ A private web app that is the single home for Greg's Thrilljoy PIX! figures (and
 | 1 | Questions, plan and data model | Done 2026-11-26 (Greg approved) |
 | 2 | Accounts and hosting: a live, login-protected app with nothing in it | **Done 2026-11-26.** Live at https://collectables-tracker.collectables-tracker.workers.dev. Greg signed in on his Mac and iPhone; password reset tested. Loose ends: confirm he added the home-screen icon; make sure the latest commits are uploaded to GitHub (`git status -sb`). |
 | 3 | Releases, figures, copies; import the starting data; prove the section 10 counts; **switch on the nightly backup** | **Done 2026-11-26.** Tables created and audited; Greg imported his spreadsheet and all 14 section 10 checks matched in the live database; live. Nightly locked backup running (first run succeeded 2026-11-27 07:02 UTC, `backups/2026/collectables-2026-11-27.tar.gz.enc`). Loose ends: a restore rehearsal has not been done; the one-time Vinted review screen is due in stage 5. |
-| 4 | Catalogue, search and tags. Figure page. Collections | Not started |
+| 4 | Catalogue, search and tags. Figure page. Collections. **Plus adding new copies, figures and releases** (Greg asked on 2026-11-26 to bring this forward from stage 6) | **On the preview address, waiting for Greg to try it.** Built, independently reviewed (48 confirmed findings fixed), tested by Claude against the real data with Greg's sign-in in the side panel; migration 0003 applied and audited. Not live yet. Not exercised for real: adding copies, adding a release or figure, Reveal, removing a copy (they cannot be undone, so Greg tries them). |
 | 5 | Listings, listed badge, double-listing warning, "Not listed" view | Not started |
 | 6 | Sales, mark sold, take-down tasks, home screen | Not started |
 | 7 | Purchases, expenses, money dashboard | Not started |
@@ -86,8 +87,9 @@ A private web app that is the single home for Greg's Thrilljoy PIX! figures (and
 | `index.html` | The single page. Holds the iPhone home-screen tags. |
 | `src/main.tsx`, `src/App.tsx` | Start-up, and the **AuthGate**: nothing behind the login is drawn without a session. |
 | `src/auth/` | Sign-in state (`AuthProvider`, `auth-context`), plain-language error messages (`messages`). |
-| `src/screens/` | One file per screen: `Login`, `SetNewPassword`, `NotConnected`, `Home`, `Settings`, `Import`, `DataCheck`. |
-| `src/components/` | `AppShell` (title bar + navigation), `ui` (buttons, fields, cards), `update` (new-version notice). |
+| `src/screens/` | One file per screen: `Login`, `SetNewPassword`, `NotConnected`, `Home`, `Catalogue`, `FigurePage` (also a release's sealed boxes), `Collections`, `AddCopies`, `Settings`, `Import`, `DataCheck`. |
+| `src/components/` | `AppShell` (title bar with the search box on every screen, navigation, scroll-to-top on each new screen), `ui` (buttons, fields, cards), `update` (new-version notice), `catalogue-ui` (tag links, chips, catalogue rows), `CopyCard` (one copy, a group of identical copies, the copy editor), `forms` (form pieces, storage picker, tag editor). |
+| `src/lib/catalogue/` | `build.ts` turns the tables into one entry per figure (plus one per release with sealed boxes), with counts, listings, sales and which copies are spoken for; `filter.ts` (filter groups, the address-bar form, applying a filter); `search.ts` (typo-tolerant search); `copies.ts`, `condition.ts`. Tested against the real spreadsheet in `catalogue.test.ts`. |
 | `src/lib/money.ts` | **All money maths.** Whole cents only. Fully tested. |
 | `src/lib/config.ts`, `src/lib/supabase.ts` | Reads and checks the two public Supabase values; the one shared database connection; password-reset link handling. |
 | `src/lib/build-guard.ts` | The build-time settings check described above. |
@@ -101,7 +103,7 @@ A private web app that is the single home for Greg's Thrilljoy PIX! figures (and
 | `supabase/migrations/` | Database structure as numbered SQL files. See "Changing the database structure". |
 | `src/lib/import/` | Reads a spreadsheet in the starting-data layout (`parse.ts`), the section 10 check table (`checks.ts`), the browser file reader (`read-xlsx.ts`). `starting-data.test.ts` reads Greg's real spreadsheet and must reproduce every section 10 number; it is skipped, with a warning, on a computer that does not have the file. |
 | `src/lib/inventory/stats.ts` | Works out all the at-a-glance numbers, including which for-sale copies are spoken for by listings. Runs on a spreadsheet and on the database alike. |
-| `src/data/` | The only place that talks to the database: `inventory.ts` (read everything, save an import, plain-language errors), `useSnapshot.ts`. |
+| `src/data/` | The only place that talks to the database: `types.ts` (table shapes), `inventory.ts` (load everything, save an import, plain-language errors), `store.tsx` (the app's memory and every write action). |
 
 ### Security model (important)
 
@@ -127,6 +129,18 @@ Rules that are easy to get wrong:
 - `sale_copies` allows a copy under more than one sale (a refunded copy can be sold again); the app must make sure at most one of those sales is un-refunded.
 - The one-time Vinted review (brief section 10) is `needs_review = true` on Vinted listings and sales; the screen for it is built in stage 5.
 - Reading tables: the database returns at most 1,000 rows per request; `fetchAll` pages through with a fixed order.
+
+How the app holds data (stage 4):
+
+- **Everything is loaded once into memory** (`DataProvider` in `src/data/store.tsx`) and every screen reads from there, which is why search is instant. Writes go to the database first and memory is updated only on success. Memory is re-read when the app returns to the front after 3 minutes, and when a new record's ID turns out to be taken (another device added one).
+- **Saves send only the fields that changed** (`changedFields`), so a phone with slightly old data does not undo a change made on the computer.
+- **The filter lives in the address bar** (`/catalogue?q=...&f=group:value`). Tapping any tag anywhere is a link to that address; a saved filter stores that string. Different groups AND; same group OR; owner, storage, condition, listed-or-not and per-copy tags are checked against the SAME copy.
+- **"Listed or not" per copy:** `CopyView.listed` is `attached` (this exact copy is on a listing), `assumed` (a listing's quantity covers it; which identical copies count is arbitrary but the number is exact), `no`, or `na`. Flawed copies are never `assumed`.
+- **Figures with nothing owned** are hidden in the catalogue unless searched for by name or "Also show figures I no longer own" is ticked.
+- **Identical copies are grouped** on the figure page ("9 identical copies") with "Edit all" and "Show each copy".
+- New records made in the app get the next code: `C-0227`, `F-111`, `R-090` (`src/lib/codes.ts`).
+- A copy can be **removed** only if it was never sold or attached to a listing (the database refuses otherwise). This exists to undo a mistaken add; it is not how sold copies are handled.
+- Not built yet (later Settings work): renaming or removing storage locations, an editable variant list (fixed for now at Hero, Chase, Rare Chase), renaming a figure or changing its variant.
 
 In plain language:
 
@@ -211,7 +225,7 @@ Tick each line as it is done and record the date. Greg does every sign-up, passw
 - The SQL Editor tab then asks to confirm leaving because of the unsaved snippet. Nothing needs saving.
 - **After every migration, audit the locks** (both were done for 0001/0002 on 2026-11-26): (1) in the SQL editor, check each table has `relrowsecurity` true, exactly one policy, and that `anon` has no privileges and `authenticated` has no TRUNCATE; (2) from this Mac, `curl` each table and each function through `https://mtpsviwgvlvdoppbpivt.supabase.co/rest/v1/...` with only the publishable key and confirm every one answers 401 "permission denied".
 - **Take a backup before any migration that changes or removes existing columns or tables** (rule 9).
-- Applied so far: `0001_core` (brands, storage_locations, platforms, releases, figures, copies, listings, listing_figures, listing_copies, sales, sale_copies, import_runs, schema_migrations), `0002_import_batch` (the all-or-nothing import function).
+- Applied so far: `0001_core` (brands, storage_locations, platforms, releases, figures, copies, listings, listing_figures, listing_copies, sales, sale_copies, import_runs, schema_migrations), `0002_import_batch` (the all-or-nothing import function), `0003_tags_and_saved_filters` (tags, figure_tags, copy_tags, saved_filters; applied 2026-11-27).
 
 ### Backups and restoring
 
@@ -263,3 +277,4 @@ Claude Code's safety check **refuses to let Claude run `git push`** in this proj
 | 2026-11-26 | Stage 3 (part 1): core tables and import function created in Supabase (0001, 0002) after an independent review whose 18 confirmed findings were fixed first; locks audited from inside and outside. Spreadsheet import, Import screen, Starting data check screen and Home counts built; 122 tests, including the real spreadsheet reproducing every section 10 number. Published to the preview address only. |
 | 2026-11-26 | Stage 3 (part 2): Greg imported his starting spreadsheet; all 14 section 10 checks match in the live database; that version went live. Nightly passphrase-locked backup job written; waiting on Greg's two secrets and a first run. |
 | 2026-11-26 | Stage 3 complete: nightly locked backup set up with a single secret (the database password, which also locks the backups) after Greg found the two-secret setup exhausting; first run succeeded and the locked file is on the `backups` branch. |
+| 2026-11-27 | Stage 4 built: catalogue with counts and listed badges, search on every screen (typo-tolerant), filters and tappable tags, saved filters, figure page (partner, grouped copies, listings, sales, value and prices, editable details), one-tap owner change with listed warning, copy editing (one or a whole group), Reveal, collections, and adding copies / a missing figure / a new release. Migration 0003 applied. 162 tests. Independent review: 49 findings, 48 confirmed, fixed. On the preview address only. |

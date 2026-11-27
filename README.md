@@ -6,7 +6,7 @@ This page is written for you, Greg, not for a programmer. You never need to edit
 
 ## Status today
 
-**Stage 3 done.** The app is online at **https://collectables-tracker.collectables-tracker.workers.dev**, only you can sign in, and your starting data is loaded. Browsing and searching your figures arrives in stage 4.
+**Stage 3 done; stage 4 on the preview.** The app is online at **https://collectables-tracker.collectables-tracker.workers.dev**, only you can sign in, and your starting data is loaded. Browsing, searching, tags and adding copies (stage 4) are on the preview address, **https://preview-collectables-tracker.collectables-tracker.workers.dev**, for you to try before they replace the live app. Both addresses use the same real data.
 
 ## Where things live
 
