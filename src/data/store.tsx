@@ -14,15 +14,21 @@ import { EMPTY_DB, type Bucket, type Copy, type CopyStatus, type Db, type Figure
  * Every change goes: (1) save to the database, (2) only if that worked, update what is
  * held here. If saving fails, nothing on screen changes and the error is thrown to the
  * screen that asked, in plain words.
+ *
+ * Greg uses a phone and a computer, so memory can fall behind the database. It is read
+ * again whenever the app comes back to the front after a few minutes, and again when the
+ * database says a new record's ID is already taken.
  */
 
 export type CopyPatch = Partial<
-  Pick<Copy, 'bucket' | 'storage_location_id' | 'boxed' | 'has_sleeve' | 'has_coa' | 'in_protector' | 'flaw' | 'condition_note' | 'cost_cents' | 'status'>
+  Pick<Copy, 'figure_id' | 'bucket' | 'storage_location_id' | 'boxed' | 'has_sleeve' | 'has_coa' | 'in_protector' | 'flaw' | 'condition_note' | 'cost_cents' | 'status'>
 >
 
 export type FigurePatch = Partial<
   Pick<Figure, 'est_value_cents' | 'est_value_checked_on' | 'target_price_cents' | 'floor_price_cents' | 'other_names' | 'how_to_tell' | 'notes'>
 >
+
+export type ReleasePatch = Partial<Pick<Release, 'name' | 'license' | 'edition_size' | 'exclusive' | 'barcode' | 'url' | 'notes'>>
 
 export type NewCopies = {
   release_id: string
@@ -54,11 +60,18 @@ export type NewRelease = {
 }
 
 export type Actions = {
+  /** Changes one copy. Only the fields given are written. */
   updateCopy: (id: string, patch: CopyPatch) => Promise<void>
-  revealCopy: (id: string, figureId: string) => Promise<void>
+  /** Makes the same change to several copies at once. */
+  updateCopies: (ids: string[], patch: CopyPatch) => Promise<void>
+  /** Removes a copy that was added by mistake. Refused by the database if it has ever been sold or put on a listing. */
+  deleteCopy: (id: string) => Promise<void>
   addCopies: (input: NewCopies) => Promise<Copy[]>
   updateFigure: (id: string, patch: FigurePatch) => Promise<void>
+  updateRelease: (id: string, patch: ReleasePatch) => Promise<void>
   addRelease: (input: NewRelease) => Promise<{ release: Release; figures: Figure[] }>
+  /** Adds a missing Hero or Chase to a release that already exists. */
+  addFigure: (releaseId: string, name: string, variant: string) => Promise<Figure>
   addStorageLocation: (name: string) => Promise<StorageLocation>
   setFigureTag: (figureId: string, tagName: string, on: boolean) => Promise<void>
   setCopyTag: (copyId: string, tagName: string, on: boolean) => Promise<void>
@@ -69,11 +82,14 @@ export type Actions = {
 export type DataState = {
   status: 'loading' | 'ready' | 'error'
   error: string | null
+  /** True while the data is being read again in the background. */
+  refreshing: boolean
   db: Db
   catalogue: Catalogue
   stats: Stats
   isEmpty: boolean
-  reload: () => void
+  /** Reads everything again. Resolves when done (or when it has failed and said so). */
+  reload: () => Promise<void>
   actions: Actions
 }
 
@@ -92,7 +108,12 @@ const FIGURE_COLUMNS =
   'id, release_id, code, name, variant, how_to_tell, other_names, est_value_cents, est_value_checked_on, target_price_cents, floor_price_cents, notes'
 const RELEASE_COLUMNS = 'id, brand_id, code, name, license, edition_size, exclusive, barcode, box_number, url, notes'
 
-function fail(error: { code?: string; message?: string }): never {
+/** How old the data in memory may be before it is read again when the app comes back to the front. */
+const STALE_AFTER_MS = 3 * 60 * 1000
+
+type DbError = { code?: string; message?: string }
+
+function fail(error: DbError): never {
   throw new DataError(friendlyDataError(error), error)
 }
 
@@ -101,45 +122,89 @@ function client(): SupabaseClient {
   return supabase
 }
 
+/** "Gone" means another device removed or changed the record since this one last looked. */
+const GONE = 'That record has changed or been removed on another device. The app has refreshed; please look again.'
+
 export function DataProvider({ children }: { children: ReactNode }) {
   const [db, setDbState] = useState<Db>(EMPTY_DB)
   // The latest data, readable straight away by the actions below (state alone would only
   // show them the data as of the last time the screen was drawn).
   const latest = useRef<Db>(EMPTY_DB)
+  const loadedAt = useRef(0)
   const setDb = useCallback((change: Db | ((current: Db) => Db)) => {
     latest.current = typeof change === 'function' ? change(latest.current) : change
     setDbState(latest.current)
   }, [])
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [error, setError] = useState<string | null>(null)
-  const [attempt, setAttempt] = useState(0)
+  const [refreshing, setRefreshing] = useState(false)
+
+  /** Reads everything from the database into memory. Throws if it cannot. */
+  const refresh = useCallback(async () => {
+    const loaded = await loadAll(client())
+    loadedAt.current = Date.now()
+    setDb(loaded)
+    setError(null)
+    setStatus('ready')
+  }, [setDb])
+
+  const reload = useCallback(async () => {
+    setRefreshing(true)
+    try {
+      await refresh()
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : 'Could not load your data.')
+      // Keep showing what we have if there is something to show.
+      setStatus((current) => (current === 'ready' ? 'ready' : 'error'))
+    } finally {
+      setRefreshing(false)
+    }
+  }, [refresh])
 
   useEffect(() => {
     if (!supabase) return
     let active = true
-    loadAll(supabase)
-      .then((loaded) => {
-        if (!active) return
-        setDb(loaded)
-        setError(null)
-        setStatus('ready')
-      })
-      .catch((problem: unknown) => {
-        if (!active) return
-        setError(problem instanceof Error ? problem.message : 'Could not load your data.')
-        setStatus('error')
-      })
+    // oxlint-disable-next-line react/set-state-in-effect -- loading from the database is exactly what an effect is for; state is set only after the answer arrives
+    refresh().catch((problem: unknown) => {
+      if (!active) return
+      setError(problem instanceof Error ? problem.message : 'Could not load your data.')
+      setStatus('error')
+    })
     return () => {
       active = false
     }
-  }, [attempt, setDb])
+  }, [refresh])
 
-  const reload = useCallback(() => {
-    setStatus((current) => (current === 'ready' ? 'ready' : 'loading'))
-    setAttempt((n) => n + 1)
-  }, [])
+  // Coming back to the app after a while (the phone was in a pocket, or changes were made
+  // on the computer): quietly read the data again.
+  useEffect(() => {
+    function onVisible() {
+      if (document.visibilityState !== 'visible' || loadedAt.current === 0) return
+      if (Date.now() - loadedAt.current < STALE_AFTER_MS) return
+      refresh().catch(() => {
+        // Offline or signed out: keep what is in memory; the next action will say so.
+      })
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', onVisible)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onVisible)
+    }
+  }, [refresh])
 
   const actions = useMemo<Actions>(() => {
+    /** Runs an insert that uses "next ID" codes; if the IDs turn out to be taken, refreshes and tries once more. */
+    async function withFreshCodes<T>(attempt: () => PromiseLike<{ data: unknown; error: DbError | null }>): Promise<T> {
+      let result = await attempt()
+      if (result.error?.code === '23505') {
+        await refresh()
+        result = await attempt()
+      }
+      if (result.error) fail(result.error)
+      return result.data as T
+    }
+
     /** Finds the tag by name (ignoring capitals) or creates it. */
     async function ensureTag(name: string): Promise<Tag> {
       const clean = name.trim().replace(/\s+/g, ' ')
@@ -149,7 +214,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       if (existing) return existing
       const { data, error: problem } = await client().from('tags').insert({ name: clean }).select('id, name').single()
       if (problem) {
-        // Someone (another device) may have made the same tag a moment ago: read it instead.
+        // Another device may have made the same tag a moment ago: read it instead.
         if (problem.code === '23505') {
           const again = await client().from('tags').select('id, name').ilike('name', clean.replace(/[%_\\]/g, '\\$&')).maybeSingle()
           if (again.data) {
@@ -165,45 +230,100 @@ export function DataProvider({ children }: { children: ReactNode }) {
       return tag
     }
 
+    /** Deletes a tag nobody uses any more, so a misspelt tag does not linger in the suggestions. */
+    async function dropTagIfUnused(tag: Tag) {
+      const current = latest.current
+      if (current.figureTags.some((row) => row.tag_id === tag.id) || current.copyTags.some((row) => row.tag_id === tag.id)) return
+      const { error: problem } = await client().from('tags').delete().eq('id', tag.id)
+      if (!problem) setDb((now) => ({ ...now, tags: now.tags.filter((t) => t.id !== tag.id) }))
+    }
+
+    const replaceCopies = (saved: Copy[]) => {
+      const byId = new Map(saved.map((copy) => [copy.id, copy]))
+      setDb((current) => ({ ...current, copies: current.copies.map((copy) => byId.get(copy.id) ?? copy) }))
+    }
+
     return {
       async updateCopy(id, patch) {
-        const { data, error: problem } = await client().from('copies').update(patch).eq('id', id).select(COPY_COLUMNS).single()
+        if (Object.keys(patch).length === 0) return
+        const { data, error: problem } = await client().from('copies').update(patch).eq('id', id).select(COPY_COLUMNS).maybeSingle()
         if (problem) fail(problem)
-        const saved = data as Copy
-        setDb((current) => ({ ...current, copies: current.copies.map((copy) => (copy.id === id ? saved : copy)) }))
+        if (!data) {
+          await refresh().catch(() => {})
+          throw new DataError(GONE, null)
+        }
+        replaceCopies([data as Copy])
       },
 
-      async revealCopy(id, figureId) {
-        const { data, error: problem } = await client().from('copies').update({ figure_id: figureId }).eq('id', id).select(COPY_COLUMNS).single()
+      async updateCopies(ids, patch) {
+        if (ids.length === 0 || Object.keys(patch).length === 0) return
+        const { data, error: problem } = await client().from('copies').update(patch).in('id', ids).select(COPY_COLUMNS)
         if (problem) fail(problem)
-        const saved = data as Copy
-        setDb((current) => ({ ...current, copies: current.copies.map((copy) => (copy.id === id ? saved : copy)) }))
+        const saved = (data ?? []) as Copy[]
+        replaceCopies(saved)
+        if (saved.length !== ids.length) {
+          await refresh().catch(() => {})
+          throw new DataError(`Changed ${saved.length} of ${ids.length} copies. The others had changed on another device; the app has refreshed.`, null)
+        }
+      },
+
+      async deleteCopy(id) {
+        const { error: problem } = await client().from('copies').delete().eq('id', id)
+        if (problem) {
+          if (problem.code === '23503') {
+            throw new DataError('This copy is part of a sale or a listing, so it is kept as history and cannot be removed.', problem)
+          }
+          fail(problem)
+        }
+        setDb((current) => ({
+          ...current,
+          copies: current.copies.filter((copy) => copy.id !== id),
+          copyTags: current.copyTags.filter((row) => row.copy_id !== id),
+        }))
       },
 
       async addCopies(input) {
         if (!Number.isInteger(input.quantity) || input.quantity < 1 || input.quantity > 200) {
           throw new DataError('Quantity must be a whole number from 1 to 200.', null)
         }
-        const codes = nextCodes(
-          'C',
-          4,
-          latest.current.copies.map((copy) => copy.code),
-          input.quantity,
-        )
-        const { quantity: _quantity, ...shared } = input
-        const rows = codes.map((code) => ({ ...shared, code, source_note: 'Added in the app' }))
-        const { data, error: problem } = await client().from('copies').insert(rows).select(COPY_COLUMNS)
-        if (problem) fail(problem)
-        const saved = (data ?? []) as Copy[]
+        const { quantity, ...shared } = input
+        const saved = await withFreshCodes<Copy[]>(() => {
+          const codes = nextCodes(
+            'C',
+            4,
+            latest.current.copies.map((copy) => copy.code),
+            quantity,
+          )
+          const rows = codes.map((code) => ({ ...shared, code, source_note: 'Added in the app' }))
+          return client().from('copies').insert(rows).select(COPY_COLUMNS)
+        })
         setDb((current) => ({ ...current, copies: [...current.copies, ...saved] }))
         return saved
       },
 
       async updateFigure(id, patch) {
-        const { data, error: problem } = await client().from('figures').update(patch).eq('id', id).select(FIGURE_COLUMNS).single()
+        if (Object.keys(patch).length === 0) return
+        const { data, error: problem } = await client().from('figures').update(patch).eq('id', id).select(FIGURE_COLUMNS).maybeSingle()
         if (problem) fail(problem)
+        if (!data) {
+          await refresh().catch(() => {})
+          throw new DataError(GONE, null)
+        }
         const saved = data as Figure
         setDb((current) => ({ ...current, figures: current.figures.map((figure) => (figure.id === id ? saved : figure)) }))
+      },
+
+      async updateRelease(id, patch) {
+        if (Object.keys(patch).length === 0) return
+        if (patch.name !== undefined && patch.name.trim() === '') throw new DataError('The release needs a name.', null)
+        const { data, error: problem } = await client().from('releases').update(patch).eq('id', id).select(RELEASE_COLUMNS).maybeSingle()
+        if (problem) fail(problem)
+        if (!data) {
+          await refresh().catch(() => {})
+          throw new DataError(GONE, null)
+        }
+        const saved = data as Release
+        setDb((current) => ({ ...current, releases: current.releases.map((release) => (release.id === id ? saved : release)) }))
       },
 
       async addRelease(input) {
@@ -211,32 +331,51 @@ export function DataProvider({ children }: { children: ReactNode }) {
         if (!name) throw new DataError('The release needs a name.', null)
         const figureInputs = input.figures.map((f) => ({ name: f.name.trim(), variant: f.variant.trim() })).filter((f) => f.name && f.variant)
         if (figureInputs.length === 0) throw new DataError('Add at least one figure (a Hero or a Chase) to the release.', null)
-        const releaseCode = nextCodes('R', 3, latest.current.releases.map((r) => r.code), 1)[0]
-        const figureCodes = nextCodes('F', 3, latest.current.figures.map((f) => f.code), figureInputs.length)
         const { figures: _figures, ...releaseFields } = input
-        const created = await client()
-          .from('releases')
-          .insert({ ...releaseFields, name, code: releaseCode })
-          .select(RELEASE_COLUMNS)
-          .single()
-        if (created.error) fail(created.error)
-        const release = created.data as Release
-        const figureRows = figureInputs.map((f, i) => ({ release_id: release.id, code: figureCodes[i], name: f.name, variant: f.variant }))
-        const made = await client().from('figures').insert(figureRows).select(FIGURE_COLUMNS)
-        if (made.error) {
-          // Do not leave a release with no figures behind.
-          await client().from('releases').delete().eq('id', release.id)
-          fail(made.error)
+        const release = await withFreshCodes<Release>(() => {
+          const code = nextCodes('R', 3, latest.current.releases.map((r) => r.code), 1)[0]
+          return client()
+            .from('releases')
+            .insert({ ...releaseFields, name, code })
+            .select(RELEASE_COLUMNS)
+            .single()
+        })
+        let figures: Figure[]
+        try {
+          figures = await withFreshCodes<Figure[]>(() => {
+            const codes = nextCodes('F', 3, latest.current.figures.map((f) => f.code), figureInputs.length)
+            const rows = figureInputs.map((f, i) => ({ release_id: release.id, code: codes[i], name: f.name, variant: f.variant }))
+            return client().from('figures').insert(rows).select(FIGURE_COLUMNS)
+          })
+        } catch (problem) {
+          // Do not leave a release with no figures behind. If even that fails, keep it in
+          // memory so it is at least visible and its figures can be added from the Add screen.
+          const cleanup = await client().from('releases').delete().eq('id', release.id)
+          if (cleanup.error) setDb((current) => ({ ...current, releases: [...current.releases, release] }))
+          throw problem
         }
-        const figures = (made.data ?? []) as Figure[]
         setDb((current) => ({ ...current, releases: [...current.releases, release], figures: [...current.figures, ...figures] }))
         return { release, figures }
+      },
+
+      async addFigure(releaseId, rawName, rawVariant) {
+        const name = rawName.trim()
+        const variant = rawVariant.trim()
+        if (!name) throw new DataError('The figure needs a name.', null)
+        if (!variant) throw new DataError('Choose whether it is a Hero or a Chase.', null)
+        const figure = await withFreshCodes<Figure>(() => {
+          const code = nextCodes('F', 3, latest.current.figures.map((f) => f.code), 1)[0]
+          return client().from('figures').insert({ release_id: releaseId, code, name, variant }).select(FIGURE_COLUMNS).single()
+        })
+        setDb((current) => ({ ...current, figures: [...current.figures, figure] }))
+        return figure
       },
 
       async addStorageLocation(rawName) {
         const name = rawName.trim().replace(/\s+/g, ' ')
         if (!name) throw new DataError('The storage location needs a name.', null)
-        const existing = latest.current.storageLocations.find((s) => s.name.toLowerCase() === name.toLowerCase())
+        const find = () => latest.current.storageLocations.find((s) => s.name.toLowerCase() === name.toLowerCase())
+        const existing = find()
         if (existing) return existing
         const nextOrder = latest.current.storageLocations.reduce((max, s) => Math.max(max, s.sort_order), 0) + 1
         const { data, error: problem } = await client()
@@ -244,7 +383,15 @@ export function DataProvider({ children }: { children: ReactNode }) {
           .insert({ name, sort_order: nextOrder })
           .select('id, name, sort_order')
           .single()
-        if (problem) fail(problem)
+        if (problem) {
+          // Made on another device since this one last looked: read it and use that one.
+          if (problem.code === '23505') {
+            await refresh()
+            const now = find()
+            if (now) return now
+          }
+          fail(problem)
+        }
         const saved = data as StorageLocation
         setDb((current) => ({ ...current, storageLocations: [...current.storageLocations, saved] }))
         return saved
@@ -264,6 +411,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
           const { error: problem } = await client().from('figure_tags').delete().eq('figure_id', figureId).eq('tag_id', tag.id)
           if (problem) fail(problem)
           setDb((current) => ({ ...current, figureTags: current.figureTags.filter((row) => !(row.figure_id === figureId && row.tag_id === tag.id)) }))
+          await dropTagIfUnused(tag)
         }
       },
 
@@ -281,6 +429,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
           const { error: problem } = await client().from('copy_tags').delete().eq('copy_id', copyId).eq('tag_id', tag.id)
           if (problem) fail(problem)
           setDb((current) => ({ ...current, copyTags: current.copyTags.filter((row) => !(row.copy_id === copyId && row.tag_id === tag.id)) }))
+          await dropTagIfUnused(tag)
         }
       },
 
@@ -304,7 +453,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         setDb((current) => ({ ...current, savedFilters: current.savedFilters.filter((f) => f.id !== id) }))
       },
     }
-  }, [setDb])
+  }, [setDb, refresh])
 
   const catalogue = useMemo(() => buildCatalogue(db), [db])
   const stats = useMemo(() => computeStats(snapshotFromDb(db)), [db])
@@ -313,6 +462,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     () => ({
       status,
       error,
+      refreshing,
       db,
       catalogue,
       stats,
@@ -320,7 +470,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       reload,
       actions,
     }),
-    [status, error, db, catalogue, stats, reload, actions],
+    [status, error, refreshing, db, catalogue, stats, reload, actions],
   )
 
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>

@@ -91,9 +91,29 @@ function fieldsOf(entry: Entry): Field[] {
     { words: words([entry.variant ?? '', entry.release.exclusive ?? '', entry.brand].join(' ')), weight: 2 },
     { words: words([entry.figure?.code ?? '', entry.release.code ?? '', ...entry.copies.map((c) => c.copy.code ?? '')].join(' ')), weight: 1 },
     { words: words(entry.figure?.how_to_tell ?? ''), weight: 1 },
+    { words: words(automaticTagWords(entry)), weight: 1 },
   ]
   cache.set(entry, fields)
   return fields
+}
+
+/** The automatic tags as words: owners, storage, where listed, and condition. */
+function automaticTagWords(entry: Entry): string {
+  const out: string[] = []
+  if (entry.counts.for_sale > 0) out.push('for sale')
+  if (entry.counts.greg > 0) out.push('greg gregs collection')
+  if (entry.counts.kaitlyn > 0) out.push('kaitlyn kaitlyns collection')
+  for (const view of entry.copies) {
+    if (view.storage) out.push(view.storage)
+    if (view.copy.flaw) out.push('flaw flawed')
+    if (view.copy.boxed === false) out.push('loose')
+    if (view.copy.boxed !== false && view.copy.has_sleeve === false) out.push('no sleeve nosleeve')
+    if (view.copy.status === 'incoming') out.push('incoming on its way')
+  }
+  for (const platform of Object.keys(entry.listedByPlatform)) out.push(platform, 'listed')
+  if (entry.notListed > 0) out.push('unlisted not listed')
+  if (entry.kind === 'sealed') out.push('sealed blind box')
+  return [...new Set(out)].join(' ')
 }
 
 /** Score for an entry against what was typed. 0 means it does not match. */

@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { Logo } from './ui'
 import { UpdateBanner } from './update'
@@ -19,6 +19,11 @@ const NAV = [
 export function AppShell() {
   const { pathname } = useLocation()
   const isActive = (item: (typeof NAV)[number]) => (item.end ? pathname === item.to : pathname.startsWith(item.match ?? item.to))
+
+  // A new screen always opens at its top. (Changing only the search or filters keeps your place.)
+  useEffect(() => {
+    window.scrollTo(0, 0)
+  }, [pathname])
   return (
     <div className="flex flex-1 flex-col">
       <header className="pt-safe sticky top-0 z-10 border-b border-line bg-page/90 backdrop-blur">

@@ -72,8 +72,9 @@ export function Import() {
     setStep({ ...step, name: 'saving' })
     try {
       const counts = await saveImport(supabase, step.data)
+      // Read the new data in before saying "done", so the next screen is never briefly empty.
+      await reload()
       setStep({ name: 'done', counts })
-      reload()
     } catch (problem) {
       setStep({ ...step, name: 'ready' })
       setError({ where: 'save', text: problem instanceof Error ? problem.message : 'The import failed. Nothing was changed.' })

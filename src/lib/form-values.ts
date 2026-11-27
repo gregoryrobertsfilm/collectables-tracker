@@ -28,3 +28,17 @@ export function moneyText(cents: number | null): string {
   const abs = Math.abs(cents)
   return `${sign}${Math.floor(abs / 100)}.${String(abs % 100).padStart(2, '0')}`
 }
+
+/** Today's date as YYYY-MM-DD in the device's own time zone. */
+export function todayIso(now: Date = new Date()): string {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+}
+
+/** Only the fields that differ between two versions of a record, so a save never rewrites what was not touched. */
+export function changedFields<T extends object>(before: T, after: Partial<T>): Partial<T> {
+  const out: Partial<T> = {}
+  for (const key of Object.keys(after) as Array<keyof T>) {
+    if (after[key] !== before[key]) out[key] = after[key]
+  }
+  return out
+}

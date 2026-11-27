@@ -7,6 +7,7 @@ import type { Facets } from '../lib/catalogue/build'
 import {
   applyFilter,
   chosenCount,
+  isCopyLevel,
   FIXED_VALUES,
   fromQuery,
   GROUP_LABEL,
@@ -35,16 +36,20 @@ export function Catalogue() {
   const [panelOpen, setPanelOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveName, setSaveName] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const matches = useMemo(() => applyFilter(catalogue.entries, filter), [catalogue, filter])
   const tally = useMemo(() => tallyCopies(matches), [matches])
-  const copyLevel = filter.chosen.bucket.length + filter.chosen.storage.length + filter.chosen.cond.length > 0
+  const copyLevel = isCopyLevel(filter)
 
   const setFilter = (next: Filter) => setParams(toQuery(next), { replace: true })
   const query = toQuery(filter)
 
   async function save() {
+    if (busy) return
+    setBusy(true)
     setError(null)
     try {
       await actions.saveFilter(saveName, query)
@@ -52,30 +57,41 @@ export function Catalogue() {
       setSaveName('')
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'Could not save the filter.')
+    } finally {
+      setBusy(false)
     }
   }
 
   async function removeSaved(id: string) {
+    if (busy) return
+    setBusy(true)
     setError(null)
     try {
       await actions.deleteFilter(id)
+      setConfirmDelete(null)
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'Could not remove the saved filter.')
+    } finally {
+      setBusy(false)
     }
   }
+
+  // Where a figure page's "back" link should return to: this list, exactly as it is now.
+  const here = `/catalogue${query ? `?${query}` : ''}`
 
   return (
     <div className="space-y-3">
       <div className="flex items-end justify-between gap-3">
         <h1 className="text-2xl font-bold tracking-tight">Catalogue</h1>
         <p className="text-sm text-ink-2" role="status">
-          {matches.length} {matches.length === 1 ? 'figure' : 'figures'} · {tally.total} {tally.total === 1 ? 'copy' : 'copies'}
+          {matches.length} {matches.length === 1 ? 'figure' : 'figures'} · {tally.total}{' '}
+          {filter.chosen.listed.length === 1 && filter.chosen.listed[0] === 'no' ? 'to list' : tally.total === 1 ? 'copy' : 'copies'}
         </p>
       </div>
 
       {filter.q.trim() ? (
         <p className="text-sm text-ink-2">
-          Searching for “{filter.q.trim()}”.{' '}
+          Searching for “{filter.q.trim()}”{filter.sort === 'name' ? ', best matches first' : ''}.{' '}
           <button type="button" className="font-semibold text-accent underline" onClick={() => setFilter({ ...filter, q: '' })}>
             Clear search
           </button>
@@ -105,6 +121,11 @@ export function Catalogue() {
             Clear all
           </Button>
         ) : null}
+        {!isEmptyFilter(filter) && !saving && !db.savedFilters.some((s) => s.query === query) ? (
+          <Button variant="quiet" onClick={() => setSaving(true)}>
+            Save this filter
+          </Button>
+        ) : null}
       </div>
 
       {/* What is chosen now: tap a chip to remove it. */}
@@ -116,7 +137,7 @@ export function Catalogue() {
                 <button
                   type="button"
                   onClick={() => setFilter(toggle(filter, group, value))}
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-accent px-3 text-sm font-semibold text-accent-ink"
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-accent px-3 text-sm font-semibold text-accent-ink"
                   aria-label={`Remove filter ${valueLabel(group, value)}`}
                 >
                   {valueLabel(group, value)} <span aria-hidden="true">×</span>
@@ -129,7 +150,7 @@ export function Catalogue() {
               <button
                 type="button"
                 onClick={() => setFilter({ ...filter, includeUnowned: false })}
-                className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-accent px-3 text-sm font-semibold text-accent-ink"
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-accent px-3 text-sm font-semibold text-accent-ink"
                 aria-label="Stop including figures I no longer own"
               >
                 Including none owned <span aria-hidden="true">×</span>
@@ -142,24 +163,25 @@ export function Catalogue() {
       {panelOpen ? <FilterPanel filter={filter} facets={catalogue.facets} onChange={setFilter} onClose={() => setPanelOpen(false)} /> : null}
 
       {/* Saved filters */}
-      {db.savedFilters.length > 0 || !isEmptyFilter(filter) ? (
-        <div className="flex flex-wrap items-center gap-1.5">
+      {db.savedFilters.length > 0 ? (
+        <ul className="flex flex-wrap items-center gap-2" aria-label="Saved filters">
           {db.savedFilters.map((saved) => (
-            <span key={saved.id} className="inline-flex items-center rounded-full border border-line bg-surface">
-              <Link to={`/catalogue?${saved.query}`} className="inline-flex min-h-9 items-center pl-3 pr-1 text-sm font-semibold text-accent">
+            <li key={saved.id} className="inline-flex items-center rounded-full border border-line bg-surface">
+              <Link to={`/catalogue?${saved.query}`} className="inline-flex min-h-11 items-center pl-4 pr-2 text-sm font-semibold text-accent">
                 {saved.name}
               </Link>
-              <button type="button" onClick={() => removeSaved(saved.id)} aria-label={`Delete saved filter ${saved.name}`} className="grid size-9 place-items-center text-ink-3">
-                ×
-              </button>
-            </span>
+              {confirmDelete === saved.id ? (
+                <button type="button" disabled={busy} onClick={() => removeSaved(saved.id)} className="mr-1 inline-flex min-h-9 items-center rounded-full bg-bad-soft px-3 text-sm font-bold text-bad">
+                  Delete?
+                </button>
+              ) : (
+                <button type="button" onClick={() => setConfirmDelete(saved.id)} aria-label={`Delete saved filter ${saved.name}`} className="grid size-11 place-items-center text-lg text-ink-2">
+                  ×
+                </button>
+              )}
+            </li>
           ))}
-          {!isEmptyFilter(filter) && !saving && !db.savedFilters.some((s) => s.query === query) ? (
-            <Button variant="quiet" onClick={() => setSaving(true)}>
-              Save this filter
-            </Button>
-          ) : null}
-        </div>
+        </ul>
       ) : null}
       {saving ? (
         <form
@@ -178,7 +200,7 @@ export function Catalogue() {
             maxLength={60}
             autoFocus
           />
-          <Button type="submit" disabled={saveName.trim() === ''}>
+          <Button type="submit" busy={busy} disabled={saveName.trim() === ''}>
             Save
           </Button>
           <Button type="button" variant="quiet" onClick={() => setSaving(false)}>
@@ -200,7 +222,7 @@ export function Catalogue() {
           <ul className="divide-y divide-line">
             {matches.map((match) => (
               <li key={match.entry.key}>
-                <EntryRow entry={match.entry} shown={copyLevel ? match.copies.length : undefined} />
+                <EntryRow entry={match.entry} shown={copyLevel ? match.copies.length : undefined} back={here} />
               </li>
             ))}
           </ul>
@@ -211,6 +233,15 @@ export function Catalogue() {
 }
 
 function FilterPanel({ filter, facets, onChange, onClose }: { filter: Filter; facets: Facets; onChange: (next: Filter) => void; onClose: () => void }) {
+  // Which sections are open is the user's choice, kept here so a section never snaps shut by itself.
+  const [open, setOpen] = useState<Set<Group>>(() => new Set<Group>([...(['bucket', 'variant', 'listed'] as Group[]), ...GROUPS.filter((group) => filter.chosen[group].length > 0)]))
+  const toggleOpen = (group: Group) =>
+    setOpen((current) => {
+      const next = new Set(current)
+      if (next.has(group)) next.delete(group)
+      else next.add(group)
+      return next
+    })
   const valuesOf = (group: Group): Array<[string, string, number | null]> => {
     const fixed = (FIXED_VALUES[group] ?? []).map(([value, label]): [string, string, number | null] => [value, label, null])
     const fromData = group in facets ? facets[group as keyof Facets].map(([value, count]): [string, string, number | null] => [value, value, count]) : []
@@ -231,32 +262,41 @@ function FilterPanel({ filter, facets, onChange, onClose }: { filter: Filter; fa
           if (values.length === 0) return null
           const chosen = filter.chosen[group]
           return (
-            <details key={group} className="py-2" open={chosen.length > 0 || ['bucket', 'variant', 'listed'].includes(group)}>
-              <summary className="flex min-h-11 cursor-pointer items-center justify-between font-medium">
+            <div key={group} className="py-1">
+              <button
+                type="button"
+                aria-expanded={open.has(group)}
+                onClick={() => toggleOpen(group)}
+                className="flex min-h-11 w-full items-center justify-between text-left font-medium"
+              >
                 <span>
                   {GROUP_LABEL[group]}
-                  {chosen.length > 0 ? ` (${chosen.length})` : ''}
+                  {chosen.length > 0 ? ` (${chosen.length} chosen)` : ''}
                 </span>
-                <span className="text-sm text-ink-3">{values.length}</span>
-              </summary>
-              <div className="flex flex-wrap gap-1.5 pt-1 pb-2">
-                {values.map(([value, label, count]) => {
-                  const on = chosen.includes(value)
-                  return (
-                    <button
-                      key={value}
-                      type="button"
-                      aria-pressed={on}
-                      onClick={() => onChange(toggle(filter, group, value))}
-                      className={`inline-flex min-h-9 items-center gap-1 rounded-full px-3 text-sm font-medium ${on ? 'bg-accent text-accent-ink' : 'bg-surface-2 text-ink-2'}`}
-                    >
-                      {label}
-                      {count !== null ? <span className={on ? '' : 'text-ink-3'}>{count}</span> : null}
-                    </button>
-                  )
-                })}
-              </div>
-            </details>
+                <span className="text-sm text-ink-2" aria-hidden="true">
+                  {values.length} {open.has(group) ? '▾' : '▸'}
+                </span>
+              </button>
+              {open.has(group) ? (
+                <div className="flex flex-wrap gap-2 pt-1 pb-2">
+                  {values.map(([value, label, count]) => {
+                    const on = chosen.includes(value)
+                    return (
+                      <button
+                        key={value}
+                        type="button"
+                        aria-pressed={on}
+                        onClick={() => onChange(toggle(filter, group, value))}
+                        className={`inline-flex min-h-11 items-center gap-1 rounded-full px-3 text-sm font-medium ${on ? 'bg-accent text-accent-ink' : 'bg-surface-2 text-ink-2'}`}
+                      >
+                        {label}
+                        {count !== null ? <span>{count}</span> : null}
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : null}
+            </div>
           )
         })}
       </div>

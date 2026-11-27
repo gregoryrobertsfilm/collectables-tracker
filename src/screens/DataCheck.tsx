@@ -10,7 +10,7 @@ import { startingDataChecks } from '../lib/import/checks'
 export function DataCheck() {
   const data = useData()
   const { reload } = data
-  const state = data.status === 'ready' ? { status: 'ready' as const, stats: data.stats, isEmpty: data.isEmpty } : data.status === 'error' ? { status: 'error' as const, message: data.error ?? 'Could not load your data.' } : { status: 'loading' as const }
+  const state = data.refreshing ? { status: 'loading' as const } : data.status === 'ready' ? { status: 'ready' as const, stats: data.stats, isEmpty: data.isEmpty } : data.status === 'error' ? { status: 'error' as const, message: data.error ?? 'Could not load your data.' } : { status: 'loading' as const }
 
   return (
     <div className="space-y-4">

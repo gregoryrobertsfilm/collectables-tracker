@@ -1,5 +1,5 @@
 import type { Bucket } from '../../data/types'
-import { byEntryName, entryTags, type CopyView, type Entry } from './build'
+import { byEntryName, byTextMissingLast, type CopyView, type Entry } from './build'
 import { searchScore } from './search'
 
 /**
@@ -9,8 +9,8 @@ import { searchScore } from './search'
  * Different groups combine with AND ("For sale" AND "Chase" AND "not listed").
  * Several values in the same group combine with OR ("Bag 01" OR "Bag 02").
  *
- * Some groups describe a physical copy (owner, storage, condition). Those are checked
- * against the SAME copy: "For sale + Bag 02" means a for-sale copy that is in Bag 02,
+ * Some groups describe a physical copy (owner, storage, condition, listed or not, and a
+ * tag put on one copy). Those are checked against the SAME copy: "For sale + Bag 02" means a for-sale copy that is in Bag 02,
  * not a figure with one for-sale copy somewhere and another copy in Bag 02.
  */
 
@@ -70,7 +70,12 @@ export const FIXED_VALUES: Partial<Record<Group, Array<[string, string]>>> = {
   storage: [['none', 'No storage set']],
 }
 
-const COPY_GROUPS: Group[] = ['bucket', 'storage', 'cond']
+const COPY_GROUPS: Group[] = ['bucket', 'storage', 'cond', 'listed', 'tag']
+
+/** True when the filter narrows to particular copies, not just to figures. */
+export function isCopyLevel(filter: Filter): boolean {
+  return COPY_GROUPS.some((group) => filter.chosen[group].length > 0)
+}
 
 export function emptyFilter(): Filter {
   return {
@@ -148,8 +153,17 @@ export type Match = {
 }
 
 function copyMatches(entry: Entry, view: CopyView, filter: Filter): boolean {
-  const { bucket, storage, cond } = filter.chosen
+  const { bucket, storage, cond, listed, tag } = filter.chosen
   if (bucket.length > 0 && !bucket.includes(view.copy.bucket)) return false
+  if (listed.length > 0) {
+    const ok = (value: string) => (value === 'yes' && (view.listed === 'attached' || view.listed === 'assumed')) || (value === 'no' && view.listed === 'no')
+    if (!listed.some(ok)) return false
+  }
+  if (tag.length > 0) {
+    // A tag on the figure covers every copy; a tag on one copy covers only that copy.
+    const mine = [...entry.tags, ...view.tags].map((name) => name.toLowerCase())
+    if (!tag.some((name) => mine.includes(name.toLowerCase()))) return false
+  }
   if (storage.length > 0 && !storage.includes(view.storage ?? 'none')) return false
   if (cond.length > 0) {
     const has = (value: string) =>
@@ -165,29 +179,23 @@ function copyMatches(entry: Entry, view: CopyView, filter: Filter): boolean {
 }
 
 function entryMatches(entry: Entry, filter: Filter): boolean {
-  const { variant, license, brand, exclusive, listed, platform, tag } = filter.chosen
+  const { variant, license, brand, exclusive, platform } = filter.chosen
   if (variant.length > 0 && !variant.includes(entry.kind === 'sealed' ? 'Sealed' : (entry.variant ?? ''))) return false
   if (license.length > 0 && !license.includes(entry.release.license ?? '')) return false
   if (brand.length > 0 && !brand.includes(entry.brand)) return false
   if (exclusive.length > 0 && !exclusive.includes(entry.release.exclusive ?? '')) return false
   if (platform.length > 0 && !platform.some((name) => (entry.listedByPlatform[name] ?? 0) > 0)) return false
-  if (listed.length > 0) {
-    const ok = (value: string) => (value === 'yes' && entry.listedUnits > 0) || (value === 'no' && entry.notListed > 0)
-    if (!listed.some(ok)) return false
-  }
-  if (tag.length > 0) {
-    const mine = entryTags(entry).map((name) => name.toLowerCase())
-    if (!tag.some((name) => mine.includes(name.toLowerCase()))) return false
-  }
   return true
 }
 
 export function applyFilter(entries: Entry[], filter: Filter): Match[] {
-  const copyLevel = COPY_GROUPS.some((group) => filter.chosen[group].length > 0)
+  const copyLevel = isCopyLevel(filter)
   const query = filter.q.trim()
   const matches: Match[] = []
   for (const entry of entries) {
-    if (entry.counts.owned === 0 && (!filter.includeUnowned || copyLevel)) continue
+    // Figures with nothing owned are normally hidden, but a search must still find them
+    // (a sold-out figure, or a release added before its copies).
+    if (entry.counts.owned === 0 && (copyLevel || (!filter.includeUnowned && !query))) continue
     if (!entryMatches(entry, filter)) continue
     const copies = copyLevel ? entry.copies.filter((view) => copyMatches(entry, view, filter)) : entry.copies
     if (copyLevel && copies.length === 0) continue
@@ -196,12 +204,11 @@ export function applyFilter(entries: Entry[], filter: Filter): Match[] {
     matches.push({ entry, copies, score })
   }
   const byName = (a: Match, b: Match) => byEntryName(a.entry, b.entry)
-  if (query) return matches.sort((a, b) => b.score - a.score || byName(a, b))
+  // While searching, the default order is "best match first". Choosing another sort still works.
+  if (query && filter.sort === 'name') return matches.sort((a, b) => b.score - a.score || byName(a, b))
   switch (filter.sort) {
     case 'license':
-      return matches.sort(
-        (a, b) => (a.entry.release.license ?? '~').localeCompare(b.entry.release.license ?? '~', 'en', { sensitivity: 'base' }) || byName(a, b),
-      )
+      return matches.sort((a, b) => byTextMissingLast(a.entry.release.license, b.entry.release.license) || byName(a, b))
     case 'most':
       return matches.sort((a, b) => b.copies.length - a.copies.length || byName(a, b))
     case 'tolist':

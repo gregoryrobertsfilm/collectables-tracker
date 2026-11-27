@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { VariantChip } from '../components/catalogue-ui'
-import { SelectBox, StoragePicker, TextBox, TriBox } from '../components/forms'
+import { resolveStorage } from '../lib/catalogue/copies'
+import { SelectBox, StoragePicker, TextBox, TriBox, type StorageChoice } from '../components/forms'
 import { fromTri, readMoney, type Tri } from '../lib/form-values'
 import { Button, Card, Notice } from '../components/ui'
 import { useData } from '../data/store'
@@ -11,6 +12,7 @@ import { applyFilter, emptyFilter } from '../lib/catalogue/filter'
 
 const VARIANTS = ['Hero', 'Chase', 'Rare Chase']
 const SEALED = '__sealed__'
+const NEW_FIGURE = '__new_figure__'
 
 /**
  * Add copies of a figure you already have in the catalogue, sealed blind boxes of a
@@ -34,7 +36,9 @@ export function AddCopies() {
   }, [catalogue, search])
 
   if (release) {
-    return <CopyForm release={release} startFigureId={params.get('figure')} onPickAnother={() => setParams('')} />
+    const start = params.get('newfigure') === '1' ? NEW_FIGURE : params.get('sealed') === '1' ? SEALED : params.get('figure')
+    // The key gives a fresh form whenever the release or the starting choice changes.
+    return <CopyForm key={`${release.id}:${start}`} release={release} start={start} onPickAnother={() => setParams('')} />
   }
 
   if (creating) {
@@ -89,13 +93,17 @@ export function AddCopies() {
   )
 }
 
-function CopyForm({ release, startFigureId, onPickAnother }: { release: Release; startFigureId: string | null; onPickAnother: () => void }) {
+function CopyForm({ release, start, onPickAnother }: { release: Release; start: string | null; onPickAnother: () => void }) {
   const { db, actions } = useData()
   const figures = db.figures.filter((f) => f.release_id === release.id).sort((a, b) => a.variant.localeCompare(b.variant))
-  const [which, setWhich] = useState<string>(figures.some((f) => f.id === startFigureId) ? (startFigureId as string) : (figures[0]?.id ?? SEALED))
+  const [which, setWhich] = useState<string>(
+    start === SEALED || start === NEW_FIGURE ? start : figures.some((f) => f.id === start) ? (start as string) : (figures[0]?.id ?? NEW_FIGURE),
+  )
+  const [newName, setNewName] = useState('')
+  const [newVariant, setNewVariant] = useState(figures.some((f) => f.variant === 'Hero') ? 'Chase' : 'Hero')
   const [quantity, setQuantity] = useState('1')
   const [bucket, setBucket] = useState<Bucket>('for_sale')
-  const [storage, setStorage] = useState<string | null>(null)
+  const [storage, setStorage] = useState<StorageChoice>({ id: null, newName: null })
   const [status, setStatus] = useState<CopyStatus>('in_hand')
   const [boxed, setBoxed] = useState<Tri>('yes')
   const [sleeve, setSleeve] = useState<Tri>('yes')
@@ -120,16 +128,32 @@ function CopyForm({ release, startFigureId, onPickAnother }: { release: Release;
       setError(money.message)
       return
     }
+    if (which === NEW_FIGURE && newName.trim() === '') {
+      setError('Type the new figure’s name.')
+      return
+    }
     setBusy(true)
     setError(null)
     try {
-      const figureId = which === SEALED ? null : which
+      // A figure that is not in the catalogue yet is added first, then its copies.
+      let figureId: string | null = which === SEALED ? null : which
+      let label = `sealed blind box of ${release.name}`
+      if (which === NEW_FIGURE) {
+        const figure = await actions.addFigure(release.id, newName, newVariant)
+        figureId = figure.id
+        setWhich(figure.id)
+        setNewName('')
+      }
+      const figure = db.figures.find((f) => f.id === figureId)
+      if (figureId) label = figure ? `${figure.name} (${figure.variant})` : `${newName.trim()} (${newVariant})`
+      const storageId = await resolveStorage(storage, actions)
+      setStorage({ id: storageId, newName: null })
       await actions.addCopies({
         release_id: release.id,
         figure_id: figureId,
         quantity: count,
         bucket,
-        storage_location_id: storage,
+        storage_location_id: storageId,
         boxed: fromTri(boxed),
         has_sleeve: fromTri(sleeve),
         has_coa: fromTri(coa),
@@ -139,19 +163,47 @@ function CopyForm({ release, startFigureId, onPickAnother }: { release: Release;
         cost_cents: money.cents,
         status,
       })
-      const figure = figures.find((f) => f.id === figureId)
-      setAdded({
-        count,
-        key: figureId ?? sealedKey(release.id),
-        label: figure ? `${figure.name} (${figure.variant})` : `sealed blind box of ${release.name}`,
-      })
-      setQuantity('1')
-      setNote('')
+      setAdded({ count, key: figureId ?? sealedKey(release.id), label })
+      window.scrollTo(0, 0)
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'Those copies could not be added.')
     } finally {
       setBusy(false)
     }
+  }
+
+  // After adding, show what happened INSTEAD of the form, so a second tap cannot add them twice.
+  if (added) {
+    return (
+      <div className="space-y-4">
+        <h1 className="text-2xl font-bold tracking-tight">Added</h1>
+        <Notice tone="good">
+          Added {added.count} {added.count === 1 ? 'copy' : 'copies'} of {added.label}.
+        </Notice>
+        <div className="flex flex-col gap-2">
+          <Link
+            to={`/figure/${encodeURIComponent(added.key)}`}
+            className="inline-flex min-h-12 items-center justify-center rounded-xl bg-accent px-4 text-base font-semibold text-accent-ink"
+          >
+            See {added.count === 1 ? 'it' : 'them'}
+          </Link>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setAdded(null)
+              setQuantity('1')
+              setNote('')
+            }}
+          >
+            Add more of this release
+          </Button>
+          <Button variant="quiet" onClick={onPickAnother}>
+            Add a different figure
+          </Button>
+        </div>
+        <p className="text-sm text-ink-3">Added the wrong thing? Open the copy on its figure page, choose “Edit this copy”, and remove it.</p>
+      </div>
+    )
   }
 
   return (
@@ -164,22 +216,23 @@ function CopyForm({ release, startFigureId, onPickAnother }: { release: Release;
         <p className="mt-1 text-ink-2">{release.name}</p>
       </div>
 
-      {added ? (
-        <Notice tone="good">
-          Added {added.count} {added.count === 1 ? 'copy' : 'copies'} of {added.label}.{' '}
-          <Link to={`/figure/${encodeURIComponent(added.key)}`} className="font-bold underline">
-            See them
-          </Link>
-        </Notice>
-      ) : null}
-
       <Card className="space-y-3">
         <SelectBox
           label="Which one?"
           value={which}
           onChange={setWhich}
-          options={[...figures.map((f): [string, string] => [f.id, `${f.name} (${f.variant})`]), [SEALED, 'Sealed blind box (don’t know yet)']]}
+          options={[
+            ...figures.map((f): [string, string] => [f.id, `${f.name} (${f.variant})`]),
+            [SEALED, 'Sealed blind box (don’t know yet)'],
+            [NEW_FIGURE, 'A figure of this release that isn’t listed here…'],
+          ]}
         />
+        {which === NEW_FIGURE ? (
+          <div className="grid grid-cols-[1fr_8.5rem] gap-2">
+            <TextBox label="New figure’s name" value={newName} onChange={setNewName} />
+            <SelectBox label="Variant" value={newVariant} onChange={setNewVariant} options={VARIANTS.map((v): [string, string] => [v, v])} />
+          </div>
+        ) : null}
         <TextBox label="How many?" value={quantity} onChange={setQuantity} inputMode="numeric" hint="Each one becomes its own copy, so they can differ later." />
         <SelectBox label="Owner" value={bucket} onChange={(v) => setBucket(v as Bucket)} options={BUCKETS.map((b): [string, string] => [b, BUCKET_LABEL[b]])} />
         <StoragePicker value={storage} onChange={setStorage} />
@@ -297,7 +350,7 @@ function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; onCreat
       </Card>
       <Card className="space-y-3">
         <h2 className="font-semibold">Figures in this release</h2>
-        <p className="text-sm text-ink-2">Leave a name blank to skip that figure. You can add the other one later.</p>
+        <p className="text-sm text-ink-2">Leave a name blank to skip that figure. You can add the other one later, from “Add copies”.</p>
         {figures.map((figure, index) => (
           <div key={index} className="grid grid-cols-[1fr_8.5rem] gap-2">
             <TextBox

@@ -218,10 +218,13 @@ describe.skipIf(!present)("the catalogue built from Greg's real spreadsheet", ()
     const matches = applyFilter(catalogue.entries, filter)
     expect(matches.length).toBeGreaterThan(0)
     expect(matches.every((m) => m.entry.variant === 'Chase' && m.entry.notListed > 0)).toBe(true)
+    expect(matches.every((m) => m.copies.every((c) => c.listed === 'no' && c.copy.bucket === 'for_sale'))).toBe(true)
     // Every for-sale Chase is either in this list or fully listed.
     const allChase = applyFilter(catalogue.entries, toggle(filterFor('bucket', 'for_sale'), 'variant', 'Chase'))
     expect(tallyCopies(allChase).total).toBe(35)
     expect(allChase.filter((m) => m.entry.notListed === 0).length + matches.length).toBe(allChase.length)
+    // The copies shown are exactly the ones still to list.
+    expect(tallyCopies(matches).total).toBe(allChase.reduce((n, m) => n + m.entry.notListed, 0))
   })
 
   it('filters by platform and by listed or not', () => {
@@ -233,6 +236,84 @@ describe.skipIf(!present)("the catalogue built from Greg's real spreadsheet", ()
     expect(vinted.reduce((n, m) => n + (m.entry.listedByPlatform.Vinted ?? 0), 0)).toBe(16)
     const notListed = applyFilter(catalogue.entries, filterFor('listed', 'no'))
     expect(notListed.reduce((n, m) => n + m.entry.notListed, 0)).toBe(102)
+    expect(notListed.every((m) => m.copies.length === m.entry.notListed)).toBe(true)
+  })
+
+  it('"For sale, not listed" shows exactly the 102 copies that need listing', () => {
+    const matches = applyFilter(catalogue.entries, filterFor('listed', 'no'))
+    expect(tallyCopies(matches)).toEqual({ total: 102, for_sale: 102, greg: 0, kaitlyn: 0 })
+    // ...and "Listed somewhere" shows exactly the 44 listed units.
+    expect(tallyCopies(applyFilter(catalogue.entries, filterFor('listed', 'yes'))).total).toBe(44)
+    // Every for-sale copy is one or the other.
+    const each = catalogue.entries.flatMap((e) => e.copies).filter((c) => c.copy.bucket === 'for_sale').map((c) => c.listed)
+    expect(each.filter((state) => state === 'no')).toHaveLength(102)
+    expect(each.filter((state) => state === 'attached' || state === 'assumed')).toHaveLength(44)
+    expect(each.filter((state) => state === 'attached')).toHaveLength(1)
+  })
+
+  it('checks "listed or not" against the same copy as the other choices', () => {
+    const codes = (query: string) =>
+      applyFilter(catalogue.entries, fromQuery(query))
+        .flatMap((m) => m.copies.map((c) => c.copy.code))
+        .sort()
+    // Flawed and not listed: the four flawed copies that are not on a listing.
+    expect(codes('f=cond:flaw&f=listed:no')).toEqual(['C-0031', 'C-0088', 'C-0115', 'C-0130'])
+    // Flawed and listed: only the Flash Chase that Greg confirmed is on eBay.
+    expect(codes('f=cond:flaw&f=listed:yes')).toEqual(['C-0123'])
+    // Nothing in a personal collection is "for sale, not listed".
+    expect(codes('f=bucket:greg&f=listed:no')).toEqual([])
+    expect(codes('f=bucket:kaitlyn&f=listed:yes')).toEqual([])
+  })
+
+  it('finds a figure with nothing owned when it is searched for by name', () => {
+    const labels = applyFilter(catalogue.entries, { ...emptyFilter(), q: 'kara' }).map((m) => entryLabel(m.entry))
+    expect(labels[0]).toBe('Kara Thrace (Chase)')
+    // ...but not when a copy-level filter is on, because it has no copies.
+    expect(applyFilter(catalogue.entries, { ...filterFor('bucket', 'for_sale'), q: 'kara thrace' })).toEqual([])
+  })
+
+  it('searches the automatic tags too: bag, site, owner and condition', () => {
+    const count = (q: string) => applyFilter(catalogue.entries, { ...emptyFilter(), q }).length
+    expect(count('bag 06')).toBeGreaterThan(0)
+    expect(count('vinted')).toBe(applyFilter(catalogue.entries, filterFor('platform', 'Vinted')).length)
+    expect(count('flaw')).toBeGreaterThanOrEqual(5)
+    expect(count('loose')).toBeGreaterThanOrEqual(2)
+    expect(count('kaitlyn')).toBeGreaterThanOrEqual(25)
+  })
+
+  it('keeps a chosen sort while searching, and puts best matches first otherwise', () => {
+    const byMatch = applyFilter(catalogue.entries, { ...emptyFilter(), q: 'harry potter' })
+    expect(byMatch.every((m, i) => i === 0 || byMatch[i - 1].score >= m.score)).toBe(true)
+    const byMost = applyFilter(catalogue.entries, { ...emptyFilter(), q: 'harry potter', sort: 'most' })
+    expect(byMost.every((m, i) => i === 0 || byMost[i - 1].copies.length >= m.copies.length)).toBe(true)
+    expect(byMost.map((m) => m.entry.key).sort()).toEqual(byMatch.map((m) => m.entry.key).sort())
+  })
+
+  it('a tag on one copy matches only that copy; a tag on the figure matches all its copies', () => {
+    const draco = find('Draco Malfoy (Chase)')
+    const oneCopy = draco.copies.find((c) => c.copy.bucket === 'for_sale')!.copy
+    const tagged: Db = {
+      ...db,
+      tags: [
+        { id: 't1', name: 'Keep for now' },
+        { id: 't2', name: 'horror' },
+      ],
+      copyTags: [{ copy_id: oneCopy.id, tag_id: 't1' }],
+      figureTags: [{ figure_id: draco.figure!.id, tag_id: 't2' }],
+    }
+    const entries = buildCatalogue(tagged).entries
+    const copyTag = applyFilter(entries, filterFor('tag', 'keep for now'))
+    expect(copyTag.map((m) => [entryLabel(m.entry), m.copies.map((c) => c.copy.code)])).toEqual([['Draco Malfoy (Chase)', [oneCopy.code]]])
+    expect(applyFilter(entries, toggle(filterFor('tag', 'keep for now'), 'bucket', 'greg'))).toEqual([])
+    const figureTag = applyFilter(entries, filterFor('tag', 'HORROR'))
+    expect(figureTag).toHaveLength(1)
+    expect(figureTag[0].copies).toHaveLength(draco.counts.owned)
+    expect(buildCatalogue(tagged).facets.tag).toEqual([
+      ['horror', 1],
+      ['Keep for now', 1],
+    ])
+    // Tags are searchable.
+    expect(applyFilter(entries, { ...emptyFilter(), q: 'horror' }).map((m) => entryLabel(m.entry))).toContain('Draco Malfoy (Chase)')
   })
 
   it('offers every license, variant, bag and platform as a filter', () => {

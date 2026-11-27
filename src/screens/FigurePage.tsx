@@ -1,20 +1,25 @@
 import { useState } from 'react'
-import { Link, useParams } from 'react-router'
+import { Link, useLocation, useParams } from 'react-router'
 import { Chip, ListedBadges, TagLink, VariantChip } from '../components/catalogue-ui'
-import { CopyCard } from '../components/CopyCard'
+import { CopyCard, CopyGroup } from '../components/CopyCard'
+import { groupIdentical } from '../lib/catalogue/copies'
 import { TagEditor, TextBox } from '../components/forms'
-import { moneyText, readMoney } from '../lib/form-values'
+import { moneyText, readMoney, todayIso } from '../lib/form-values'
 import { Button, Card, Notice } from '../components/ui'
 import { useData } from '../data/store'
-import { BUCKET_SHORT, BUCKETS, type Figure } from '../data/types'
-import { entryLabel, type Entry, type Partner } from '../lib/catalogue/build'
+import { BUCKET_SHORT, BUCKETS, type Figure, type Release } from '../data/types'
+import type { Entry, Partner } from '../lib/catalogue/build'
 import { formatCents, formatCentsOrUnknown } from '../lib/money'
 
 /** Everything about one figure (or one release's sealed blind boxes). */
 export function FigurePage() {
+  // React Router has already decoded the address, so the key is used exactly as given.
   const { key = '' } = useParams()
   const { catalogue, db } = useData()
-  const entry = catalogue.byKey.get(decodeURIComponent(key))
+  const location = useLocation()
+  const entry = catalogue.byKey.get(key)
+  // Go back to the list he came from, with its search and filters, when we know it.
+  const back = (location.state as { back?: string } | null)?.back ?? '/catalogue'
 
   if (!entry) {
     return (
@@ -29,25 +34,27 @@ export function FigurePage() {
   }
 
   const { release, figure } = entry
-  const revealChoices = entry.kind === 'sealed' ? db.figures.filter((f) => f.release_id === release.id) : undefined
+  const figures = db.figures.filter((f) => f.release_id === release.id).sort((a, b) => a.variant.localeCompare(b.variant))
+  const groups = groupIdentical(entry.copies)
 
   return (
-    <div className="space-y-4">
+    // The key makes every figure start with fresh forms: nothing typed on one page can be saved onto another.
+    <div className="space-y-4" key={entry.key}>
       <div>
-        <Link to="/catalogue" className="inline-flex min-h-11 items-center text-sm font-semibold text-accent">
-          ‹ Catalogue
+        <Link to={back} className="inline-flex min-h-11 items-center text-sm font-semibold text-accent">
+          ‹ {back.startsWith('/collections') ? 'Collections' : 'Catalogue'}
         </Link>
         <h1 className="text-2xl font-bold tracking-tight">
-          {entry.kind === 'sealed' ? 'Sealed blind box' : entry.title} <VariantChip variant={entry.variant} />
+          {entry.kind === 'sealed' ? 'Sealed blind box' : entry.title} {entry.kind === 'sealed' ? null : <VariantChip variant={entry.variant} />}
         </h1>
         <p className="mt-0.5 text-ink-2">{release.name}</p>
         <div className="mt-2 flex flex-wrap gap-1.5">
           {entry.brand ? <TagLink group="brand" value={entry.brand} /> : null}
           {release.license ? <TagLink group="license" value={release.license} /> : null}
-          {entry.variant ? <TagLink group="variant" value={entry.variant} /> : null}
+          <TagLink group="variant" value={entry.variant ?? 'Sealed'} />
           {release.exclusive ? <TagLink group="exclusive" value={release.exclusive} /> : null}
           {entry.tags.map((tag) => (
-            <TagLink key={tag} group="tag" value={tag} />
+            <TagLink key={tag} group="tag" value={tag} tone="accent" />
           ))}
         </div>
       </div>
@@ -68,22 +75,7 @@ export function FigurePage() {
         </Notice>
       ) : null}
 
-      <Card>
-        <h2 className="font-semibold">Details</h2>
-        <dl className="mt-2 space-y-2 text-sm">
-          {figure?.how_to_tell ? <Detail label="How to tell it apart" value={figure.how_to_tell} /> : null}
-          {figure?.other_names ? <Detail label="Other names" value={figure.other_names} /> : null}
-          <Detail label="Edition size" value={release.edition_size ? release.edition_size.toLocaleString('en-US') : 'Not known'} />
-          {release.barcode ? <Detail label="Barcode" value={release.barcode} /> : null}
-          {release.notes ? <Detail label="Release notes" value={release.notes} /> : null}
-          <Detail label="IDs" value={[figure?.code, release.code].filter(Boolean).join(' · ') || 'None'} />
-        </dl>
-        {release.url ? (
-          <a href={release.url} target="_blank" rel="noreferrer noopener" className="mt-2 inline-flex min-h-11 items-center font-semibold text-accent">
-            Open the maker’s page ↗
-          </a>
-        ) : null}
-      </Card>
+      <DetailsCard release={release} figure={figure} />
 
       {entry.partners.length > 0 ? (
         <Card>
@@ -102,7 +94,7 @@ export function FigurePage() {
             Copies you own <span className="font-normal text-ink-2">({entry.copies.length})</span>
           </h2>
           <Link
-            to={`/add?release=${encodeURIComponent(release.id)}${figure ? `&figure=${encodeURIComponent(figure.id)}` : ''}`}
+            to={`/add?release=${encodeURIComponent(release.id)}${figure ? `&figure=${encodeURIComponent(figure.id)}` : '&sealed=1'}`}
             className="inline-flex min-h-11 items-center rounded-xl border border-line bg-surface px-3 font-semibold"
           >
             Add copies
@@ -114,9 +106,13 @@ export function FigurePage() {
           </Card>
         ) : (
           <ul className="space-y-2">
-            {entry.copies.map((view) => (
-              <CopyCard key={view.copy.id} entry={entry} view={view} revealChoices={revealChoices} />
-            ))}
+            {groups.map((views) =>
+              views.length === 1 ? (
+                <CopyCard key={views[0].copy.id} entry={entry} view={views[0]} figures={figures} />
+              ) : (
+                <CopyGroup key={views.map((v) => v.copy.id).join()} entry={entry} views={views} figures={figures} />
+              ),
+            )}
           </ul>
         )}
       </section>
@@ -188,12 +184,24 @@ export function FigurePage() {
         </Card>
       ) : null}
 
+      {figures.length < 2 ? (
+        <Card>
+          <h2 className="font-semibold">{figures.length === 0 ? 'No figures in this release yet' : 'Only one figure of this release is in your catalogue'}</h2>
+          <p className="mt-1 text-ink-2">Got the {figures[0]?.variant === 'Hero' ? 'Chase' : 'other one'} too? Add it, then add your copies.</p>
+          <Link
+            to={`/add?release=${encodeURIComponent(release.id)}&newfigure=1`}
+            className="mt-2 inline-flex min-h-11 items-center rounded-xl border border-line bg-surface px-3 font-semibold"
+          >
+            Add the other figure
+          </Link>
+        </Card>
+      ) : null}
+
       <Card>
         <h2 className="font-semibold">Photos</h2>
         <p className="mt-1 text-ink-2">Photos arrive in a later stage. There will be room for them here and on each copy.</p>
       </Card>
 
-      <p className="sr-only">{entryLabel(entry)}</p>
     </div>
   )
 }
@@ -217,7 +225,8 @@ function Detail({ label, value }: { label: string; value: string }) {
 }
 
 function PartnerRow({ partner }: { partner: Partner }) {
-  const held = BUCKETS.filter((bucket) => partner.byBucket[bucket] > 0).map((bucket) => `${partner.byBucket[bucket]} ${BUCKET_SHORT[bucket].toLowerCase()}`)
+  const words = { for_sale: 'for sale', greg: 'Greg’s', kaitlyn: 'Kaitlyn’s' }
+  const held = BUCKETS.filter((bucket) => partner.byBucket[bucket] > 0).map((bucket) => `${partner.byBucket[bucket]} ${words[bucket]}`)
   return (
     <li>
       <Link to={`/figure/${encodeURIComponent(partner.figure.id)}`} className="flex min-h-12 items-center justify-between gap-3 py-2">
@@ -265,8 +274,7 @@ function ValueCard({ figure }: { figure: Figure }) {
     setBusy(true)
     setError(null)
     try {
-      const today = new Date()
-      const checked = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
+      const checked = todayIso()
       await actions.updateFigure(figure.id, {
         est_value_cents: v.cents,
         // The "last checked" date moves only when the value itself is changed.
@@ -323,6 +331,140 @@ function ValueCard({ figure }: { figure: Figure }) {
             <dd className="text-base font-semibold tabular-nums">{formatCentsOrUnknown(figure.floor_price_cents, 'Not set')}</dd>
           </div>
         </dl>
+      )}
+      {!editing && figure.est_value_cents !== null && figure.est_value_checked_on !== todayIso() ? (
+        <Button
+          variant="quiet"
+          busy={busy}
+          onClick={async () => {
+            setBusy(true)
+            setError(null)
+            try {
+              await actions.updateFigure(figure.id, { est_value_checked_on: todayIso() })
+            } catch (problem) {
+              setError(problem instanceof Error ? problem.message : 'That change could not be saved.')
+            } finally {
+              setBusy(false)
+            }
+          }}
+        >
+          I checked the value today, it’s still right
+        </Button>
+      ) : null}
+      {!editing && error ? <Notice tone="bad">{error}</Notice> : null}
+    </Card>
+  )
+}
+
+/** Details of the figure and its release, with an editor for the things that can be corrected. */
+function DetailsCard({ release, figure }: { release: Release; figure: Figure | null }) {
+  const { actions } = useData()
+  const [editing, setEditing] = useState(false)
+  const [form, setForm] = useState({ name: '', license: '', edition: '', exclusive: '', barcode: '', url: '', releaseNotes: '', tell: '', other: '', figureNotes: '' })
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const set = (field: keyof typeof form) => (value: string) => setForm((current) => ({ ...current, [field]: value }))
+  const blank = (text: string) => (text.trim() === '' ? null : text.trim())
+
+  function open() {
+    setForm({
+      name: release.name,
+      license: release.license ?? '',
+      edition: release.edition_size === null ? '' : String(release.edition_size),
+      exclusive: release.exclusive ?? '',
+      barcode: release.barcode ?? '',
+      url: release.url ?? '',
+      releaseNotes: release.notes ?? '',
+      tell: figure?.how_to_tell ?? '',
+      other: figure?.other_names ?? '',
+      figureNotes: figure?.notes ?? '',
+    })
+    setError(null)
+    setEditing(true)
+  }
+
+  async function save() {
+    if (busy) return
+    let edition: number | null = null
+    if (form.edition.trim() !== '') {
+      const digits = form.edition.replace(/,/g, '').trim()
+      if (!/^\d+$/.test(digits) || Number(digits) < 1) return setError('Edition size should be a whole number, or left blank.')
+      edition = Number(digits)
+    }
+    if (form.name.trim() === '') return setError('The release needs a name.')
+    if (form.url.trim() !== '' && !/^https?:\/\//i.test(form.url.trim())) return setError('The link should start with https://')
+    setBusy(true)
+    setError(null)
+    try {
+      const releaseAfter = { name: form.name.trim(), license: blank(form.license), edition_size: edition, exclusive: blank(form.exclusive), barcode: blank(form.barcode), url: blank(form.url), notes: blank(form.releaseNotes) }
+      const releasePatch = Object.fromEntries(Object.entries(releaseAfter).filter(([key, value]) => release[key as keyof Release] !== value))
+      await actions.updateRelease(release.id, releasePatch)
+      if (figure) {
+        const figureAfter = { how_to_tell: blank(form.tell), other_names: blank(form.other), notes: blank(form.figureNotes) }
+        const figurePatch = Object.fromEntries(Object.entries(figureAfter).filter(([key, value]) => figure[key as keyof Figure] !== value))
+        await actions.updateFigure(figure.id, figurePatch)
+      }
+      setEditing(false)
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : 'That change could not be saved.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Card>
+      <div className="flex items-center justify-between">
+        <h2 className="font-semibold">Details</h2>
+        {editing ? null : (
+          <Button variant="quiet" onClick={open}>
+            Edit
+          </Button>
+        )}
+      </div>
+      {editing ? (
+        <div className="mt-2 space-y-3">
+          {figure ? (
+            <>
+              <TextBox label="Other names you use for it" value={form.other} onChange={set('other')} hint="Search finds the figure by these too." />
+              <TextBox label="How to tell it apart" value={form.tell} onChange={set('tell')} />
+              <TextBox label="Notes on this figure" value={form.figureNotes} onChange={set('figureNotes')} />
+            </>
+          ) : null}
+          <TextBox label="Official release name" value={form.name} onChange={set('name')} hint="Shared by every figure in this release." />
+          <TextBox label="License" value={form.license} onChange={set('license')} />
+          <TextBox label="Edition size" value={form.edition} onChange={set('edition')} inputMode="numeric" placeholder="Leave blank if not known" />
+          <TextBox label="Exclusive or sticker" value={form.exclusive} onChange={set('exclusive')} />
+          <TextBox label="Barcode (UPC)" value={form.barcode} onChange={set('barcode')} inputMode="numeric" />
+          <TextBox label="Link to the maker’s page" value={form.url} onChange={set('url')} inputMode="url" />
+          <TextBox label="Notes on this release" value={form.releaseNotes} onChange={set('releaseNotes')} />
+          {error ? <Notice tone="bad">{error}</Notice> : null}
+          <div className="flex gap-2">
+            <Button busy={busy} onClick={save}>
+              Save
+            </Button>
+            <Button variant="quiet" disabled={busy} onClick={() => setEditing(false)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <dl className="mt-2 space-y-2 text-sm">
+            {figure?.how_to_tell ? <Detail label="How to tell it apart" value={figure.how_to_tell} /> : null}
+            {figure?.other_names ? <Detail label="Other names" value={figure.other_names} /> : null}
+            {figure?.notes ? <Detail label="Notes on this figure" value={figure.notes} /> : null}
+            <Detail label="Edition size" value={release.edition_size ? release.edition_size.toLocaleString('en-US') : 'Not known'} />
+            {release.barcode ? <Detail label="Barcode" value={release.barcode} /> : null}
+            {release.notes ? <Detail label="Release notes" value={release.notes} /> : null}
+            <Detail label="IDs" value={[figure?.code, release.code].filter(Boolean).join(' · ') || 'None'} />
+          </dl>
+          {release.url ? (
+            <a href={release.url} target="_blank" rel="noreferrer noopener" className="mt-2 inline-flex min-h-11 items-center font-semibold text-accent">
+              Open the maker’s page ↗
+            </a>
+          ) : null}
+        </>
       )}
     </Card>
   )

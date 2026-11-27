@@ -1,14 +1,18 @@
 import { useState } from 'react'
+import { useNavigate } from 'react-router'
 import { useData, type CopyPatch } from '../data/store'
-import { BUCKETS, BUCKET_SHORT, type Bucket, type Figure } from '../data/types'
+import { BUCKET_LABEL, BUCKET_SHORT, BUCKETS, type Bucket, type CopyStatus, type Figure } from '../data/types'
 import type { CopyView, Entry } from '../lib/catalogue/build'
+import { conditionLine } from '../lib/catalogue/condition'
+import { resolveStorage } from '../lib/catalogue/copies'
+import { changedFields, fromTri, moneyText, readMoney, toTri, type Tri } from '../lib/form-values'
 import { reserveFigure } from '../lib/inventory/stats'
 import { formatCents } from '../lib/money'
-import { Chip } from './catalogue-ui'
-import { conditionLine } from '../lib/catalogue/condition'
-import { fromTri, moneyText, readMoney, toTri, type Tri } from '../lib/form-values'
-import { SelectBox, StoragePicker, TagEditor, TextBox, TriBox } from './forms'
+import { Chip, TagLink } from './catalogue-ui'
+import { SelectBox, StoragePicker, TagEditor, TextBox, TriBox, type StorageChoice } from './forms'
 import { Button, Notice } from './ui'
+
+const SEALED = '__sealed__'
 
 /**
  * What would go wrong if this for-sale copy stopped being for sale: it may be attached to
@@ -27,11 +31,54 @@ function leavingSaleWarning(entry: Entry, view: CopyView): string | null {
     entry.live.map((l) => ({ quantity: l.listing.quantity, copyIds: l.copyIds })),
   )
   if (!after.overListed || entry.overListed) return null
-  return `Live listings offer ${entry.listedUnits} of this figure, and only ${remaining.filter((c) => !c.flaw).length} sound for-sale ${remaining.length === 1 ? 'copy' : 'copies'} would be left. If you move it, end or reduce a listing.`
+  const sound = remaining.filter((c) => !c.flaw).length
+  return `Live listings offer ${entry.listedUnits} of this figure, and only ${sound} sound for-sale ${sound === 1 ? 'copy' : 'copies'} would be left. If you move it, end or reduce a listing.`
 }
 
-export function CopyCard({ entry, view, revealChoices }: { entry: Entry; view: CopyView; revealChoices?: Figure[] }) {
+/** The tags on a copy, each one a link to the catalogue filtered to it. */
+export function CopyChips({ view }: { view: CopyView }) {
+  const { copy } = view
+  return (
+    <>
+      <TagLink group="storage" value={view.storage ?? 'none'}>
+        {view.storage ?? 'No storage set'}
+      </TagLink>
+      {copy.status === 'incoming' ? (
+        <TagLink group="cond" value="incoming">
+          On its way
+        </TagLink>
+      ) : null}
+      {copy.flaw ? (
+        <TagLink group="cond" value="flaw" tone="bad">
+          Flaw
+        </TagLink>
+      ) : null}
+      {copy.boxed === false ? (
+        <TagLink group="cond" value="loose">
+          Loose
+        </TagLink>
+      ) : null}
+      {copy.boxed !== false && copy.has_sleeve === false ? (
+        <TagLink group="cond" value="no_sleeve">
+          No sleeve
+        </TagLink>
+      ) : null}
+      {[...new Set(view.attachedTo.map((l) => l.platform))].map((platform) => (
+        <TagLink key={platform} group="platform" value={platform} tone="good">
+          On {platform}
+        </TagLink>
+      ))}
+      {view.tags.map((tag) => (
+        <TagLink key={tag} group="tag" value={tag} tone="accent" />
+      ))}
+    </>
+  )
+}
+
+/** One physical copy: its details, a one-tap owner switch, and an editor. */
+export function CopyCard({ entry, view, figures }: { entry: Entry; view: CopyView; figures: Figure[] }) {
   const { actions } = useData()
+  const navigate = useNavigate()
   const { copy } = view
   const [editing, setEditing] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -66,22 +113,10 @@ export function CopyCard({ entry, view, revealChoices }: { entry: Entry; view: C
   return (
     <li className="rounded-2xl border border-line bg-surface p-4">
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className="font-semibold">{copy.code ?? 'Copy'}</span>
-        {view.storage ? <Chip>{view.storage}</Chip> : <Chip>No storage set</Chip>}
-        {copy.status === 'incoming' ? <Chip tone="accent">On its way</Chip> : null}
-        {copy.flaw ? <Chip tone="bad">Flaw</Chip> : null}
-        {view.attachedTo.map((l) => (
-          <Chip key={l.listing.id} tone="good">
-            On {l.platform}
-          </Chip>
-        ))}
-        {view.tags.map((tag) => (
-          <Chip key={tag} tone="accent">
-            {tag}
-          </Chip>
-        ))}
+        <span className="mr-1 font-semibold">{copy.code ?? 'Copy'}</span>
+        <CopyChips view={view} />
       </div>
-      <p className="mt-1 text-sm text-ink-2">{conditionLine(view)}</p>
+      <p className="mt-1.5 text-sm text-ink-2">{conditionLine(view)}</p>
       {copy.condition_note ? <p className="mt-0.5 text-sm text-ink-2">Note: {copy.condition_note}</p> : null}
       <p className="mt-0.5 text-sm text-ink-2">Cost: {copy.cost_cents === null ? 'unknown' : formatCents(copy.cost_cents)}</p>
 
@@ -104,7 +139,7 @@ export function CopyCard({ entry, view, revealChoices }: { entry: Entry; view: C
       {pendingBucket && warning ? (
         <div className="mt-3 space-y-2">
           <Notice tone="warn">{warning}</Notice>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button
               variant="secondary"
               busy={busy}
@@ -130,16 +165,28 @@ export function CopyCard({ entry, view, revealChoices }: { entry: Entry; view: C
         </div>
       ) : null}
 
-      {revealChoices && revealChoices.length > 0 ? (
+      {entry.kind === 'sealed' && figures.length > 0 ? (
         <div className="mt-3">
           <p className="text-sm font-medium text-ink-2">Opened it? Say what was inside:</p>
           <div className="mt-1 flex flex-wrap gap-2">
-            {revealChoices.map((figure) => (
-              <Button key={figure.id} variant="secondary" disabled={busy} onClick={() => run(() => actions.revealCopy(copy.id, figure.id))}>
+            {figures.map((figure) => (
+              <Button
+                key={figure.id}
+                variant="secondary"
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    await actions.updateCopy(copy.id, { figure_id: figure.id })
+                    // The copy now lives on that figure's page. Go there, so it is clear where it went.
+                    navigate(`/figure/${encodeURIComponent(figure.id)}`)
+                  })
+                }
+              >
                 {figure.name} ({figure.variant})
               </Button>
             ))}
           </div>
+          <p className="mt-1 text-sm text-ink-3">Tapped the wrong one? Open the copy on that figure’s page, choose “Edit this copy”, and change “Which figure”.</p>
         </div>
       ) : null}
 
@@ -148,25 +195,34 @@ export function CopyCard({ entry, view, revealChoices }: { entry: Entry; view: C
           {editing ? 'Close' : 'Edit this copy'}
         </Button>
       </div>
-      {editing ? <CopyEditor view={view} onDone={() => setEditing(false)} /> : null}
+      {editing ? <CopyEditor views={[view]} figures={figures} onDone={() => setEditing(false)} /> : null}
     </li>
   )
 }
 
-function CopyEditor({ view, onDone }: { view: CopyView; onDone: () => void }) {
+/**
+ * Edits one copy, or several identical copies at once. Only the fields that were actually
+ * changed are saved, so a change made on another device to some other field is not undone.
+ */
+export function CopyEditor({ views, figures, onDone }: { views: CopyView[]; figures: Figure[]; onDone: () => void }) {
   const { actions } = useData()
-  const { copy } = view
-  const [storage, setStorage] = useState<string | null>(copy.storage_location_id)
-  const [boxed, setBoxed] = useState<Tri>(toTri(copy.boxed))
-  const [sleeve, setSleeve] = useState<Tri>(toTri(copy.has_sleeve))
-  const [coa, setCoa] = useState<Tri>(toTri(copy.has_coa))
-  const [protector, setProtector] = useState<Tri>(toTri(copy.in_protector))
-  const [flaw, setFlaw] = useState(copy.flaw ? 'yes' : 'no')
-  const [note, setNote] = useState(copy.condition_note ?? '')
-  const [cost, setCost] = useState(moneyText(copy.cost_cents))
-  const [status, setStatus] = useState(copy.status)
+  const navigate = useNavigate()
+  const first = views[0].copy
+  const many = views.length > 1
+  const [bucket, setBucket] = useState<Bucket>(first.bucket)
+  const [storage, setStorage] = useState<StorageChoice>({ id: first.storage_location_id, newName: null })
+  const [boxed, setBoxed] = useState<Tri>(toTri(first.boxed))
+  const [sleeve, setSleeve] = useState<Tri>(toTri(first.has_sleeve))
+  const [coa, setCoa] = useState<Tri>(toTri(first.has_coa))
+  const [protector, setProtector] = useState<Tri>(toTri(first.in_protector))
+  const [flaw, setFlaw] = useState(first.flaw ? 'yes' : 'no')
+  const [note, setNote] = useState(first.condition_note ?? '')
+  const [cost, setCost] = useState(moneyText(first.cost_cents))
+  const [status, setStatus] = useState<CopyStatus>(first.status)
+  const [which, setWhich] = useState(first.figure_id ?? SEALED)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [confirmRemove, setConfirmRemove] = useState(false)
 
   async function save() {
     if (busy) return
@@ -175,22 +231,28 @@ function CopyEditor({ view, onDone }: { view: CopyView; onDone: () => void }) {
       setError(money.message)
       return
     }
-    const patch: CopyPatch = {
-      storage_location_id: storage,
-      boxed: fromTri(boxed),
-      has_sleeve: fromTri(sleeve),
-      has_coa: fromTri(coa),
-      in_protector: fromTri(protector),
-      flaw: flaw === 'yes',
-      condition_note: note.trim() === '' ? null : note.trim(),
-      cost_cents: money.cents,
-      status,
-    }
     setBusy(true)
     setError(null)
     try {
-      await actions.updateCopy(copy.id, patch)
+      const after: CopyPatch = {
+        bucket,
+        storage_location_id: await resolveStorage(storage, actions),
+        boxed: fromTri(boxed),
+        has_sleeve: fromTri(sleeve),
+        has_coa: fromTri(coa),
+        in_protector: fromTri(protector),
+        flaw: flaw === 'yes',
+        condition_note: note.trim() === '' ? null : note.trim(),
+        cost_cents: money.cents,
+        status,
+        figure_id: which === SEALED ? null : which,
+      }
+      const patch = changedFields(first, after)
+      if (many) await actions.updateCopies(views.map((v) => v.copy.id), patch)
+      else await actions.updateCopy(first.id, patch)
       onDone()
+      // If the copy was moved to another figure, follow it.
+      if (!many && patch.figure_id !== undefined) navigate(patch.figure_id ? `/figure/${encodeURIComponent(patch.figure_id)}` : '/catalogue?f=cond%3Asealed')
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'That change could not be saved.')
     } finally {
@@ -198,8 +260,29 @@ function CopyEditor({ view, onDone }: { view: CopyView; onDone: () => void }) {
     }
   }
 
+  async function remove() {
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      await actions.deleteCopy(first.id)
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : 'That copy could not be removed.')
+      setBusy(false)
+      setConfirmRemove(false)
+    }
+  }
+
   return (
     <div className="mt-3 space-y-3 border-t border-line pt-3">
+      {many ? (
+        <>
+          <p className="text-sm text-ink-2">
+            Changes here apply to all {views.length} copies. To change just one, choose “Show each copy”.
+          </p>
+          <SelectBox label="Owner" value={bucket} onChange={(v) => setBucket(v as Bucket)} options={BUCKETS.map((b): [string, string] => [b, BUCKET_LABEL[b]])} />
+        </>
+      ) : null}
       <StoragePicker value={storage} onChange={setStorage} />
       <div className="grid grid-cols-2 gap-3">
         <TriBox label="Box" value={boxed} onChange={setBoxed} yes="In box" no="Loose (no box)" />
@@ -217,33 +300,120 @@ function CopyEditor({ view, onDone }: { view: CopyView; onDone: () => void }) {
         ]}
       />
       <TextBox label="Condition note" value={note} onChange={setNote} placeholder="For example: small tear on the side of the box" />
-      <TextBox label="Cost paid" value={cost} onChange={setCost} inputMode="decimal" placeholder="Leave blank if unknown" hint="Blank means unknown. It never counts as zero." />
-      {copy.status === 'incoming' || copy.status === 'in_hand' ? (
+      <TextBox
+        label={many ? 'Cost paid, each' : 'Cost paid'}
+        value={cost}
+        onChange={setCost}
+        inputMode="decimal"
+        placeholder="Leave blank if unknown"
+        hint="Blank means unknown. It never counts as zero."
+      />
+      {first.status === 'incoming' || first.status === 'in_hand' ? (
         <SelectBox
-          label="Where is it?"
+          label={many ? 'Where are they?' : 'Where is it?'}
           value={status}
-          onChange={(v) => setStatus(v as typeof status)}
+          onChange={(v) => setStatus(v as CopyStatus)}
           options={[
             ['in_hand', 'In hand'],
-            ['incoming', 'On its way to me'],
+            ['incoming', many ? 'On their way to me' : 'On its way to me'],
           ]}
         />
       ) : null}
-      <TagEditor
-        label="Tags on this copy"
-        tags={view.tags}
-        onAdd={(name) => actions.setCopyTag(copy.id, name, true)}
-        onRemove={(name) => actions.setCopyTag(copy.id, name, false)}
-      />
+      {!many ? (
+        <>
+          <SelectBox
+            label="Which figure is this?"
+            value={which}
+            onChange={setWhich}
+            hint="Change this only if it was recorded as the wrong one."
+            options={[...figures.map((f): [string, string] => [f.id, `${f.name} (${f.variant})`]), [SEALED, 'Sealed blind box (don’t know yet)']]}
+          />
+          <TagEditor
+            label="Tags on this copy"
+            tags={views[0].tags}
+            onAdd={(name) => actions.setCopyTag(first.id, name, true)}
+            onRemove={(name) => actions.setCopyTag(first.id, name, false)}
+          />
+        </>
+      ) : null}
       {error ? <Notice tone="bad">{error}</Notice> : null}
-      <div className="flex gap-2">
-        <Button busy={busy} onClick={save}>
-          Save
+      <div className="flex flex-wrap gap-2">
+        <Button busy={busy && !confirmRemove} disabled={busy} onClick={save}>
+          {many ? `Save all ${views.length}` : 'Save'}
         </Button>
         <Button variant="quiet" disabled={busy} onClick={onDone}>
           Cancel
         </Button>
       </div>
+      {!many ? (
+        <div className="border-t border-line pt-3">
+          {confirmRemove ? (
+            <div className="space-y-2">
+              <Notice tone="warn">
+                Remove {first.code ?? 'this copy'} for good? Use this only for a copy added by mistake. For a copy you sold, wait for “Mark sold”.
+              </Notice>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="secondary" busy={busy} onClick={remove}>
+                  Yes, remove it
+                </Button>
+                <Button variant="quiet" disabled={busy} onClick={() => setConfirmRemove(false)}>
+                  Keep it
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <Button variant="quiet" disabled={busy} onClick={() => setConfirmRemove(true)}>
+              Added by mistake? Remove this copy
+            </Button>
+          )}
+        </div>
+      ) : null}
     </div>
+  )
+}
+
+/** Several identical copies shown as one card with a count. Open it to deal with one of them. */
+export function CopyGroup({ entry, views, figures }: { entry: Entry; views: CopyView[]; figures: Figure[] }) {
+  const [showEach, setShowEach] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const first = views[0]
+  const codes = views.map((v) => v.copy.code).filter(Boolean)
+  return (
+    <li className="rounded-2xl border border-line bg-surface p-4">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="mr-1 text-lg font-bold tabular-nums">{views.length} identical copies</span>
+        <Chip>{BUCKET_SHORT[first.copy.bucket]}</Chip>
+        <CopyChips view={first} />
+      </div>
+      <p className="mt-1.5 text-sm text-ink-2">{conditionLine(first)}</p>
+      {first.copy.condition_note ? <p className="mt-0.5 text-sm text-ink-2">Note: {first.copy.condition_note}</p> : null}
+      <p className="mt-0.5 text-sm text-ink-2">Cost: {first.copy.cost_cents === null ? 'unknown' : `${formatCents(first.copy.cost_cents)} each`}</p>
+      {codes.length > 0 ? <p className="mt-0.5 text-sm text-ink-3">{codes.join(', ')}</p> : null}
+      <div className="mt-2 flex flex-wrap gap-2">
+        <Button
+          variant="secondary"
+          aria-expanded={showEach}
+          onClick={() => {
+            setShowEach((open) => !open)
+            setEditing(false)
+          }}
+        >
+          {showEach ? 'Hide the copies' : 'Show each copy'}
+        </Button>
+        {showEach ? null : (
+          <Button variant="quiet" aria-expanded={editing} onClick={() => setEditing((open) => !open)}>
+            {editing ? 'Close' : `Edit all ${views.length}`}
+          </Button>
+        )}
+      </div>
+      {editing && !showEach ? <CopyEditor views={views} figures={figures} onDone={() => setEditing(false)} /> : null}
+      {showEach ? (
+        <ul className="mt-3 space-y-2">
+          {views.map((view) => (
+            <CopyCard key={view.copy.id} entry={entry} view={view} figures={figures} />
+          ))}
+        </ul>
+      ) : null}
+    </li>
   )
 }

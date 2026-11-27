@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fromTri, moneyText, readMoney, toTri } from './form-values'
+import { changedFields, fromTri, moneyText, readMoney, todayIso, toTri } from './form-values'
 
 describe('form values', () => {
   it('yes / no / not recorded round-trips with true / false / null', () => {
@@ -29,5 +29,17 @@ describe('form values', () => {
       const back = readMoney(moneyText(cents), 'x')
       expect(back).toEqual({ ok: true, cents })
     }
+  })
+
+  it('keeps only the fields that changed', () => {
+    const before = { a: 1, b: 'x', c: null as number | null, d: true }
+    expect(changedFields(before, { a: 1, b: 'y', c: null, d: false })).toEqual({ b: 'y', d: false })
+    expect(changedFields(before, { a: 1 })).toEqual({})
+    expect(changedFields(before, { c: 0 })).toEqual({ c: 0 })
+  })
+
+  it('gives today as a plain date in local time', () => {
+    expect(todayIso(new Date(2026, 10, 26, 23, 59))).toBe('2026-11-26')
+    expect(todayIso(new Date(2027, 0, 5, 0, 1))).toBe('2027-01-05')
   })
 })

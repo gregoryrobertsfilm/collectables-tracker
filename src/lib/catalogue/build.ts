@@ -16,6 +16,15 @@ export type CopyView = {
   tags: string[]
   /** Live listings this exact copy has been attached to. */
   attachedTo: ListingView[]
+  /**
+   * Whether this copy is spoken for by a live listing:
+   *  - "attached": this exact copy is on a listing;
+   *  - "assumed": a listing's quantity covers it. Identical sound copies are
+   *    interchangeable, so which ones count as listed is arbitrary but the NUMBER is exact;
+   *  - "no": for sale and not listed (every flawed copy that is not attached is here);
+   *  - "na": not for sale.
+   */
+  listed: 'attached' | 'assumed' | 'no' | 'na'
 }
 
 export type ListingView = {
@@ -156,6 +165,7 @@ export function buildCatalogue(db: Db): Catalogue {
     storage: copy.storage_location_id === null ? null : (storageName.get(copy.storage_location_id) ?? null),
     tags: (copyTags.get(copy.id) ?? []).filter(Boolean).sort(byText),
     attachedTo: liveByCopy.get(copy.id) ?? [],
+    listed: copy.bucket === 'for_sale' && OWNED.has(copy.status) ? 'no' : 'na',
   })
 
   const copiesByFigure = new Map<string, Copy[]>()
@@ -226,7 +236,7 @@ export function buildCatalogue(db: Db): Catalogue {
           const counts = count(copiesByFigure.get(other.id) ?? [])
           return { figure: other, owned: counts.owned, byBucket: { for_sale: counts.for_sale, greg: counts.greg, kaitlyn: counts.kaitlyn } }
         }),
-      copies: owned.map(toView).sort(byCopy),
+      copies: markListed(owned.map(toView).sort(byCopy), live),
       pastCopies: all.filter((c) => !OWNED.has(c.status)).map(toView).sort(byCopy),
       counts: count(all),
       live,
@@ -272,6 +282,32 @@ export function buildCatalogue(db: Db): Catalogue {
 
   entries.sort(byEntryName)
   return { entries, byKey: new Map(entries.map((e) => [e.key, e])), facets: buildFacets(entries) }
+}
+
+/**
+ * Decides, copy by copy, which for-sale copies are spoken for by the live listings.
+ * Matches reserveFigure exactly: attached copies first, then as many sound copies as the
+ * rest of the listed quantity covers; a flawed copy is never assumed to be listed.
+ */
+function markListed(copies: CopyView[], live: ListingView[]): CopyView[] {
+  const forSale = copies.filter((view) => view.copy.bucket === 'for_sale')
+  const ids = new Set(forSale.map((view) => view.copy.id))
+  const attached = new Set<string>()
+  let unattached = 0
+  for (const listing of live) {
+    const mine = listing.copyIds.filter((id) => ids.has(id))
+    for (const id of mine) attached.add(id)
+    unattached += Math.max(0, listing.listing.quantity - mine.length)
+  }
+  return copies.map((view) => {
+    if (view.copy.bucket !== 'for_sale') return view
+    if (attached.has(view.copy.id)) return { ...view, listed: 'attached' as const }
+    if (!view.copy.flaw && unattached > 0) {
+      unattached--
+      return { ...view, listed: 'assumed' as const }
+    }
+    return { ...view, listed: 'no' as const }
+  })
 }
 
 /** The label shown for an entry: "Draco Malfoy (Chase)" or "Sealed blind box: PIX! Bloo". */
@@ -328,14 +364,21 @@ function byText(a: string, b: string): number {
   return a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' })
 }
 
+/** Like byText, but a missing value always sorts last. */
+export function byTextMissingLast(a: string | null, b: string | null): number {
+  if (a === null || a === '') return b === null || b === '' ? 0 : 1
+  if (b === null || b === '') return -1
+  return byText(a, b)
+}
+
 function byCopy(a: CopyView, b: CopyView): number {
-  return byText(a.storage ?? '~', b.storage ?? '~') || byText(a.copy.code ?? '~', b.copy.code ?? '~') || byText(a.copy.created_at, b.copy.created_at)
+  return byTextMissingLast(a.storage, b.storage) || byTextMissingLast(a.copy.code, b.copy.code) || byText(a.copy.created_at, b.copy.created_at)
 }
 
 export function byEntryName(a: Entry, b: Entry): number {
   return (
     byText(a.kind === 'sealed' ? a.release.name : a.title, b.kind === 'sealed' ? b.release.name : b.title) ||
-    byText(a.variant ?? '~', b.variant ?? '~') ||
+    byTextMissingLast(a.variant, b.variant) ||
     byText(a.release.name, b.release.name)
   )
 }

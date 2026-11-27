@@ -25,19 +25,18 @@ export function Collections() {
   return (
     <div className="space-y-3">
       <h1 className="text-2xl font-bold tracking-tight">Collections</h1>
-      <div className="grid grid-cols-2 gap-1 rounded-xl bg-surface-2 p-1" role="tablist" aria-label="Whose collection">
+      <nav className="grid grid-cols-2 gap-1 rounded-xl bg-surface-2 p-1" aria-label="Whose collection">
         {(['greg', 'kaitlyn'] as const).map((key) => (
           <NavLink
             key={key}
             to={`/collections/${key}`}
-            role="tab"
-            aria-selected={bucket === key}
+            aria-current={bucket === key ? 'page' : undefined}
             className={`flex min-h-11 items-center justify-center rounded-lg text-sm font-semibold ${bucket === key ? 'bg-accent text-accent-ink' : 'text-ink-2'}`}
           >
             {key === 'greg' ? 'Greg’s' : 'Kaitlyn’s'}
           </NavLink>
         ))}
-      </div>
+      </nav>
 
       <div className="grid grid-cols-2 gap-3">
         <div className="rounded-2xl border border-line bg-surface p-4">
@@ -63,7 +62,7 @@ export function Collections() {
           <ul className="divide-y divide-line">
             {matches.map((match) => (
               <li key={match.entry.key}>
-                <EntryRow entry={match.entry} shown={match.copies.length} total={false} />
+                <EntryRow entry={match.entry} shown={match.copies.length} plain back={`/collections/${bucket}`} />
               </li>
             ))}
           </ul>

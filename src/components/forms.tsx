@@ -1,10 +1,12 @@
 import { useState, type ReactNode } from 'react'
+import { Link } from 'react-router'
 import { useData } from '../data/store'
+import { filterFor, toQuery } from '../lib/catalogue/filter'
 import { type Tri } from '../lib/form-values'
 
 /** Form pieces shared by the copy editor, the figure page and the Add screen. */
 
-const BOX = 'block min-h-12 w-full rounded-xl border border-line bg-surface px-3 text-ink focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/30'
+const BOX = 'block min-h-12 w-full rounded-xl border border-line bg-surface px-3 text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/30'
 
 export function Labeled({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
@@ -91,66 +93,40 @@ export function TriBox({ label, value, onChange, yes = 'Yes', no = 'No' }: { lab
 
 const NEW = '__new__'
 
-/** Pick a storage location, or type a new one. Returns the chosen location's id (or null for none). */
-export function StoragePicker({ value, onChange }: { value: string | null; onChange: (id: string | null) => void }) {
-  const { db, actions } = useData()
-  const [adding, setAdding] = useState(false)
-  const [name, setName] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+/** What a storage picker holds: an existing location, none, or the name of a new one still to be created. */
+export type StorageChoice = { id: string | null; newName: string | null }
 
-  async function create() {
-    if (busy) return
-    setBusy(true)
-    setError(null)
-    try {
-      const location = await actions.addStorageLocation(name)
-      onChange(location.id)
-      setAdding(false)
-      setName('')
-    } catch (problem) {
-      setError(problem instanceof Error ? problem.message : 'Could not add that location.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
+/**
+ * Pick a storage location, or type a new one. A new name is NOT saved here: the form that
+ * owns the picker creates it when its own Save is pressed (see resolveStorage), so there
+ * is no second button to forget.
+ */
+export function StoragePicker({ value, onChange, label = 'Storage location' }: { value: StorageChoice; onChange: (choice: StorageChoice) => void; label?: string }) {
+  const { db } = useData()
   const locations = [...db.storageLocations].sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name, 'en', { numeric: true }))
+  const adding = value.newName !== null
   return (
     <div>
       <SelectBox
-        label="Storage location"
-        value={adding ? NEW : (value ?? '')}
-        onChange={(v) => {
-          if (v === NEW) setAdding(true)
-          else {
-            setAdding(false)
-            onChange(v === '' ? null : v)
-          }
-        }}
+        label={label}
+        value={adding ? NEW : (value.id ?? '')}
+        onChange={(v) => onChange(v === NEW ? { id: null, newName: '' } : { id: v === '' ? null : v, newName: null })}
         options={[['', 'None'], ...locations.map((l): [string, string] => [l.id, l.name]), [NEW, 'New location…']]}
       />
       {adding ? (
-        <div className="mt-2 flex gap-2">
+        <div className="mt-2">
           <input
             className={BOX}
-            value={name}
-            placeholder="For example Bag 07"
+            value={value.newName ?? ''}
+            placeholder="Name it, for example Bag 07"
             aria-label="New storage location name"
             maxLength={40}
-            onChange={(e) => setName(e.target.value)}
+            autoComplete="off"
+            onChange={(e) => onChange({ id: null, newName: e.target.value })}
           />
-          <button
-            type="button"
-            onClick={create}
-            disabled={busy || name.trim() === ''}
-            className="min-h-12 shrink-0 rounded-xl bg-accent px-4 font-semibold text-accent-ink disabled:opacity-60"
-          >
-            Add
-          </button>
+          <span className="mt-1 block text-sm text-ink-3">It is added to your list when you save.</span>
         </div>
       ) : null}
-      {error ? <p className="mt-1 text-sm font-medium text-bad">{error}</p> : null}
     </div>
   )
 }
@@ -191,14 +167,16 @@ export function TagEditor({
       <p className="mb-1 text-sm font-medium text-ink-2">{label}</p>
       <div className="flex flex-wrap items-center gap-1.5">
         {tags.map((tag) => (
-          <span key={tag} className="inline-flex min-h-8 items-center gap-1 rounded-full bg-accent-soft pl-3 text-sm font-medium text-accent">
-            {tag}
+          <span key={tag} className="inline-flex min-h-11 items-center rounded-full bg-accent-soft text-sm font-medium text-accent">
+            <Link to={`/catalogue?${toQuery(filterFor('tag', tag))}`} className="inline-flex min-h-11 items-center pl-3 pr-1">
+              {tag}
+            </Link>
             <button
               type="button"
               aria-label={`Remove tag ${tag}`}
               disabled={busy}
               onClick={() => run(() => onRemove(tag))}
-              className="grid size-8 place-items-center rounded-full text-base leading-none"
+              className="grid size-11 place-items-center rounded-full text-base leading-none"
             >
               ×
             </button>
