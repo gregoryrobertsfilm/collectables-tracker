@@ -58,7 +58,7 @@ A private web app that is the single home for Greg's Thrilljoy PIX! figures (and
 |---|---|---|
 | 1 | Questions, plan and data model | Done 2026-11-26 (Greg approved) |
 | 2 | Accounts and hosting: a live, login-protected app with nothing in it | **Done 2026-11-26.** Live at https://collectables-tracker.collectables-tracker.workers.dev. Greg signed in on his Mac and iPhone; password reset tested. Loose ends: confirm he added the home-screen icon; make sure the latest commits are uploaded to GitHub (`git status -sb`). |
-| 3 | Releases, figures, copies; import the starting data; prove the section 10 counts; **switch on the nightly backup** | **Nearly done.** Tables created and audited; Greg imported his spreadsheet on 2026-11-26 and the Starting data check showed all 14 section 10 numbers matching; that version is live. Nightly backup job written (`.github/workflows/backup.yml`) but **not running yet**: waiting for Greg to paste the one secret and upload; then run it once and confirm. |
+| 3 | Releases, figures, copies; import the starting data; prove the section 10 counts; **switch on the nightly backup** | **Done 2026-11-26.** Tables created and audited; Greg imported his spreadsheet and all 14 section 10 checks matched in the live database; live. Nightly locked backup running (first run succeeded 2026-11-27 07:02 UTC, `backups/2026/collectables-2026-11-27.tar.gz.enc`). Loose ends: a restore rehearsal has not been done; the one-time Vinted review screen is due in stage 5. |
 | 4 | Catalogue, search and tags. Figure page. Collections | Not started |
 | 5 | Listings, listed badge, double-listing warning, "Not listed" view | Not started |
 | 6 | Sales, mark sold, take-down tasks, home screen | Not started |
@@ -236,6 +236,8 @@ Tick each line as it is done and record the date. Greg does every sign-up, passw
 5. Loading it back needs a database connection with the database password (psql or the Supabase tool; neither is installed on this Mac today) or, for a small fix, pasting the relevant rows through the dashboard SQL editor. Work out the least destructive route for the actual problem: usually restoring specific tables or rows, not the whole database. Supabase's own guide: https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore
 6. Afterwards delete the unlocked files from `/tmp`.
 
+**Starting a backup by hand:** Claude Code's safety check refuses to let Claude press "Run workflow" (it sends the database's contents to GitHub). Open the Actions page in Greg's Chrome, open the Run workflow menu, and leave him the one click on the green button. Reading the result afterwards is allowed.
+
 A full restore has **not been rehearsed yet**. Do one practice run (unlock a backup and inspect it) soon after the first backups exist, and record the result here.
 
 ### Uploading to GitHub (pushing)
@@ -260,3 +262,4 @@ Claude Code's safety check **refuses to let Claude run `git push`** in this proj
 | 2026-11-26 | Stage 2 complete: Supabase URL configuration set, password reset tested by Greg, live sign-in confirmed on Mac and iPhone. |
 | 2026-11-26 | Stage 3 (part 1): core tables and import function created in Supabase (0001, 0002) after an independent review whose 18 confirmed findings were fixed first; locks audited from inside and outside. Spreadsheet import, Import screen, Starting data check screen and Home counts built; 122 tests, including the real spreadsheet reproducing every section 10 number. Published to the preview address only. |
 | 2026-11-26 | Stage 3 (part 2): Greg imported his starting spreadsheet; all 14 section 10 checks match in the live database; that version went live. Nightly passphrase-locked backup job written; waiting on Greg's two secrets and a first run. |
+| 2026-11-26 | Stage 3 complete: nightly locked backup set up with a single secret (the database password, which also locks the backups) after Greg found the two-secret setup exhausting; first run succeeded and the locked file is on the `backups` branch. |

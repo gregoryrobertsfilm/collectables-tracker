@@ -6,7 +6,7 @@ This page is written for you, Greg, not for a programmer. You never need to edit
 
 ## Status today
 
-**Stage 3 nearly done.** The app is online at **https://collectables-tracker.collectables-tracker.workers.dev**, only you can sign in, and your starting data is loaded. Browsing and searching your figures arrives in stage 4.
+**Stage 3 done.** The app is online at **https://collectables-tracker.collectables-tracker.workers.dev**, only you can sign in, and your starting data is loaded. Browsing and searching your figures arrives in stage 4.
 
 ## Where things live
 
@@ -22,7 +22,7 @@ This page is written for you, Greg, not for a programmer. You never need to edit
 
 Your data now lives in the database: 226 copies, 110 figures, 26 listings and 17 sales, loaded from your starting spreadsheet on 26 November 2026.
 
-1. **Automatic nightly backup.** Every night a full copy of the database is saved to a private "backups" area of your GitHub repository. Each copy is locked, so nobody can read it even if they got into your GitHub. **Status: set up but not running until the one secret has been pasted in and it has run once.** (This line will be updated when the first backup is confirmed.)
+1. **Automatic nightly backup.** Every night a full copy of the database is saved to a private "backups" area of your GitHub repository. Each copy is locked, so nobody can read it even if they got into your GitHub. **Status: running.** The first backup was made on 27 November 2026 and checked to open.
 2. **What unlocks a backup is your Supabase database password**, the one saved in your password manager when you created the project. Keep it. If you ever change it, keep the old one too: older backups only open with the password from the time they were made.
 3. **One-button export: stage 8.** In the app: Settings → Export. Downloads all your data as spreadsheet (CSV) files. **Not built yet.**
 4. **Your starting spreadsheet** in this folder is still your original. Keep your own copy of it somewhere safe; it is not on GitHub.
