@@ -1,0 +1,153 @@
+/**
+ * The shape of each database table as the app reads it (see supabase/migrations).
+ * Amounts ending in _cents are whole cents; null means unknown, never zero.
+ */
+
+export type Bucket = 'for_sale' | 'greg' | 'kaitlyn'
+export type CopyStatus = 'incoming' | 'in_hand' | 'sold' | 'shipped'
+export type ListingStatus = 'draft' | 'live' | 'ended' | 'sold'
+export type SaleStatus = 'to_ship' | 'shipped' | 'complete' | 'refunded'
+
+export const BUCKETS: Bucket[] = ['for_sale', 'greg', 'kaitlyn']
+export const BUCKET_LABEL: Record<Bucket, string> = {
+  for_sale: 'For sale',
+  greg: 'Greg’s collection',
+  kaitlyn: 'Kaitlyn’s collection',
+}
+export const BUCKET_SHORT: Record<Bucket, string> = { for_sale: 'For sale', greg: 'Greg’s', kaitlyn: 'Kaitlyn’s' }
+
+export type Named = { id: string; name: string; sort_order: number }
+export type Brand = Named
+export type StorageLocation = Named
+export type Platform = Named
+
+export type Release = {
+  id: string
+  brand_id: string
+  code: string | null
+  name: string
+  license: string | null
+  edition_size: number | null
+  exclusive: string | null
+  barcode: string | null
+  box_number: string | null
+  url: string | null
+  notes: string | null
+}
+
+export type Figure = {
+  id: string
+  release_id: string
+  code: string | null
+  name: string
+  variant: string
+  how_to_tell: string | null
+  other_names: string | null
+  est_value_cents: number | null
+  est_value_checked_on: string | null
+  target_price_cents: number | null
+  floor_price_cents: number | null
+  notes: string | null
+}
+
+export type Copy = {
+  id: string
+  code: string | null
+  release_id: string
+  /** null = sealed blind box, variant not known yet. */
+  figure_id: string | null
+  bucket: Bucket
+  storage_location_id: string | null
+  boxed: boolean | null
+  has_sleeve: boolean | null
+  has_coa: boolean | null
+  in_protector: boolean | null
+  flaw: boolean
+  condition_note: string | null
+  cost_cents: number | null
+  status: CopyStatus
+  source_note: string | null
+  created_at: string
+}
+
+export type Listing = {
+  id: string
+  code: string | null
+  platform_id: string
+  status: ListingStatus
+  title: string | null
+  price_cents: number | null
+  floor_cents: number | null
+  quantity: number
+  external_id: string | null
+  url: string | null
+  listed_on: string | null
+  note: string | null
+  needs_review: boolean
+}
+
+export type ListingFigure = { listing_id: string; figure_id: string; position: number }
+export type ListingCopy = { listing_id: string; copy_id: string }
+
+export type Sale = {
+  id: string
+  code: string | null
+  platform_id: string
+  listing_id: string | null
+  sold_on: string | null
+  sale_price_cents: number
+  shipping_charged_cents: number | null
+  platform_fee_cents: number | null
+  label_cost_cents: number | null
+  other_cost_cents: number | null
+  buyer: string | null
+  order_number: string | null
+  external_id: string | null
+  status: SaleStatus
+  note: string | null
+  needs_review: boolean
+}
+
+export type SaleCopy = { sale_id: string; copy_id: string }
+
+export type Tag = { id: string; name: string }
+export type FigureTag = { figure_id: string; tag_id: string }
+export type CopyTag = { copy_id: string; tag_id: string }
+export type SavedFilter = { id: string; name: string; query: string; sort_order: number }
+
+/** Everything the app holds in memory: one array per table. */
+export type Db = {
+  brands: Brand[]
+  storageLocations: StorageLocation[]
+  platforms: Platform[]
+  releases: Release[]
+  figures: Figure[]
+  copies: Copy[]
+  listings: Listing[]
+  listingFigures: ListingFigure[]
+  listingCopies: ListingCopy[]
+  sales: Sale[]
+  saleCopies: SaleCopy[]
+  tags: Tag[]
+  figureTags: FigureTag[]
+  copyTags: CopyTag[]
+  savedFilters: SavedFilter[]
+}
+
+export const EMPTY_DB: Db = {
+  brands: [],
+  storageLocations: [],
+  platforms: [],
+  releases: [],
+  figures: [],
+  copies: [],
+  listings: [],
+  listingFigures: [],
+  listingCopies: [],
+  sales: [],
+  saleCopies: [],
+  tags: [],
+  figureTags: [],
+  copyTags: [],
+  savedFilters: [],
+}

@@ -1,0 +1,33 @@
+import { describe, expect, it } from 'vitest'
+import { fromTri, moneyText, readMoney, toTri } from './form-values'
+
+describe('form values', () => {
+  it('yes / no / not recorded round-trips with true / false / null', () => {
+    for (const value of [true, false, null]) expect(fromTri(toTri(value))).toBe(value)
+    expect(toTri(null)).toBe('unknown')
+  })
+
+  it('reads a typed amount; blank is unknown, never zero', () => {
+    expect(readMoney('12.50', 'Cost')).toEqual({ ok: true, cents: 1250 })
+    expect(readMoney('$1,200', 'Cost')).toEqual({ ok: true, cents: 120000 })
+    expect(readMoney('', 'Cost')).toEqual({ ok: true, cents: null })
+    expect(readMoney('  ', 'Cost')).toEqual({ ok: true, cents: null })
+    expect(readMoney('0', 'Cost')).toEqual({ ok: true, cents: 0 })
+  })
+
+  it('explains what is wrong in plain words', () => {
+    expect(readMoney('ten', 'Cost paid')).toEqual({ ok: false, message: 'Cost paid should be a dollar amount such as 12.50, or left blank.' })
+    expect(readMoney('-5', 'Cost paid')).toEqual({ ok: false, message: 'Cost paid cannot be negative.' })
+    expect(readMoney('4.999', 'Cost paid').ok).toBe(false)
+  })
+
+  it('shows cents in a box and reads them back unchanged', () => {
+    expect(moneyText(null)).toBe('')
+    expect(moneyText(1250)).toBe('12.50')
+    expect(moneyText(5)).toBe('0.05')
+    for (const cents of [0, 1, 99, 100, 123456]) {
+      const back = readMoney(moneyText(cents), 'x')
+      expect(back).toEqual({ ok: true, cents })
+    }
+  })
+})

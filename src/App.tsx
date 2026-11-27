@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
 import { useAuth } from './auth/auth-context'
 import { AuthProvider } from './auth/AuthProvider'
@@ -6,7 +6,12 @@ import { AppShell } from './components/AppShell'
 import { Button, FullScreenMessage, Logo, Notice, Spinner } from './components/ui'
 import { UpdateBanner, UpdateProvider } from './components/update'
 import { configProblem } from './lib/supabase'
+import { DataProvider, useData } from './data/store'
+import { AddCopies } from './screens/AddCopies'
+import { Catalogue } from './screens/Catalogue'
+import { Collections } from './screens/Collections'
 import { DataCheck } from './screens/DataCheck'
+import { FigurePage } from './screens/FigurePage'
 import { Home } from './screens/Home'
 import { Import } from './screens/Import'
 import { Login } from './screens/Login'
@@ -43,17 +48,24 @@ function AuthGate() {
 
   if (status === 'signedIn' && !recovering) {
     return (
-      <BrowserRouter>
-        <Routes>
-          <Route element={<AppShell />}>
-            <Route index element={<Home />} />
-            <Route path="settings" element={<Settings />} />
-            <Route path="import" element={<Import />} />
-            <Route path="check" element={<DataCheck />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>
+      <DataProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route element={<AppShell />}>
+              <Route index element={<Home />} />
+              <Route path="catalogue" element={<Loaded><Catalogue /></Loaded>} />
+              <Route path="figure/:key" element={<Loaded><FigurePage /></Loaded>} />
+              <Route path="collections" element={<Navigate to="/collections/greg" replace />} />
+              <Route path="collections/:who" element={<Loaded><Collections /></Loaded>} />
+              <Route path="add" element={<Loaded><AddCopies /></Loaded>} />
+              <Route path="settings" element={<Settings />} />
+              <Route path="import" element={<Import />} />
+              <Route path="check" element={<DataCheck />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Route>
+          </Routes>
+        </BrowserRouter>
+      </DataProvider>
     )
   }
 
@@ -105,4 +117,27 @@ function Opening() {
       </div>
     </FullScreenMessage>
   )
+}
+
+/** Shows a screen only once the collection has been loaded; otherwise says what is happening. */
+function Loaded({ children }: { children: ReactNode }) {
+  const { status, error, reload } = useData()
+  if (status === 'loading') {
+    return (
+      <div className="flex items-center gap-2 text-ink-2" role="status">
+        <Spinner /> Loading your collection…
+      </div>
+    )
+  }
+  if (status === 'error') {
+    return (
+      <div className="space-y-3">
+        <Notice tone="bad">{error ?? 'Could not load your data.'}</Notice>
+        <Button variant="secondary" onClick={reload}>
+          Try again
+        </Button>
+      </div>
+    )
+  }
+  return <>{children}</>
 }

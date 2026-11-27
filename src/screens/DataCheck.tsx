@@ -1,6 +1,6 @@
 import { Link } from 'react-router'
 import { Button, Card, Notice, Spinner } from '../components/ui'
-import { useSnapshot } from '../data/useSnapshot'
+import { useData } from '../data/store'
 import { startingDataChecks } from '../lib/import/checks'
 
 /**
@@ -8,7 +8,9 @@ import { startingDataChecks } from '../lib/import/checks'
  * produce, next to what the app counts from the database right now.
  */
 export function DataCheck() {
-  const { state, reload } = useSnapshot()
+  const data = useData()
+  const { reload } = data
+  const state = data.status === 'ready' ? { status: 'ready' as const, stats: data.stats, isEmpty: data.isEmpty } : data.status === 'error' ? { status: 'error' as const, message: data.error ?? 'Could not load your data.' } : { status: 'loading' as const }
 
   return (
     <div className="space-y-4">

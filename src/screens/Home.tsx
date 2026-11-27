@@ -1,7 +1,7 @@
 import { Link } from 'react-router'
 import { useAuth } from '../auth/auth-context'
 import { Button, Card, Notice, Spinner } from '../components/ui'
-import { useSnapshot } from '../data/useSnapshot'
+import { useData } from '../data/store'
 import { isInstalledToHomeScreen } from '../lib/device'
 
 /**
@@ -10,7 +10,9 @@ import { isInstalledToHomeScreen } from '../lib/device'
  */
 export function Home() {
   const { email } = useAuth()
-  const { state, reload } = useSnapshot()
+  const data = useData()
+  const { reload } = data
+  const state = data.status === 'ready' ? { status: 'ready' as const, stats: data.stats, isEmpty: data.isEmpty } : data.status === 'error' ? { status: 'error' as const, message: data.error ?? 'Could not load your data.' } : { status: 'loading' as const }
 
   return (
     <div className="space-y-4">
@@ -57,15 +59,20 @@ export function Home() {
             <Tile label="Units on a live listing" value={state.stats.listedUnits} />
             <Tile label="For sale, not listed" value={state.stats.forSaleNotListed} />
           </div>
-          <Card>
-            <h2 className="font-semibold">More is coming</h2>
-            <p className="mt-1 text-ink-2">
-              Your data is loaded. Searching and browsing your figures arrives in the next stage.
-            </p>
-            <Link to="/check" className="mt-2 inline-flex min-h-11 items-center font-semibold text-accent">
-              See the starting data check
+          <div className="grid grid-cols-2 gap-3">
+            <Link to="/catalogue" className="flex min-h-14 items-center justify-center rounded-2xl bg-accent px-4 text-center font-semibold text-accent-ink">
+              Browse the catalogue
             </Link>
-          </Card>
+            <Link to="/catalogue?f=listed%3Ano" className="flex min-h-14 items-center justify-center rounded-2xl border border-line bg-surface px-4 text-center font-semibold">
+              What still needs listing
+            </Link>
+            <Link to="/add" className="flex min-h-14 items-center justify-center rounded-2xl border border-line bg-surface px-4 text-center font-semibold">
+              Add copies
+            </Link>
+            <Link to="/collections/greg" className="flex min-h-14 items-center justify-center rounded-2xl border border-line bg-surface px-4 text-center font-semibold">
+              Collections
+            </Link>
+          </div>
         </>
       ) : null}
 

@@ -181,21 +181,38 @@ export function reserveForSaleCopies(
   const overListed: string[] = []
   const figureIds = new Set<string>([...copiesByFigure.keys(), ...liveListings.flatMap((l) => l.figureIds)])
   for (const figureId of figureIds) {
-    const copies = copiesByFigure.get(figureId) ?? []
-    const copyIds = new Set(copies.map((copy) => copy.id))
-    const attached = new Set<string>()
-    let unattached = 0
-    for (const listing of liveListings) {
-      if (!listing.figureIds.includes(figureId)) continue
-      const mine = listing.copyIds.filter((id) => copyIds.has(id))
-      for (const id of mine) attached.add(id)
-      unattached += Math.max(0, listing.quantity - mine.length)
-    }
-    // A listing's quantity may only draw on copies with no flaw. A flawed copy counts as
-    // listed only when it has been attached to a listing by hand (brief, section 10).
-    const sound = copies.filter((copy) => !copy.flaw && !attached.has(copy.id)).length
-    if (unattached > sound) overListed.push(figureId)
-    notListed += copies.length - attached.size - Math.min(sound, unattached)
+    const result = reserveFigure(
+      copiesByFigure.get(figureId) ?? [],
+      liveListings.filter((listing) => listing.figureIds.includes(figureId)),
+    )
+    if (result.overListed) overListed.push(figureId)
+    notListed += result.notListed
   }
   return { notListed, overListed: overListed.sort() }
+}
+
+/**
+ * The same sum for ONE figure: given its for-sale copies and the live listings that offer
+ * it, how many copies are still to be listed, and whether the listings ask for more sound
+ * copies than exist.
+ */
+export function reserveFigure(
+  copies: Array<{ id: string; flaw: boolean }>,
+  listings: Array<{ quantity: number; copyIds: string[] }>,
+): { notListed: number; overListed: boolean } {
+  const copyIds = new Set(copies.map((copy) => copy.id))
+  const attached = new Set<string>()
+  let unattached = 0
+  for (const listing of listings) {
+    const mine = listing.copyIds.filter((id) => copyIds.has(id))
+    for (const id of mine) attached.add(id)
+    unattached += Math.max(0, listing.quantity - mine.length)
+  }
+  // A listing's quantity may only draw on copies with no flaw. A flawed copy counts as
+  // listed only when it has been attached to a listing by hand (brief, section 10).
+  const sound = copies.filter((copy) => !copy.flaw && !attached.has(copy.id)).length
+  return {
+    notListed: copies.length - attached.size - Math.min(sound, unattached),
+    overListed: unattached > sound,
+  }
 }

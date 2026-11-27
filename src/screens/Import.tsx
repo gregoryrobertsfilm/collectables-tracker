@@ -2,7 +2,7 @@ import { useRef, useState, type ChangeEvent } from 'react'
 import { Link } from 'react-router'
 import { Button, Card, Notice } from '../components/ui'
 import { saveImport, type ImportCounts } from '../data/inventory'
-import { useSnapshot } from '../data/useSnapshot'
+import { useData } from '../data/store'
 import { snapshotFromImport } from '../lib/import/checks'
 import type { ImportData, ImportProblem } from '../lib/import/model'
 import { parseWorkbook } from '../lib/import/parse'
@@ -24,7 +24,9 @@ type Step =
  * Nothing is saved until "Import" is pressed, and then it is all or nothing.
  */
 export function Import() {
-  const { state: existing, reload } = useSnapshot()
+  const data = useData()
+  const { reload } = data
+  const existing = data.status === 'ready' ? { status: 'ready' as const, stats: data.stats, isEmpty: data.isEmpty } : { status: 'loading' as const }
   const [step, setStep] = useState<Step>({ name: 'choose' })
   // Where a problem happened decides where it is shown, so it is never off-screen on a phone.
   const [error, setError] = useState<{ where: 'file' | 'save'; text: string } | null>(null)

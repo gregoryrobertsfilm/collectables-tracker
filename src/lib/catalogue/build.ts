@@ -1,0 +1,341 @@
+import { groupBy } from '../../data/inventory'
+import type { Bucket, Copy, Db, Figure, Listing, Release, Sale } from '../../data/types'
+import { reserveFigure } from '../inventory/stats'
+import { saleNet, type Cents } from '../money'
+
+/**
+ * Turns the raw tables into what the screens show: one entry per figure (plus one per
+ * release that has sealed blind boxes), each with its copies, counts, listings and sales
+ * already worked out. Pure: no database, no screen, so it can be tested directly.
+ */
+
+export type CopyView = {
+  copy: Copy
+  storage: string | null
+  /** Custom tags on this particular copy. */
+  tags: string[]
+  /** Live listings this exact copy has been attached to. */
+  attachedTo: ListingView[]
+}
+
+export type ListingView = {
+  listing: Listing
+  platform: string
+  figureIds: string[]
+  copyIds: string[]
+  /** True when the listing offers two or more different figures together. */
+  isSet: boolean
+}
+
+export type SaleView = {
+  sale: Sale
+  platform: string
+  /** How many copies of THIS entry's figure the sale covered. */
+  units: number
+  /** Net for the whole sale (it may cover other figures too). */
+  net: Cents
+}
+
+export type Partner = { figure: Figure; owned: number; byBucket: Record<Bucket, number> }
+
+export type Entry = {
+  /** The figure's id, or "sealed:<release id>" for a release's sealed blind boxes. */
+  key: string
+  kind: 'figure' | 'sealed'
+  figure: Figure | null
+  release: Release
+  brand: string
+  title: string
+  variant: string | null
+  /** The other figures of the same release (a Hero's Chase, a Chase's Hero). */
+  partners: Partner[]
+  /** Copies owned today (in hand or on their way). */
+  copies: CopyView[]
+  /** Sold and shipped copies: history. */
+  pastCopies: CopyView[]
+  counts: { owned: number; for_sale: number; greg: number; kaitlyn: number }
+  /** Live listings that offer this figure. */
+  live: ListingView[]
+  /** Units on live listings, per platform name. */
+  listedByPlatform: Record<string, number>
+  listedUnits: number
+  /** For-sale copies that no live listing accounts for. */
+  notListed: number
+  /** True when live listings ask for more sound copies than exist. */
+  overListed: boolean
+  sales: SaleView[]
+  /** Custom tags on the figure itself. */
+  tags: string[]
+}
+
+export type Catalogue = {
+  entries: Entry[]
+  byKey: Map<string, Entry>
+  /** Every value that can be filtered on, with how many entries carry it. */
+  facets: Facets
+}
+
+export type Facets = {
+  license: Array<[string, number]>
+  variant: Array<[string, number]>
+  brand: Array<[string, number]>
+  exclusive: Array<[string, number]>
+  storage: Array<[string, number]>
+  platform: Array<[string, number]>
+  tag: Array<[string, number]>
+}
+
+const OWNED = new Set(['incoming', 'in_hand'])
+
+export function sealedKey(releaseId: string): string {
+  return `sealed:${releaseId}`
+}
+
+export function buildCatalogue(db: Db): Catalogue {
+  const releaseById = new Map(db.releases.map((r) => [r.id, r]))
+  const brandName = new Map(db.brands.map((b) => [b.id, b.name]))
+  const storageName = new Map(db.storageLocations.map((s) => [s.id, s.name]))
+  const platformName = new Map(db.platforms.map((p) => [p.id, p.name]))
+  const tagName = new Map(db.tags.map((t) => [t.id, t.name]))
+
+  const figureTags = groupBy(
+    db.figureTags,
+    (row) => row.figure_id,
+    (row) => tagName.get(row.tag_id) ?? '',
+  )
+  const copyTags = groupBy(
+    db.copyTags,
+    (row) => row.copy_id,
+    (row) => tagName.get(row.tag_id) ?? '',
+  )
+
+  // Listings, with their figures and attached copies.
+  const figuresOfListing = groupBy(
+    [...db.listingFigures].sort((a, b) => a.position - b.position),
+    (row) => row.listing_id,
+    (row) => row.figure_id,
+  )
+  const copiesOfListing = groupBy(
+    db.listingCopies,
+    (row) => row.listing_id,
+    (row) => row.copy_id,
+  )
+  const liveListings: ListingView[] = db.listings
+    .filter((listing) => listing.status === 'live')
+    .map((listing) => {
+      const figureIds = figuresOfListing.get(listing.id) ?? []
+      return {
+        listing,
+        platform: platformName.get(listing.platform_id) ?? 'Unknown',
+        figureIds,
+        copyIds: copiesOfListing.get(listing.id) ?? [],
+        isSet: figureIds.length > 1,
+      }
+    })
+  const liveByFigure = new Map<string, ListingView[]>()
+  const liveByCopy = new Map<string, ListingView[]>()
+  for (const view of liveListings) {
+    for (const figureId of view.figureIds) push(liveByFigure, figureId, view)
+    for (const copyId of view.copyIds) push(liveByCopy, copyId, view)
+  }
+
+  // Sales, by the figure of each copy they covered.
+  const copyById = new Map(db.copies.map((c) => [c.id, c]))
+  const saleById = new Map(db.sales.map((s) => [s.id, s]))
+  const salesByFigure = new Map<string, Map<string, number>>()
+  for (const row of db.saleCopies) {
+    const figureId = copyById.get(row.copy_id)?.figure_id
+    if (!figureId) continue
+    const perSale = salesByFigure.get(figureId) ?? new Map<string, number>()
+    perSale.set(row.sale_id, (perSale.get(row.sale_id) ?? 0) + 1)
+    salesByFigure.set(figureId, perSale)
+  }
+
+  const toView = (copy: Copy): CopyView => ({
+    copy,
+    storage: copy.storage_location_id === null ? null : (storageName.get(copy.storage_location_id) ?? null),
+    tags: (copyTags.get(copy.id) ?? []).filter(Boolean).sort(byText),
+    attachedTo: liveByCopy.get(copy.id) ?? [],
+  })
+
+  const copiesByFigure = new Map<string, Copy[]>()
+  const sealedByRelease = new Map<string, Copy[]>()
+  for (const copy of db.copies) {
+    if (copy.figure_id === null) push(sealedByRelease, copy.release_id, copy)
+    else push(copiesByFigure, copy.figure_id, copy)
+  }
+  const figuresByRelease = new Map<string, Figure[]>()
+  for (const figure of db.figures) push(figuresByRelease, figure.release_id, figure)
+
+  const count = (copies: Copy[]) => {
+    const owned = copies.filter((c) => OWNED.has(c.status))
+    return {
+      owned: owned.length,
+      for_sale: owned.filter((c) => c.bucket === 'for_sale').length,
+      greg: owned.filter((c) => c.bucket === 'greg').length,
+      kaitlyn: owned.filter((c) => c.bucket === 'kaitlyn').length,
+    }
+  }
+
+  const entries: Entry[] = []
+
+  for (const figure of db.figures) {
+    const release = releaseById.get(figure.release_id)
+    if (!release) continue
+    const all = copiesByFigure.get(figure.id) ?? []
+    const owned = all.filter((c) => OWNED.has(c.status))
+    const live = liveByFigure.get(figure.id) ?? []
+    const listedByPlatform: Record<string, number> = {}
+    for (const view of live) listedByPlatform[view.platform] = (listedByPlatform[view.platform] ?? 0) + view.listing.quantity
+    const reservation = reserveFigure(
+      owned.filter((c) => c.bucket === 'for_sale'),
+      live.map((view) => ({ quantity: view.listing.quantity, copyIds: view.copyIds })),
+    )
+    const sales: SaleView[] = [...(salesByFigure.get(figure.id) ?? new Map<string, number>())]
+      .map(([saleId, units]) => {
+        const sale = saleById.get(saleId)
+        if (!sale) return null
+        return {
+          sale,
+          platform: platformName.get(sale.platform_id) ?? 'Unknown',
+          units,
+          net: saleNet({
+            salePrice: sale.sale_price_cents,
+            shippingCharged: sale.shipping_charged_cents,
+            platformFee: sale.platform_fee_cents,
+            labelCost: sale.label_cost_cents,
+            otherCost: sale.other_cost_cents,
+          }),
+        }
+      })
+      .filter((view): view is SaleView => view !== null)
+      // Newest first; sales with no recorded date go last.
+      .sort((a, b) => (b.sale.sold_on ?? '').localeCompare(a.sale.sold_on ?? '') || byText(a.sale.code ?? '', b.sale.code ?? ''))
+
+    entries.push({
+      key: figure.id,
+      kind: 'figure',
+      figure,
+      release,
+      brand: brandName.get(release.brand_id) ?? '',
+      title: figure.name,
+      variant: figure.variant,
+      partners: (figuresByRelease.get(figure.release_id) ?? [])
+        .filter((other) => other.id !== figure.id)
+        .map((other) => {
+          const counts = count(copiesByFigure.get(other.id) ?? [])
+          return { figure: other, owned: counts.owned, byBucket: { for_sale: counts.for_sale, greg: counts.greg, kaitlyn: counts.kaitlyn } }
+        }),
+      copies: owned.map(toView).sort(byCopy),
+      pastCopies: all.filter((c) => !OWNED.has(c.status)).map(toView).sort(byCopy),
+      counts: count(all),
+      live,
+      listedByPlatform,
+      listedUnits: live.reduce((sum, view) => sum + view.listing.quantity, 0),
+      notListed: reservation.notListed,
+      overListed: reservation.overListed,
+      sales,
+      tags: (figureTags.get(figure.id) ?? []).filter(Boolean).sort(byText),
+    })
+  }
+
+  for (const [releaseId, all] of sealedByRelease) {
+    const release = releaseById.get(releaseId)
+    if (!release) continue
+    const owned = all.filter((c) => OWNED.has(c.status))
+    const counts = count(all)
+    entries.push({
+      key: sealedKey(releaseId),
+      kind: 'sealed',
+      figure: null,
+      release,
+      brand: brandName.get(release.brand_id) ?? '',
+      title: 'Sealed blind box',
+      variant: null,
+      partners: (figuresByRelease.get(releaseId) ?? []).map((other) => {
+        const c = count(copiesByFigure.get(other.id) ?? [])
+        return { figure: other, owned: c.owned, byBucket: { for_sale: c.for_sale, greg: c.greg, kaitlyn: c.kaitlyn } }
+      }),
+      copies: owned.map(toView).sort(byCopy),
+      pastCopies: all.filter((c) => !OWNED.has(c.status)).map(toView).sort(byCopy),
+      counts,
+      live: [],
+      listedByPlatform: {},
+      listedUnits: 0,
+      // A sealed box has no figure, so no listing can account for it.
+      notListed: counts.for_sale,
+      overListed: false,
+      sales: [],
+      tags: [],
+    })
+  }
+
+  entries.sort(byEntryName)
+  return { entries, byKey: new Map(entries.map((e) => [e.key, e])), facets: buildFacets(entries) }
+}
+
+/** The label shown for an entry: "Draco Malfoy (Chase)" or "Sealed blind box: PIX! Bloo". */
+export function entryLabel(entry: Entry): string {
+  return entry.kind === 'sealed' ? `Sealed blind box: ${entry.release.name}` : `${entry.title} (${entry.variant})`
+}
+
+/** Every custom tag on an entry: those on the figure and those on any of its owned copies. */
+export function entryTags(entry: Entry): string[] {
+  return [...new Set([...entry.tags, ...entry.copies.flatMap((c) => c.tags)])].sort(byText)
+}
+
+function buildFacets(entries: Entry[]): Facets {
+  const tally = () => new Map<string, number>()
+  const license = tally()
+  const variant = tally()
+  const brand = tally()
+  const exclusive = tally()
+  const storage = tally()
+  const platform = tally()
+  const tag = tally()
+  const add = (map: Map<string, number>, value: string | null | undefined) => {
+    if (value) map.set(value, (map.get(value) ?? 0) + 1)
+  }
+  for (const entry of entries) {
+    if (entry.counts.owned === 0) continue
+    add(license, entry.release.license)
+    add(variant, entry.kind === 'sealed' ? 'Sealed' : entry.variant)
+    add(brand, entry.brand)
+    add(exclusive, entry.release.exclusive)
+    for (const name of new Set(entry.copies.map((c) => c.storage))) add(storage, name)
+    for (const name of Object.keys(entry.listedByPlatform)) add(platform, name)
+    for (const name of entryTags(entry)) add(tag, name)
+  }
+  const sorted = (map: Map<string, number>) => [...map].sort((a, b) => a[0].localeCompare(b[0], 'en', { numeric: true, sensitivity: 'base' }))
+  return {
+    license: sorted(license),
+    variant: sorted(variant),
+    brand: sorted(brand),
+    exclusive: sorted(exclusive),
+    storage: sorted(storage),
+    platform: sorted(platform),
+    tag: sorted(tag),
+  }
+}
+
+function push<K, V>(map: Map<K, V[]>, key: K, value: V) {
+  const list = map.get(key)
+  if (list) list.push(value)
+  else map.set(key, [value])
+}
+
+function byText(a: string, b: string): number {
+  return a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' })
+}
+
+function byCopy(a: CopyView, b: CopyView): number {
+  return byText(a.storage ?? '~', b.storage ?? '~') || byText(a.copy.code ?? '~', b.copy.code ?? '~') || byText(a.copy.created_at, b.copy.created_at)
+}
+
+export function byEntryName(a: Entry, b: Entry): number {
+  return (
+    byText(a.kind === 'sealed' ? a.release.name : a.title, b.kind === 'sealed' ? b.release.name : b.title) ||
+    byText(a.variant ?? '~', b.variant ?? '~') ||
+    byText(a.release.name, b.release.name)
+  )
+}

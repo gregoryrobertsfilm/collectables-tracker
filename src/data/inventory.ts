@@ -1,92 +1,135 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { ImportData } from '../lib/import/model'
 import type { Snapshot } from '../lib/inventory/stats'
+import type { Db } from './types'
 
 /**
  * Reading from and writing to the database. Screens never talk to Supabase directly;
- * they go through this file, so there is one place to look when something about the
+ * they go through this folder, so there is one place to look when something about the
  * data needs to change.
  */
 
 const PAGE = 1000
 
+type Options = { optional?: boolean }
+
 /** Reads every row of a table, a page at a time (the database hands back at most 1,000 rows per request). */
-async function fetchAll<T>(client: SupabaseClient, table: string, columns: string, orderBy: string[]): Promise<T[]> {
+async function fetchAll<T>(client: SupabaseClient, table: string, columns: string, orderBy: string[], options: Options = {}): Promise<T[]> {
   const rows: T[] = []
   for (let from = 0; ; from += PAGE) {
     // A fixed, unique order is what makes reading page by page safe (no row skipped or repeated).
     let query = client.from(table).select(columns)
     for (const column of orderBy) query = query.order(column, { ascending: true })
     const { data, error } = await query.range(from, from + PAGE - 1)
-    if (error) throw new DataError(friendlyDataError(error), error)
+    if (error) {
+      // A table added by a newer version of the app may not exist yet: treat it as empty.
+      if (options.optional && (error.code === 'PGRST205' || error.code === '42P01')) return []
+      throw new DataError(friendlyDataError(error), error)
+    }
     const page = (data ?? []) as unknown as T[]
     rows.push(...page)
     if (page.length < PAGE) return rows
   }
 }
 
-type CopyRow = {
-  id: string
-  figure_id: string | null
-  bucket: 'for_sale' | 'greg' | 'kaitlyn'
-  storage_location_id: string | null
-  boxed: boolean | null
-  has_sleeve: boolean | null
-  flaw: boolean
-  status: 'incoming' | 'in_hand' | 'sold' | 'shipped'
-}
-type ListingRow = { id: string; platform_id: string; status: 'draft' | 'live' | 'ended' | 'sold'; quantity: number }
-type SaleRow = {
-  id: string
-  status: 'to_ship' | 'shipped' | 'complete' | 'refunded'
-  sale_price_cents: number
-  shipping_charged_cents: number | null
-  platform_fee_cents: number | null
-  label_cost_cents: number | null
-  other_cost_cents: number | null
-}
-
-/** Loads what the at-a-glance numbers need, straight from the database. */
-export async function fetchSnapshot(client: SupabaseClient): Promise<Snapshot> {
-  const [releases, figures, copies, locations, platforms, listings, listingFigures, listingCopies, sales] = await Promise.all([
-    fetchAll<{ id: string }>(client, 'releases', 'id', ['id']),
-    fetchAll<{ id: string; variant: string }>(client, 'figures', 'id, variant', ['id']),
-    fetchAll<CopyRow>(client, 'copies', 'id, figure_id, bucket, storage_location_id, boxed, has_sleeve, flaw, status', ['id']),
-    fetchAll<{ id: string; name: string }>(client, 'storage_locations', 'id, name', ['id']),
-    fetchAll<{ id: string; name: string }>(client, 'platforms', 'id, name', ['id']),
-    fetchAll<ListingRow>(client, 'listings', 'id, platform_id, status, quantity', ['id']),
-    fetchAll<{ listing_id: string; figure_id: string; position: number }>(
+/** Loads everything. The whole collection is small, so the app keeps it all in memory and searching is instant. */
+export async function loadAll(client: SupabaseClient): Promise<Db> {
+  const named = 'id, name, sort_order'
+  const [
+    brands,
+    storageLocations,
+    platforms,
+    releases,
+    figures,
+    copies,
+    listings,
+    listingFigures,
+    listingCopies,
+    sales,
+    saleCopies,
+    tags,
+    figureTags,
+    copyTags,
+    savedFilters,
+  ] = await Promise.all([
+    fetchAll<Db['brands'][number]>(client, 'brands', named, ['sort_order', 'id']),
+    fetchAll<Db['storageLocations'][number]>(client, 'storage_locations', named, ['sort_order', 'id']),
+    fetchAll<Db['platforms'][number]>(client, 'platforms', named, ['sort_order', 'id']),
+    fetchAll<Db['releases'][number]>(
       client,
-      'listing_figures',
-      'listing_id, figure_id, position',
-      ['listing_id', 'figure_id'],
-    ),
-    fetchAll<{ listing_id: string; copy_id: string }>(client, 'listing_copies', 'listing_id, copy_id', ['listing_id', 'copy_id']),
-    fetchAll<SaleRow>(
-      client,
-      'sales',
-      'id, status, sale_price_cents, shipping_charged_cents, platform_fee_cents, label_cost_cents, other_cost_cents',
+      'releases',
+      'id, brand_id, code, name, license, edition_size, exclusive, barcode, box_number, url, notes',
       ['id'],
     ),
+    fetchAll<Db['figures'][number]>(
+      client,
+      'figures',
+      'id, release_id, code, name, variant, how_to_tell, other_names, est_value_cents, est_value_checked_on, target_price_cents, floor_price_cents, notes',
+      ['id'],
+    ),
+    fetchAll<Db['copies'][number]>(
+      client,
+      'copies',
+      'id, code, release_id, figure_id, bucket, storage_location_id, boxed, has_sleeve, has_coa, in_protector, flaw, condition_note, cost_cents, status, source_note, created_at',
+      ['id'],
+    ),
+    fetchAll<Db['listings'][number]>(
+      client,
+      'listings',
+      'id, code, platform_id, status, title, price_cents, floor_cents, quantity, external_id, url, listed_on, note, needs_review',
+      ['id'],
+    ),
+    fetchAll<Db['listingFigures'][number]>(client, 'listing_figures', 'listing_id, figure_id, position', ['listing_id', 'figure_id']),
+    fetchAll<Db['listingCopies'][number]>(client, 'listing_copies', 'listing_id, copy_id', ['listing_id', 'copy_id']),
+    fetchAll<Db['sales'][number]>(
+      client,
+      'sales',
+      'id, code, platform_id, listing_id, sold_on, sale_price_cents, shipping_charged_cents, platform_fee_cents, label_cost_cents, other_cost_cents, buyer, order_number, external_id, status, note, needs_review',
+      ['id'],
+    ),
+    fetchAll<Db['saleCopies'][number]>(client, 'sale_copies', 'sale_id, copy_id', ['sale_id', 'copy_id']),
+    fetchAll<Db['tags'][number]>(client, 'tags', 'id, name', ['id'], { optional: true }),
+    fetchAll<Db['figureTags'][number]>(client, 'figure_tags', 'figure_id, tag_id', ['figure_id', 'tag_id'], { optional: true }),
+    fetchAll<Db['copyTags'][number]>(client, 'copy_tags', 'copy_id, tag_id', ['copy_id', 'tag_id'], { optional: true }),
+    fetchAll<Db['savedFilters'][number]>(client, 'saved_filters', 'id, name, query, sort_order', ['sort_order', 'id'], { optional: true }),
   ])
+  return {
+    brands,
+    storageLocations,
+    platforms,
+    releases,
+    figures,
+    copies,
+    listings,
+    listingFigures,
+    listingCopies,
+    sales,
+    saleCopies,
+    tags,
+    figureTags,
+    copyTags,
+    savedFilters,
+  }
+}
 
-  const locationName = new Map(locations.map((l) => [l.id, l.name]))
-  const platformName = new Map(platforms.map((p) => [p.id, p.name]))
+/** The at-a-glance numbers work from a plain snapshot; this builds one from what is in memory. */
+export function snapshotFromDb(db: Db): Snapshot {
+  const locationName = new Map(db.storageLocations.map((l) => [l.id, l.name]))
+  const platformName = new Map(db.platforms.map((p) => [p.id, p.name]))
   const figuresOf = groupBy(
-    [...listingFigures].sort((a, b) => a.position - b.position),
+    [...db.listingFigures].sort((a, b) => a.position - b.position),
     (row) => row.listing_id,
     (row) => row.figure_id,
   )
   const copiesOf = groupBy(
-    listingCopies,
+    db.listingCopies,
     (row) => row.listing_id,
     (row) => row.copy_id,
   )
-
   return {
-    releases,
-    figures,
-    copies: copies.map((c) => ({
+    releases: db.releases.map((r) => ({ id: r.id })),
+    figures: db.figures.map((f) => ({ id: f.id, variant: f.variant })),
+    copies: db.copies.map((c) => ({
       id: c.id,
       figureId: c.figure_id,
       bucket: c.bucket,
@@ -96,7 +139,7 @@ export async function fetchSnapshot(client: SupabaseClient): Promise<Snapshot> {
       flaw: c.flaw,
       status: c.status,
     })),
-    listings: listings.map((l) => ({
+    listings: db.listings.map((l) => ({
       id: l.id,
       platform: platformName.get(l.platform_id) ?? 'Unknown',
       status: l.status,
@@ -104,7 +147,7 @@ export async function fetchSnapshot(client: SupabaseClient): Promise<Snapshot> {
       figureIds: figuresOf.get(l.id) ?? [],
       copyIds: copiesOf.get(l.id) ?? [],
     })),
-    sales: sales.map((s) => ({
+    sales: db.sales.map((s) => ({
       id: s.id,
       status: s.status,
       salePrice: s.sale_price_cents,
@@ -173,7 +216,7 @@ export function friendlyDataError(error: { code?: string; message?: string } | n
   return 'Something went wrong talking to the database. Nothing was changed. Please try again.'
 }
 
-function groupBy<T, V>(rows: T[], keyOf: (row: T) => string, valueOf: (row: T) => V): Map<string, V[]> {
+export function groupBy<T, V>(rows: T[], keyOf: (row: T) => string, valueOf: (row: T) => V): Map<string, V[]> {
   const map = new Map<string, V[]>()
   for (const row of rows) {
     const key = keyOf(row)
