@@ -6,7 +6,7 @@ This page is written for you, Greg, not for a programmer. You never need to edit
 
 ## Status today
 
-**Stage 3 done; stage 4 on the preview.** The app is online at **https://collectables-tracker.collectables-tracker.workers.dev**, only you can sign in, and your starting data is loaded. Browsing, searching, tags and adding copies (stage 4) are on the preview address, **https://preview-collectables-tracker.collectables-tracker.workers.dev**, for you to try before they replace the live app. Both addresses use the same real data.
+**Stage 4 done.** The app is online at **https://collectables-tracker.collectables-tracker.workers.dev** and only you can sign in. You can browse and search your figures, filter by tags, see each figure's copies, listings and sales, change owners and conditions, and add new copies. Creating and editing listings arrives in stage 5. New versions are shown to you first at the preview address, **https://preview-collectables-tracker.collectables-tracker.workers.dev**; both addresses use the same real data.
 
 ## Where things live
 
