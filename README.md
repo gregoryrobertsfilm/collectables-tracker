@@ -6,7 +6,7 @@ This page is written for you, Greg, not for a programmer. You never need to edit
 
 ## Status today
 
-**Stage 5 built, on the preview address for you to try.** The live app is at **https://collectables-tracker.collectables-tracker.workers.dev** and only you can sign in. You can browse and search your figures, filter by tags, see each figure's copies, listings and sales, change owners and conditions, and add new copies. Stage 5 adds listings: see everything drafted or live by site, create, edit and end listings with a warning before you double-list, mark one copy as being on two sites, see what still needs listing, and check your 12 Vinted listings once. Marking things sold arrives in stage 6. New versions are shown to you first at the preview address, **https://preview-collectables-tracker.collectables-tracker.workers.dev**; both addresses use the same real data.
+**Stage 5 done.** The app is online at **https://collectables-tracker.collectables-tracker.workers.dev** and only you can sign in. You can browse and search your figures, filter by tags, see each figure's copies, listings and sales, change owners and conditions, and add new copies. It also handles listings: see everything drafted or live by site, create, edit and end listings with a warning before you double-list, mark one copy as being on two sites, see what still needs listing, and check your 12 Vinted listings once. Marking things sold arrives in stage 6. New versions are shown to you first at the preview address, **https://preview-collectables-tracker.collectables-tracker.workers.dev**; both addresses use the same real data.
 
 ## Where things live
 
