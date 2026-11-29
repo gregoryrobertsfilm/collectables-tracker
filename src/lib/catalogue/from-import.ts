@@ -122,5 +122,8 @@ export function dbFromImport(data: ImportData): Db {
     tasks: [],
     settings: DEFAULT_SETTINGS,
     photos: [],
+    purchases: [],
+    purchaseCopies: [],
+    expenses: [],
   }
 }

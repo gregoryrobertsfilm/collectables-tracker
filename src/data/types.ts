@@ -155,6 +155,35 @@ export type Photo = {
   created_at: string
 }
 
+/**
+ * One receipt. What each copy cost lives on the copy (cost_cents); the purchase holds the
+ * total paid, and purchaseCopies says which copies it covers.
+ */
+export type Purchase = {
+  id: string
+  code: string | null
+  /** null = date not recorded. */
+  bought_on: string | null
+  /** Where it was bought. */
+  source: string | null
+  /** Everything paid, tax and shipping included. */
+  total_cents: number
+  note: string | null
+  created_at: string
+}
+
+export type PurchaseCopy = { purchase_id: string; copy_id: string }
+
+/** A supply expense: protectors, boxes, bubble wrap, tape. */
+export type Expense = {
+  id: string
+  spent_on: string
+  description: string
+  amount_cents: number
+  note: string | null
+  created_at: string
+}
+
 /** A "Take this down" reminder. done_at null = still to do. */
 export type Task = {
   id: string
@@ -202,6 +231,9 @@ export type Db = {
   tasks: Task[]
   settings: AppSettings
   photos: Photo[]
+  purchases: Purchase[]
+  purchaseCopies: PurchaseCopy[]
+  expenses: Expense[]
 }
 
 export const EMPTY_DB: Db = {
@@ -223,4 +255,7 @@ export const EMPTY_DB: Db = {
   tasks: [],
   settings: DEFAULT_SETTINGS,
   photos: [],
+  purchases: [],
+  purchaseCopies: [],
+  expenses: [],
 }

@@ -24,7 +24,7 @@ const path = (name: string) => fileURLToPath(new URL(`../../${name}`, import.met
 const THRILLJOY = path('Thrilljoy Starting Data for Claude Code - Greg.xlsx')
 const FUNKO = path('Funko Starting Data for Claude Code - Greg.xlsx')
 const MIGRATIONS = path('supabase/migrations/')
-const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql', '0008_photos.sql']
+const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql', '0008_photos.sql', '0009_purchases_and_expenses.sql']
 const present = existsSync(THRILLJOY) && existsSync(FUNKO)
 const U1 = '11111111-1111-1111-1111-111111111111'
 

@@ -175,3 +175,15 @@ export const IconFilter = (p: Props) => (
     <path d="M4.5 6.5h15M7.5 12h9M10.5 17.5h3" />
   </Icon>
 )
+export const IconReceipt = (p: Props) => (
+  <Icon {...p}>
+    <path d="M6 3.5h12v17l-2.4-1.6-2.4 1.6-2.4-1.6-2.4 1.6-2.4-1.6Z" />
+    <path d="M9 8.5h6M9 12h6M9 15.5h3.5" />
+  </Icon>
+)
+export const IconSupplies = (p: Props) => (
+  <Icon {...p}>
+    <path d="M4 8.5 12 4.5l8 4v7.5l-8 4-8-4Z" />
+    <path d="M4 8.5l8 4 8-4M12 12.5V20" />
+  </Icon>
+)

@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest'
  * touched. Add to this whenever a migration adds a function.
  */
 const MIGRATIONS = fileURLToPath(new URL('../../supabase/migrations/', import.meta.url))
-const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql', '0008_photos.sql']
+const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql', '0008_photos.sql', '0009_purchases_and_expenses.sql']
 const U1 = '11111111-1111-1111-1111-111111111111'
 const U2 = '22222222-2222-2222-2222-222222222222'
 
@@ -435,6 +435,117 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     ok('a picture row can be removed', (await q(`select count(*)::int n from public.photos`))[0].n === 1)
     await db.exec('reset role')
     ok('the bucket is private and takes JPEG only', (await q(`select public, file_size_limit, allowed_mime_types from storage.buckets where id = 'photos'`))[0].public === false)
+
+    // ===================================================================================
+    // Purchases and expenses (0009)
+    // ===================================================================================
+    await as(U1)
+    const buy = async (payload: Row): Promise<string> => (await q('select public.save_purchase($1::jsonb) as id', [JSON.stringify(payload)]))[0].id
+    const costOf = async (id: string): Promise<number | null> => (await q('select cost_cents from public.copies where id = $1', [id]))[0].cost_cents
+    const onPurchase = async (id: string): Promise<string[]> => (await q('select copy_id from public.purchase_copies where purchase_id = $1 order by copy_id', [id])).map((r) => r.copy_id)
+    const b1 = await copy(hero), b2 = await copy(hero), b3 = await copy(chase)
+    await q('update public.copies set cost_cents = 111 where id = $1', [b3])
+    const P1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1'
+    const N1 = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1', N2 = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2'
+    const newCopy = (id: string, cost: number, extra: Row = {}) => ({ id, code: null, release_id: rel, figure_id: hero, bucket: 'for_sale', storage_location_id: null, status: 'in_hand', boxed: true, has_sleeve: null, has_coa: null, in_protector: null, cost_cents: cost, ...extra })
+    const first = { new_id: P1, code: 'AP-001', bought_on: '2026-11-20', source: ' Target ', total_cents: 3000, note: '', copies: [{ id: b1, cost_cents: 1000 }, { id: b2, cost_cents: 1000 }], new_copies: [newCopy(N1, 1000, { figure_id: null })] }
+    ok('a purchase is created with its id', (await buy(first)) === P1)
+    let pr = (await q('select * from public.purchases where id = $1', [P1]))[0]
+    ok('purchase fields are stored and trimmed', pr.total_cents === 3000 && pr.source === 'Target' && pr.note === null && pr.code === 'AP-001' && pr.owner_id === U1)
+    ok('existing copies join the purchase with their costs', (await costOf(b1)) === 1000 && (await costOf(b2)) === 1000)
+    ok('a new copy is created on the purchase (a sealed box here)', (await q('select figure_id, status, bucket, cost_cents, source_note from public.copies where id = $1', [N1]))[0].cost_cents === 1000 && (await onPurchase(P1)).length === 3)
+
+    // A retry of the same save makes nothing twice, and stores what was sent.
+    await buy({ ...first, code: 'AP-002', total_cents: 3300, new_copies: [newCopy(N1, 1300, { figure_id: null })] })
+    pr = (await q('select * from public.purchases where id = $1', [P1]))[0]
+    ok('retry: one purchase, code kept, new values stored', (await q('select count(*)::int n from public.purchases'))[0].n === 1 && pr.code === 'AP-001' && pr.total_cents === 3300)
+    ok('retry: the new copy is not made twice and takes the cost sent', (await q('select count(*)::int n from public.copies where id = $1', [N1]))[0].n === 1 && (await costOf(N1)) === 1300 && (await onPurchase(P1)).length === 3)
+
+    // Only what is sent is written.
+    await buy({ id: P1, note: 'receipt in the drawer' })
+    pr = (await q('select * from public.purchases where id = $1', [P1]))[0]
+    ok('partial: note only', pr.note === 'receipt in the drawer' && pr.total_cents === 3300 && pr.source === 'Target' && String(pr.bought_on).includes('2026') && (await onPurchase(P1)).length === 3 && (await costOf(b1)) === 1000)
+    await buy({ id: P1, bought_on: null, source: '' })
+    pr = (await q('select * from public.purchases where id = $1', [P1]))[0]
+    ok('a date and a place can be cleared', pr.bought_on === null && pr.source === null)
+
+    // The copies may add up to less than the total, never more.
+    await raises('copies cannot add up to more than the total', () => buy({ id: P1, copies: [{ id: b1, cost_cents: 2000 }, { id: b2, cost_cents: 1000 }, { id: N1, cost_cents: 1300 }] }), /more than the total paid/)
+    ok('a refused save changes nothing', (await costOf(b1)) === 1000)
+    await raises('the total cannot drop below what the copies add up to', () => buy({ id: P1, total_cents: 3299 }), /more than the total paid/)
+    await buy({ id: P1, total_cents: 5000 })
+    ok('a total above the copies is allowed (something on the receipt is not a copy)', (await q('select total_cents from public.purchases where id = $1', [P1]))[0].total_cents === 5000)
+
+    // Taking a copy off: its cost goes back to unknown. Adding another: it takes the cost given.
+    await buy({ id: P1, copies: [{ id: b1, cost_cents: 1500 }, { id: N1, cost_cents: 1300 }, { id: b3, cost_cents: 700 }] })
+    ok('a copy taken off the purchase has cost unknown again', (await costOf(b2)) === null)
+    ok('the copies left take the costs sent', (await costOf(b1)) === 1500 && (await costOf(b3)) === 700 && (await onPurchase(P1)).length === 3)
+
+    // One purchase per copy.
+    const P2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2'
+    await raises('a copy cannot be on two purchases', () => buy({ new_id: P2, code: 'AP-002', total_cents: 500, copies: [{ id: b1, cost_cents: 500 }] }), /already on another purchase/)
+    ok('the refused purchase was not created', (await q('select count(*)::int n from public.purchases'))[0].n === 1)
+    await raises('a cost is needed for every copy', () => buy({ new_id: P2, code: 'AP-002', total_cents: 500, copies: [{ id: b2, cost_cents: null }] }), /needs a cost/)
+    await raises('a cost cannot be negative', () => buy({ new_id: P2, code: 'AP-002', total_cents: 500, copies: [{ id: b2, cost_cents: -1 }] }), /needs a cost/)
+    await raises('a copy cannot be listed twice', () => buy({ new_id: P2, code: 'AP-002', total_cents: 500, copies: [{ id: b2, cost_cents: 1 }, { id: b2, cost_cents: 2 }] }), /twice/)
+    await raises('a new purchase needs a total', () => buy({ new_id: P2, code: 'AP-002', copies: [] }), /total paid/)
+    await raises('a total must be a whole number of cents', () => buy({ new_id: P2, code: 'AP-002', total_cents: 10.5 }), /total paid/)
+    await raises('a missing copy is refused', () => buy({ new_id: P2, code: 'AP-002', total_cents: 500, copies: [{ id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', cost_cents: 1 }] }), /no longer exists/)
+    await raises('a new copy must belong to a release', () => buy({ new_id: P2, code: 'AP-002', total_cents: 500, new_copies: [newCopy(N2, 100, { release_id: null })] }), /missing its figure/)
+    await raises('a new copy cannot arrive already sold', () => buy({ new_id: P2, code: 'AP-002', total_cents: 500, new_copies: [newCopy(N2, 100, { status: 'sold' })] }), /missing its figure/)
+    ok('nothing was left behind by the refused saves', (await q('select count(*)::int n from public.purchases'))[0].n === 1 && (await q('select count(*)::int n from public.copies where id = $1', [N2]))[0].n === 0)
+
+    // A purchase with nothing attached yet, then a zero-cost freebie.
+    await buy({ new_id: P2, code: 'AP-002', bought_on: null, source: null, total_cents: 0, note: null, copies: [], new_copies: [] })
+    await buy({ id: P2, copies: [{ id: b2, cost_cents: 0 }] })
+    ok('a cost of zero is zero, not unknown', (await costOf(b2)) === 0)
+
+    // Removing a copy that is on a purchase takes it off the purchase.
+    await buy({ id: P2, new_copies: [newCopy(N2, 0)] })
+    await q('delete from public.copies where id = $1', [N2])
+    ok('removing a copy takes it off its purchase', (await onPurchase(P2)).join() === b2)
+
+    // Another signed-in user, and a visitor.
+    await as(U2)
+    ok('another user sees no purchases', (await q('select (select count(*) from public.purchases) + (select count(*) from public.purchase_copies) + (select count(*) from public.expenses) as n'))[0].n == 0)
+    await raises('another user cannot change my purchase', () => buy({ id: P1, total_cents: 1 }), /no longer exists/)
+    await raises('another user cannot reuse my purchase id', () => buy({ new_id: P1, total_cents: 1 }), /no longer exists|row-level security/)
+    await raises('another user cannot put my copy on their purchase', () => buy({ new_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb9', total_cents: 5, copies: [{ id: b1, cost_cents: 5 }] }), /no longer exists/)
+    await q('select public.delete_purchase($1)', [P1])
+    await as(U1)
+    ok('another user removing my purchase does nothing', (await q('select count(*)::int n from public.purchases where id = $1', [P1]))[0].n === 1 && (await costOf(b1)) === 1500)
+    await as('', 'anon')
+    for (const [name, call] of [
+      ['save_purchase', `select public.save_purchase('{}'::jsonb)`],
+      ['delete_purchase', `select public.delete_purchase('${P1}')`],
+      ['purchases', 'select * from public.purchases'],
+      ['purchase_copies', 'select * from public.purchase_copies'],
+      ['expenses', 'select * from public.expenses'],
+    ]) {
+      await raises(`anon cannot use ${name}`, () => q(call), /permission denied/)
+    }
+
+    // Removing a purchase: the copies stay, their costs go back to unknown.
+    await as(U1)
+    await q('select public.delete_purchase($1)', [P1])
+    ok('removing a purchase keeps the copies and clears their costs', (await q('select count(*)::int n from public.purchases where id = $1', [P1]))[0].n === 0 && (await costOf(b1)) === null && (await costOf(N1)) === null && (await costOf(b3)) === null && (await q('select count(*)::int n from public.copies where id = any($1::uuid[])', [[b1, N1, b3]]))[0].n === 3)
+    ok('the other purchase is untouched', (await costOf(b2)) === 0 && (await onPurchase(P2)).join() === b2)
+    await q('select public.delete_purchase($1)', [P1])
+
+    // Expenses are plain rows.
+    const e1 = await one(`insert into public.expenses (spent_on, description, amount_cents) values ('2026-11-21', 'Pop protectors x20', 1899) returning id`)
+    await q(`update public.expenses set amount_cents = 1999 where id = $1`, [e1])
+    await raises('an expense needs a description', () => q(`insert into public.expenses (spent_on, description, amount_cents) values ('2026-11-21', '  ', 5)`), /check/)
+    await q(`delete from public.expenses where id = $1`, [e1])
+    ok('an expense can be added, changed and removed', (await q('select count(*)::int n from public.expenses'))[0].n === 0)
+
+    await db.exec('reset role')
+    const locks9 = await q(`select c.relname, c.relrowsecurity as rls, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies,
+      has_table_privilege('anon', c.oid, 'select') as anon_read, has_table_privilege('authenticated', c.oid, 'truncate') as auth_truncate
+      from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relname in ('purchases', 'purchase_copies', 'expenses')`)
+    ok('purchase tables are locked', locks9.length === 3 && locks9.every((r) => r.rls === true && r.policies === 1 && r.anon_read === false && r.auth_truncate === false), JSON.stringify(locks9))
+    const acl9 = await q(`select p.proname, has_function_privilege('anon', p.oid, 'execute') anon, has_function_privilege('authenticated', p.oid, 'execute') auth, p.prosecdef from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('save_purchase','delete_purchase')`)
+    ok('purchase function grants', acl9.length === 2 && acl9.every((r) => r.anon === false && r.auth === true && r.prosecdef === false), JSON.stringify(acl9))
 
     expect(failures).toEqual([])
     await db.close()

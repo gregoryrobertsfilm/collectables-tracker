@@ -7,7 +7,7 @@ import { computeStats, type Stats } from '../lib/inventory/stats'
 import { preparePicture } from '../lib/photos/resize'
 import { PHOTO_BUCKET, rememberLocalPicture } from '../lib/photos/urls'
 import { supabase } from '../lib/supabase'
-import { COPY_COLUMNS, DataError, FIGURE_COLUMNS, friendlyDataError, LISTING_COLUMNS, loadAll, PHOTO_COLUMNS, PLATFORM_COLUMNS, RELEASE_COLUMNS, SALE_COLUMNS, snapshotFromDb } from './inventory'
+import { COPY_COLUMNS, DataError, EXPENSE_COLUMNS, FIGURE_COLUMNS, friendlyDataError, LISTING_COLUMNS, loadAll, PHOTO_COLUMNS, PLATFORM_COLUMNS, RELEASE_COLUMNS, SALE_COLUMNS, snapshotFromDb } from './inventory'
 import {
   EMPTY_DB,
   type AppSettings,
@@ -15,6 +15,7 @@ import {
   type Copy,
   type CopyStatus,
   type Db,
+  type Expense,
   type Figure,
   type Listing,
   type ListingCopy,
@@ -148,7 +149,58 @@ export type NewSale = Omit<SaleFields, 'needs_review' | 'status'> & {
 
 export type SalePatch = Partial<SaleFields>
 
+/** What can be typed about a purchase. Amounts are whole cents; a blank date is null. */
+export type PurchaseFields = {
+  bought_on: string | null
+  source: string | null
+  total_cents: number
+  note: string | null
+}
+
+/** A copy already in the app that a purchase covers, and what it cost. */
+export type PurchaseCopyCost = { id: string; cost_cents: number }
+
+/**
+ * A copy bought with a purchase that is not in the app yet. The form makes up its id once,
+ * so saving twice (a retry on a weak signal) creates it only once.
+ */
+export type NewPurchaseCopy = {
+  id: string
+  release_id: string
+  /** null = sealed blind box. */
+  figure_id: string | null
+  bucket: Bucket
+  storage_location_id: string | null
+  status: Extract<CopyStatus, 'incoming' | 'in_hand'>
+  boxed: boolean | null
+  has_sleeve: boolean | null
+  has_coa: boolean | null
+  in_protector: boolean | null
+  cost_cents: number
+}
+
+/** A new purchase. new_id is made up once by the form, so a retry never records it twice. */
+export type NewPurchase = PurchaseFields & { new_id: string; copies: PurchaseCopyCost[]; new_copies: NewPurchaseCopy[] }
+
+/**
+ * A change to a purchase: only the fields given are written. `copies`, when given, is the
+ * whole list of copies already in the app that it covers (one left out comes off the
+ * purchase and its cost goes back to unknown).
+ */
+export type PurchasePatch = Partial<PurchaseFields> & { copies?: PurchaseCopyCost[]; new_copies?: NewPurchaseCopy[] }
+
+export type ExpenseFields = { spent_on: string; description: string; amount_cents: number; note: string | null }
+
 export type Actions = {
+  /** Records a purchase: its details, the copies it covers with their costs, and any new copies, in one step. Returns its id. */
+  createPurchase: (input: NewPurchase) => Promise<string>
+  /** Changes a purchase. Only the fields given are written. */
+  updatePurchase: (id: string, patch: PurchasePatch) => Promise<void>
+  /** Removes a purchase record. Its copies stay; their costs go back to unknown. */
+  deletePurchase: (id: string) => Promise<void>
+  addExpense: (input: ExpenseFields) => Promise<Expense>
+  updateExpense: (id: string, patch: Partial<ExpenseFields>) => Promise<void>
+  deleteExpense: (id: string) => Promise<void>
   /** Adds a picture to a figure: shrinks it, stores it privately, and makes it the main picture if it is the first. */
   addPhoto: (figureId: string, file: Blob) => Promise<Photo>
   /** Removes a picture (its record and its files). */
@@ -416,7 +468,103 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setDb((current) => ({ ...current, copies: current.copies.map((copy) => byId.get(copy.id) ?? copy) }))
     }
 
+    /** Checks what a purchase save is about to send, in plain words, before the database is asked. */
+    function checkPurchase(total: number | undefined, copies: PurchaseCopyCost[] | undefined, newCopies: NewPurchaseCopy[] | undefined) {
+      if (total !== undefined && (!Number.isInteger(total) || total < 0)) throw new DataError('Type the total paid.', null)
+      for (const item of [...(copies ?? []), ...(newCopies ?? [])]) {
+        if (!Number.isInteger(item.cost_cents) || item.cost_cents < 0) throw new DataError('Every copy on a purchase needs a cost (0 is allowed).', null)
+      }
+      if ((newCopies?.length ?? 0) > 200) throw new DataError('A purchase can add at most 200 new copies at once.', null)
+    }
+
+    /** Gives each new copy on a purchase the next free ID. */
+    function withCopyCodes(newCopies: NewPurchaseCopy[] | undefined) {
+      if (!newCopies || newCopies.length === 0) return newCopies
+      const codes = nextCodes(
+        'AC',
+        4,
+        latest.current.copies.map((copy) => copy.code),
+        newCopies.length,
+      )
+      return newCopies.map((copy, index) => ({ ...copy, code: codes[index] }))
+    }
+
     return {
+      async createPurchase(input) {
+        checkPurchase(input.total_cents, input.copies, input.new_copies)
+        const id = await withFreshCodes<string>(() => {
+          const code = nextCodes(
+            'AP',
+            3,
+            latest.current.purchases.map((purchase) => purchase.code),
+            1,
+          )[0]
+          return client().rpc('save_purchase', { payload: { ...input, code, new_copies: withCopyCodes(input.new_copies) ?? [] } })
+        })
+        // Copies were created or given a cost, so read everything again.
+        await reloadAfterWrite()
+        return id
+      },
+
+      async updatePurchase(id, patch) {
+        if (Object.keys(patch).length === 0) return
+        checkPurchase(patch.total_cents, patch.copies, patch.new_copies)
+        await withFreshCodes<string>(() => {
+          const payload: Record<string, unknown> = { ...patch, id }
+          if (patch.new_copies) payload.new_copies = withCopyCodes(patch.new_copies)
+          return client().rpc('save_purchase', { payload })
+        })
+        await reloadAfterWrite()
+      },
+
+      async deletePurchase(id) {
+        const { error: problem } = await client().rpc('delete_purchase', { purchase: id })
+        if (problem) fail(problem)
+        await reloadAfterWrite()
+      },
+
+      async addExpense(input) {
+        const description = input.description.trim()
+        if (!description) throw new DataError('Say what the expense was for.', null)
+        if (!Number.isInteger(input.amount_cents) || input.amount_cents < 0) throw new DataError('Type the amount.', null)
+        if (!input.spent_on) throw new DataError('Choose the date.', null)
+        const { data, error: problem } = await client()
+          .from('expenses')
+          .insert({ spent_on: input.spent_on, description, amount_cents: input.amount_cents, note: input.note?.trim() || null })
+          .select(EXPENSE_COLUMNS)
+          .single()
+        if (problem) fail(problem)
+        const saved = data as unknown as Expense
+        setDb((current) => ({ ...current, expenses: [...current.expenses, saved] }))
+        return saved
+      },
+
+      async updateExpense(id, patch) {
+        if (Object.keys(patch).length === 0) return
+        const change: Partial<ExpenseFields> = { ...patch }
+        if (change.description !== undefined) {
+          change.description = change.description.trim()
+          if (!change.description) throw new DataError('Say what the expense was for.', null)
+        }
+        if (change.amount_cents !== undefined && (!Number.isInteger(change.amount_cents) || change.amount_cents < 0)) throw new DataError('Type the amount.', null)
+        if (change.spent_on !== undefined && !change.spent_on) throw new DataError('Choose the date.', null)
+        if (change.note !== undefined) change.note = change.note?.trim() || null
+        const { data, error: problem } = await client().from('expenses').update(change).eq('id', id).select(EXPENSE_COLUMNS).maybeSingle()
+        if (problem) fail(problem)
+        if (!data) {
+          await refresh().catch(() => {})
+          throw new DataError(GONE, null)
+        }
+        const saved = data as unknown as Expense
+        setDb((current) => ({ ...current, expenses: current.expenses.map((expense) => (expense.id === id ? saved : expense)) }))
+      },
+
+      async deleteExpense(id) {
+        const { error: problem } = await client().from('expenses').delete().eq('id', id)
+        if (problem) fail(problem)
+        setDb((current) => ({ ...current, expenses: current.expenses.filter((expense) => expense.id !== id) }))
+      },
+
       async addPhoto(figureId, file) {
         // Shrink first: if the file is not a picture, nothing is uploaded.
         const picture = await preparePicture(file)
@@ -666,6 +814,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
           ...current,
           copies: current.copies.filter((copy) => copy.id !== id),
           copyTags: current.copyTags.filter((row) => row.copy_id !== id),
+          purchaseCopies: current.purchaseCopies.filter((row) => row.copy_id !== id),
         }))
       },
 

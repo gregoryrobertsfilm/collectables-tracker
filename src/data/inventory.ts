@@ -16,6 +16,8 @@ export const FIGURE_COLUMNS =
 export const COPY_COLUMNS =
   'id, code, release_id, figure_id, bucket, storage_location_id, boxed, has_sleeve, has_coa, in_protector, flaw, condition_note, cost_cents, status, source_note, created_at, box_condition, protector_note, check_note'
 export const PHOTO_COLUMNS = 'id, figure_id, kind, path, thumb_path, width, height, is_main, sort_order, created_at'
+export const PURCHASE_COLUMNS = 'id, code, bought_on, source, total_cents, note, created_at'
+export const EXPENSE_COLUMNS = 'id, spent_on, description, amount_cents, note, created_at'
 export const PLATFORM_COLUMNS = 'id, name, sort_order, fee_bp, fee_fixed_cents, fee_on_tax'
 export const SALE_COLUMNS =
   'id, code, platform_id, listing_id, sold_on, sale_price_cents, shipping_charged_cents, platform_fee_cents, label_cost_cents, other_cost_cents, buyer, order_number, external_id, status, note, needs_review'
@@ -66,6 +68,9 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     tasks,
     settingsRows,
     photos,
+    purchases,
+    purchaseCopies,
+    expenses,
   ] = await Promise.all([
     fetchAll<Db['brands'][number]>(client, 'brands', named, ['sort_order', 'id']),
     fetchAll<Db['storageLocations'][number]>(client, 'storage_locations', named, ['sort_order', 'id']),
@@ -111,6 +116,10 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     // At most one row; none until a setting is first changed.
     fetchAll<AppSettings>(client, 'settings', 'tax_rate_bp, stale_listing_days', ['owner_id']),
     fetchAll<Db['photos'][number]>(client, 'photos', PHOTO_COLUMNS, ['figure_id', 'sort_order', 'id']),
+    // Optional: the app must still open if it is published a moment before these tables exist.
+    fetchAll<Db['purchases'][number]>(client, 'purchases', PURCHASE_COLUMNS, ['id'], { optional: true }),
+    fetchAll<Db['purchaseCopies'][number]>(client, 'purchase_copies', 'purchase_id, copy_id', ['copy_id'], { optional: true }),
+    fetchAll<Db['expenses'][number]>(client, 'expenses', EXPENSE_COLUMNS, ['id'], { optional: true }),
   ])
   return {
     brands,
@@ -131,6 +140,9 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     tasks,
     settings: settingsRows[0] ?? DEFAULT_SETTINGS,
     photos,
+    purchases,
+    purchaseCopies,
+    expenses,
   }
 }
 
