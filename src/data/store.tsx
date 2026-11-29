@@ -452,7 +452,10 @@ export function DataProvider({ children }: { children: ReactNode }) {
           .select(PHOTO_COLUMNS)
           .single()
         if (problem) {
-          await bucket.remove([path, thumbPath]).catch(() => {})
+          // Only a definite "no" from the database means the picture was not saved. With no answer at all
+          // (a dropped connection) it may have been: keep the files and read again, so it shows if it was.
+          if (problem.code) await bucket.remove([path, thumbPath]).catch(() => {})
+          else await refresh().catch(() => {})
           // Another device may have added this figure's first picture a moment ago: read again and say so.
           if (problem.code === '23505') {
             await refresh().catch(() => {})

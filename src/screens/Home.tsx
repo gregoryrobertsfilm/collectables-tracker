@@ -106,7 +106,7 @@ function Dashboard({ today }: { today: string }) {
 /* ---------- 1. Quick actions ---------- */
 
 const QUICK_TILE = 'press-scale relative flex min-h-20 flex-col items-center gap-1.5 rounded-2xl px-1 pb-2.5 pt-3.5 text-center text-[0.8125rem] font-semibold leading-4'
-const QUICK_PLAIN = `${QUICK_TILE} press bg-surface text-ink shadow-card`
+const QUICK_PLAIN = `${QUICK_TILE} press bg-surface text-ink lift-card`
 
 function QuickActions({ toList }: { toList: number }) {
   return (
@@ -326,7 +326,7 @@ function TaskCard({ item }: { item: OpenTask }) {
   }
 
   return (
-    <div className="rounded-2xl border-2 border-warn bg-surface p-4 shadow-card">
+    <div className="rounded-2xl border-2 border-warn bg-surface p-4 lift-card">
       <div className="flex items-start gap-3">
         {pictured.length > 0 ? <PhotoStack entries={pictured} size="sm" /> : null}
         <div className="min-w-0 flex-1">
@@ -379,7 +379,7 @@ function TaskCard({ item }: { item: OpenTask }) {
 
 function MonthCard({ name, month }: { name: string; month: MonthFigures }) {
   return (
-    <section className="rounded-2xl bg-hero px-5 pb-1 pt-5 text-hero-ink shadow-card">
+    <section className="rounded-2xl bg-hero px-5 pb-1 pt-5 text-hero-ink lift-card">
       <h2 className="text-xs font-semibold uppercase tracking-[0.06em] text-hero-ink-2">{name} so far</h2>
       <dl className="mt-3 flex flex-wrap items-start gap-x-8 gap-y-4">
         <div>
@@ -461,7 +461,7 @@ function Stock() {
 function StatTile({ label, value, to, tone }: { label: string; value: number; to: string; tone: 'plain' | 'good' | 'warn' }) {
   const number = { plain: 'text-ink', good: 'text-good', warn: 'text-warn' }[tone]
   return (
-    <Link to={to} className={`press press-scale flex min-h-24 flex-col justify-between rounded-2xl p-4 shadow-card ${tone === 'warn' ? 'bg-warn-soft' : 'bg-surface'}`}>
+    <Link to={to} className={`press press-scale flex min-h-24 flex-col justify-between rounded-2xl p-4 lift-card ${tone === 'warn' ? 'bg-warn-soft' : 'bg-surface'}`}>
       <span className="flex items-start justify-between gap-2">
         <span className={`text-stat tabular-nums ${number}`}>{value}</span>
         <IconChevronRight size={20} className="mt-1.5 text-ink-2" />
@@ -540,7 +540,7 @@ function CollectionCards() {
 
 function CollectionCard({ to, name, count, entries }: { to: string; name: string; count: number; entries: Entry[] }) {
   return (
-    <Link to={to} className="press-scale block rounded-2xl bg-surface p-2 shadow-card">
+    <Link to={to} className="press-scale block rounded-2xl bg-surface p-2 lift-card">
       <span className="grid grid-cols-2 gap-1" aria-hidden="true">
         {[0, 1, 2, 3].map((index) =>
           entries[index] ? <FigurePhoto key={entries[index].key} entry={entries[index]} size="fill" className="rounded-lg! text-xl!" /> : <span key={index} className="aspect-square w-full rounded-lg bg-photo" />,

@@ -45,7 +45,7 @@ export function buttonClass(variant: 'primary' | 'secondary' | 'quiet' = 'primar
     variant === 'primary'
       ? 'bg-accent text-accent-ink active:bg-accent-press'
       : variant === 'secondary'
-        ? 'bg-surface text-ink shadow-card active:bg-surface-2'
+        ? 'bg-surface text-ink lift-card active:bg-surface-2'
         : 'text-accent active:bg-accent-soft'
   return `press-scale inline-flex min-h-12 items-center justify-center gap-2 rounded-xl px-4 text-base font-semibold ${look}`
 }
@@ -99,7 +99,7 @@ export function Notice({ tone, children }: { tone: 'bad' | 'good' | 'warn' | 'in
 
 /** A white card lifted off the page by a soft shadow. Pass `p-0!` to lay rows edge to edge. */
 export function Card({ children, className = '' }: { children: ReactNode; className?: string }) {
-  return <section className={`rounded-2xl bg-surface p-4 shadow-card ${className}`}>{children}</section>
+  return <section className={`rounded-2xl bg-surface p-4 lift-card ${className}`}>{children}</section>
 }
 
 /** The title of a screen, with an optional small line above it and something on the right. */
@@ -158,7 +158,7 @@ export function Segmented<T extends string>({
     <div role="group" aria-label={label} className="flex gap-1 rounded-xl bg-track p-1">
       {options.map((option) => {
         const on = option.value === value
-        const look = on ? 'bg-thumb text-ink shadow-card' : 'text-ink-2 active:bg-surface-2'
+        const look = on ? 'bg-thumb text-ink lift-card' : 'text-ink-2 active:bg-surface-2'
         return option.to !== undefined ? (
           <Link key={option.value} to={option.to} replace aria-current={on ? 'page' : undefined} className={`${base} ${look}`}>
             {option.label}
@@ -176,7 +176,7 @@ export function Segmented<T extends string>({
 /** What a screen shows when there is nothing to list: an icon, a headline, one line, one action. */
 export function EmptyState({ icon, title, children, action }: { icon?: ReactNode; title: string; children?: ReactNode; action?: ReactNode }) {
   return (
-    <div className="flex flex-col items-center rounded-2xl bg-surface px-6 py-10 text-center shadow-card">
+    <div className="flex flex-col items-center rounded-2xl bg-surface px-6 py-10 text-center lift-card">
       {icon ? <div className="mb-3 grid size-12 place-items-center rounded-full bg-surface-2 text-ink-2">{icon}</div> : null}
       <h2 className="text-headline">{title}</h2>
       {children ? <p className="mt-1 text-ink-2">{children}</p> : null}
@@ -193,7 +193,7 @@ export function Skeleton({ className = '' }: { className?: string }) {
 /** A few placeholder rows, shown while the collection is being read. */
 export function SkeletonList({ rows = 6 }: { rows?: number }) {
   return (
-    <div role="status" aria-label="Loading" className="divide-y divide-line overflow-hidden rounded-2xl bg-surface shadow-card">
+    <div role="status" aria-label="Loading" className="divide-y divide-line overflow-hidden rounded-2xl bg-surface lift-card">
       {Array.from({ length: rows }, (_, index) => (
         <div key={index} className="flex items-center gap-3 px-4 py-3">
           <Skeleton className="size-[72px] shrink-0 rounded-xl" />
@@ -214,7 +214,7 @@ export function SkeletonList({ rows = 6 }: { rows?: number }) {
  */
 export function StickyBar({ children }: { children: ReactNode }) {
   return (
-    <div className="sticky bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-10 -mx-1 rounded-2xl bg-raised p-3 shadow-raised sm:bottom-4">
+    <div className="sticky bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-10 -mx-1 rounded-2xl bg-raised p-3 lift-raised sm:bottom-4">
       {children}
     </div>
   )

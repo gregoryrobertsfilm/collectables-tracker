@@ -96,7 +96,7 @@ function ReviewCard({ view }: { view: ListingView }) {
   }
 
   return (
-    <li className="rounded-2xl bg-surface p-4 shadow-card">
+    <li className="rounded-2xl bg-surface p-4 lift-card">
       <div className="flex items-center gap-3">
         <PhotoStack entries={view.figureIds.map((id) => catalogue.byKey.get(id))} size="sm" />
         <div className="min-w-0 flex-1">

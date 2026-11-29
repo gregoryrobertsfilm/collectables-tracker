@@ -1,3 +1,4 @@
+import { useUpdateReady } from '../components/update'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { EntryCard, EntryRow } from '../components/catalogue-ui'
@@ -57,7 +58,9 @@ export function Catalogue() {
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [view, setView] = useState<View>(readView)
-  const [barRef, stuck] = useStuck()
+  // The app header is taller while the "new version" banner shows; the pinned bar must follow it.
+  const updateReady = useUpdateReady()
+  const [barRef, stuck] = useStuck(updateReady)
 
   const matches = useMemo(() => applyFilter(catalogue.entries, filter), [catalogue, filter])
   const tally = useMemo(() => tallyCopies(matches), [matches])
@@ -131,9 +134,18 @@ export function Catalogue() {
       </PageHeader>
 
       {/* The toolbar stays under the app's header while the list scrolls beneath it. */}
-      <div ref={barRef} className="sticky top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-5 -mx-4 -my-1 bg-page px-4 py-2">
+      <div ref={barRef} className="sticky top-[var(--header-h,calc(3.5rem_+_env(safe-area-inset-top,0px)))] z-5 -mx-4 -my-1 bg-page px-4 py-2">
         <div className="flex items-center gap-2">
-          <Button variant="secondary" className="relative shrink-0 px-3!" onClick={() => setPanelOpen((open) => !open)} aria-expanded={panelOpen}>
+          <Button
+            variant="secondary"
+            className="relative shrink-0 px-3!"
+            onClick={() => {
+              // The panel opens just under this bar at the top of the page: go there, or it would open out of sight.
+              if (!panelOpen) window.scrollTo(0, 0)
+              setPanelOpen(!panelOpen)
+            }}
+            aria-expanded={panelOpen}
+          >
             <IconFilter size={20} />
             Filters
             {chosen > 0 ? (
@@ -205,7 +217,7 @@ export function Catalogue() {
       {db.savedFilters.length > 0 ? (
         <ul className="flex flex-wrap items-center gap-2" aria-label="Saved filters">
           {db.savedFilters.map((saved) => (
-            <li key={saved.id} className="inline-flex items-center rounded-full bg-surface shadow-card">
+            <li key={saved.id} className="inline-flex items-center rounded-full bg-surface lift-card">
               <Link to={`/catalogue?${saved.query}`} className="press inline-flex min-h-11 items-center rounded-l-full pl-4 pr-2 text-sm font-semibold text-accent">
                 {saved.name}
               </Link>
@@ -302,7 +314,7 @@ export function Catalogue() {
  * It watches the bar against a window that starts one pixel below the bar's resting place,
  * so the bar counts as "cut off" exactly while it is pinned.
  */
-function useStuck() {
+function useStuck(headerChanged: boolean) {
   const ref = useRef<HTMLDivElement>(null)
   const [stuck, setStuck] = useState(false)
   useEffect(() => {
@@ -317,7 +329,7 @@ function useStuck() {
     })
     observer.observe(bar)
     return () => observer.disconnect()
-  }, [])
+  }, [headerChanged])
   return [ref, stuck] as const
 }
 

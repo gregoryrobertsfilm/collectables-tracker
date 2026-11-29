@@ -22,7 +22,12 @@ type Link = { url: string; until: number }
 
 const links = new Map<string, Link>()
 const waiting = new Set<string>()
-const failed = new Set<string>()
+/** Paths whose link could not be fetched, and when. They are asked for again after a short while. */
+const failed = new Map<string, number>()
+const RETRY_AFTER_MS = 30_000
+/** The pictures added in this visit that are still shown from memory (newest last). Only a few are kept. */
+const local: string[] = []
+const KEEP_LOCAL = 12
 const listeners = new Set<() => void>()
 let version = 0
 let scheduled = false
@@ -49,6 +54,12 @@ function persist() {
   }
 }
 
+/** Frees the memory behind a picture that was being shown from a file held in memory. */
+function release(path: string) {
+  const old = links.get(path)
+  if (old?.url.startsWith('blob:')) URL.revokeObjectURL(old.url)
+}
+
 function changed() {
   version++
   for (const listener of listeners) listener()
@@ -65,13 +76,16 @@ async function flush() {
     const { data, error } = await client.storage.from(PHOTO_BUCKET).createSignedUrls(batch, LINK_SECONDS)
     const until = Date.now() + LINK_SECONDS * 1000
     if (error || !data) {
-      for (const path of batch) failed.add(path)
+      for (const path of batch) failed.set(path, Date.now())
       continue
     }
     for (const item of data) {
       if (!item.path) continue
-      if (item.signedUrl && !item.error) links.set(item.path, { url: item.signedUrl, until })
-      else failed.add(item.path)
+      if (item.signedUrl && !item.error) {
+        release(item.path)
+        links.set(item.path, { url: item.signedUrl, until })
+        failed.delete(item.path)
+      } else failed.set(item.path, Date.now())
     }
   }
   persist()
@@ -84,10 +98,14 @@ function want(path: string) {
   if (have && left > RENEW_BEFORE_MS) return
   if (have && left <= 0) {
     // Run out: stop showing it and ask again.
+    release(path)
     links.delete(path)
     changed()
   }
-  if (waiting.has(path) || failed.has(path)) return
+  // A link that could not be fetched (no signal, say) is asked for again, but not more than every half minute.
+  const failedAt = failed.get(path)
+  if (waiting.has(path) || (failedAt !== undefined && Date.now() - failedAt < RETRY_AFTER_MS)) return
+  failed.delete(path)
   waiting.add(path)
   if (!scheduled) {
     scheduled = true
@@ -114,13 +132,25 @@ export function usePhotoUrl(path: string | null | undefined): string | null {
 
 /** A freshly uploaded picture can be shown at once from the file itself, before any link exists. */
 export function rememberLocalPicture(path: string, blob: Blob) {
+  release(path)
   links.set(path, { url: URL.createObjectURL(blob), until: Date.now() + 6 * 60 * 60 * 1000 })
   failed.delete(path)
+  // Keep only the newest few in memory: an older one gets an ordinary signed link the next time it is shown.
+  local.push(path)
+  while (local.length > KEEP_LOCAL) {
+    const old = local.shift() as string
+    if (links.get(old)?.url.startsWith('blob:')) {
+      release(old)
+      links.delete(old)
+    }
+  }
   changed()
 }
 
 /** Forget everything (on sign-out), so one account's links never linger for the next. */
 export function forgetPhotoLinks() {
+  for (const path of links.keys()) release(path)
+  local.length = 0
   links.clear()
   waiting.clear()
   failed.clear()
@@ -137,4 +167,18 @@ export function retryFailedPhotos() {
   if (failed.size === 0) return
   failed.clear()
   changed()
+}
+
+// Pictures heal themselves: when the phone comes back online or the app comes back to the
+// front, links that failed are tried again and links that have run out are renewed. A slow
+// timer covers an app left open on one screen. (Not in the test environment, which has no page.)
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  const recheck = () => {
+    if (document.visibilityState !== 'visible' || listeners.size === 0) return
+    failed.clear()
+    changed()
+  }
+  window.addEventListener('online', recheck)
+  document.addEventListener('visibilitychange', recheck)
+  setInterval(recheck, 10 * 60 * 1000)
 }

@@ -495,16 +495,21 @@ function Form({ existing }: { existing: ListingView | undefined }) {
         )}
       </Card>
 
-      {/* Repeated here because the quantity and copy boxes that trigger a warning are far below the check card. */}
-      {warnings.map((warning) => (
-        <Notice key={`save-${warning}`} tone="warn">
-          {warning}
-        </Notice>
-      ))}
       {/* The main action stays in thumb reach while the form scrolls. A problem with saving shows
           inside the bar, right above the button, so it is seen wherever the form is scrolled to. */}
       <StickyBar>
         <div className="flex flex-col gap-2">
+          {/* The warnings sit with the button, so nobody can tap "Save anyway" without them on screen.
+              They scroll inside their own box if there are several; the error below never scrolls away. */}
+          {warnings.length > 0 ? (
+            <div className="max-h-40 space-y-2 overflow-y-auto">
+              {warnings.map((warning) => (
+                <Notice key={`save-${warning}`} tone="warn">
+                  {warning}
+                </Notice>
+              ))}
+            </div>
+          ) : null}
           {error ? <Notice tone="bad">{error}</Notice> : null}
           <Button busy={busy} className="w-full" onClick={() => save()}>
             {warnings.length > 0 ? 'Save anyway' : l ? 'Save changes' : status === 'draft' ? 'Save draft' : 'Save listing'}

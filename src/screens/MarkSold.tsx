@@ -427,6 +427,16 @@ function SaleDetails({ listing, figureIds }: { listing: ListingView | null; figu
 
       {/* What he keeps and the main action stay in thumb reach; a problem shows right above them, so it is never off screen. */}
       <StickyBar>
+        {/* The warnings from "What this does" are repeated here, with the button, so they cannot be missed. */}
+        {plan.warnings.length > 0 ? (
+          <div className="mb-2 max-h-32 space-y-2 overflow-y-auto">
+            {plan.warnings.map((warning) => (
+              <Notice key={`bar-${warning}`} tone="warn">
+                {warning}
+              </Notice>
+            ))}
+          </div>
+        ) : null}
         {error ? (
           <div className="mb-2">
             <Notice tone="bad">{error}</Notice>

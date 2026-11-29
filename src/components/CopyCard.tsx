@@ -77,7 +77,7 @@ export function CopyChips({ view }: { view: CopyView }) {
 }
 
 /** The look of a copy's card: white, lifted off the page by a soft shadow. */
-const CARD = 'rounded-2xl bg-surface p-4 shadow-card'
+const CARD = 'rounded-2xl bg-surface p-4 lift-card'
 
 /**
  * One physical copy: its details, a one-tap owner switch, and an editor.

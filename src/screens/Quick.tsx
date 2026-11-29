@@ -21,7 +21,7 @@ export function Quick() {
               <Link
                 to={to}
                 state={{ back: '/quick' }}
-                className={`press-scale flex min-h-24 items-center gap-4 rounded-2xl p-4 ${main ? 'bg-accent text-accent-ink active:bg-accent-press' : 'bg-surface shadow-card active:bg-surface-2'}`}
+                className={`press-scale flex min-h-24 items-center gap-4 rounded-2xl p-4 ${main ? 'bg-accent text-accent-ink active:bg-accent-press' : 'bg-surface lift-card active:bg-surface-2'}`}
               >
                 <span className={`grid size-14 shrink-0 place-items-center rounded-2xl ${main ? 'bg-accent-ink text-accent' : 'bg-surface-2 text-ink'}`}>
                   <Icon size={28} />

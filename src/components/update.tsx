@@ -9,6 +9,10 @@ const UpdateContext = createContext(false)
  * Watches for a newer published build. Checks when the app is opened, whenever it comes
  * back to the front, and at most once a minute. The banner itself is drawn by <UpdateBanner />.
  */
+/** True while the "A new version is ready" banner is showing (the app header is taller then). */
+// oxlint-disable-next-line react/only-export-components -- a small hook that belongs with its provider
+export const useUpdateReady = () => useContext(UpdateContext)
+
 export function UpdateProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false)
 

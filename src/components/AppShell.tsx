@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode, type CSSProperties } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { useData } from '../data/store'
 import { IconClose, IconHome, IconList, IconMore, IconPlusCircle, IconSearch, IconTag } from './icons'
 import { Logo } from './ui'
-import { UpdateBanner } from './update'
+import { UpdateBanner, useUpdateReady } from './update'
 
 /**
  * The frame around every signed-in screen: a title bar with the search box, the page, and
@@ -38,9 +38,12 @@ export function AppShell() {
   // The picture-led screens get a wider page on a computer; forms and lists stay narrow so they are easy to read.
   const wide = pathname === '/' || pathname === '/catalogue' || pathname.startsWith('/collections')
   const width = wide ? 'max-w-5xl' : 'max-w-3xl'
+  const updateReady = useUpdateReady()
 
   return (
-    <div className="flex flex-1 flex-col">
+    // --header-h tells pinned toolbars and headings how tall the app header is right now:
+    // 56px, plus 60px while the "new version" banner shows, plus the iPhone's notch area.
+    <div className="flex flex-1 flex-col" style={updateReady ? ({ '--header-h': 'calc(7.25rem + env(safe-area-inset-top, 0px))' } as CSSProperties) : undefined}>
       <header className="pt-safe sticky top-0 z-10 border-b border-line bg-page/90 backdrop-blur">
         <UpdateBanner wide={wide} />
         <div className={`px-safe mx-auto flex h-14 w-full ${width} items-center gap-2`}>

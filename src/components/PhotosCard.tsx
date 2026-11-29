@@ -118,7 +118,7 @@ export function PhotosCard({ entry }: { entry: Entry }) {
                 {photo.is_main ? <span className="absolute left-1.5 top-1.5 rounded-full bg-badge px-2 py-0.5 text-xs font-bold text-badge-ink">Main</span> : null}
               </div>
               {confirmRemove === photo.id ? (
-                <div className="flex gap-1.5">
+                <div className="flex flex-wrap gap-1.5">
                   <Button variant="secondary" className="min-h-11! flex-1 px-2! text-sm!" busy={busy === photo.id} disabled={busy !== null} onClick={() => run(photo, () => actions.removePhoto(photo.id))}>
                     Remove
                   </Button>
@@ -127,7 +127,7 @@ export function PhotosCard({ entry }: { entry: Entry }) {
                   </Button>
                 </div>
               ) : (
-                <div className="flex gap-1.5">
+                <div className="flex flex-wrap gap-1.5">
                   {photo.is_main ? null : (
                     <Button variant="secondary" className="min-h-11! flex-1 px-2! text-sm!" busy={busy === photo.id} disabled={busy !== null} onClick={() => run(photo, () => actions.setMainPhoto(photo.id))}>
                       <IconStar size={18} /> Main

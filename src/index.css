@@ -50,9 +50,6 @@
   --color-badge: #1b1b1f;
   --color-badge-ink: #ffffff;
 
-  --shadow-card: 0 0 0 1px rgb(27 27 31 / 0.05), 0 1px 2px rgb(27 27 31 / 0.05), 0 4px 12px -4px rgb(27 27 31 / 0.06);
-  --shadow-raised: 0 0 0 1px rgb(27 27 31 / 0.06), 0 8px 24px -8px rgb(27 27 31 / 0.18);
-
   /* Type scale. Sizes in rem so the phone's text-size setting still applies. */
   --text-display: 1.75rem;
   --text-display--line-height: 2rem;
@@ -96,6 +93,16 @@
 }
 
 @layer base {
+  /*
+    How cards and raised bars lift off the page. Kept as plain variables (not theme shadows)
+    so the dark values below really replace them: on a dark page a soft shadow does not
+    read, so a hairline does the lifting instead. This block must stay ABOVE the dark one.
+  */
+  :root {
+    --elev-card: 0 0 0 1px rgb(27 27 31 / 0.05), 0 1px 2px rgb(27 27 31 / 0.05), 0 4px 12px -4px rgb(27 27 31 / 0.06);
+    --elev-raised: 0 0 0 1px rgb(27 27 31 / 0.06), 0 8px 24px -8px rgb(27 27 31 / 0.18);
+  }
+
   @media (prefers-color-scheme: dark) {
     :root {
       --color-page: #141416;
@@ -125,9 +132,8 @@
       --color-hero: #27272c;
       --color-hero-ink: #f2f1ee;
       --color-hero-ink-2: #b9b8c0;
-      /* Shadows do not read on a dark page: a hairline does the lifting instead. */
-      --shadow-card: 0 0 0 1px var(--color-line);
-      --shadow-raised: 0 0 0 1px var(--color-line-2);
+      --elev-card: 0 0 0 1px var(--color-line);
+      --elev-raised: 0 0 0 1px var(--color-line-2);
     }
   }
 
@@ -241,4 +247,12 @@
 @utility card-contain {
   content-visibility: auto;
   contain-intrinsic-size: auto 250px;
+}
+
+/* The two lifts. (Named "lift-" rather than "shadow-" so Tailwind does not also read them as shadow colours.) */
+@utility lift-card {
+  box-shadow: var(--elev-card);
+}
+@utility lift-raised {
+  box-shadow: var(--elev-raised);
 }

@@ -122,7 +122,7 @@ export function EntryCard({ entry, shown, plain = false, back }: { entry: Entry;
   const count = shown !== undefined && shown !== counts.owned ? shown : counts.owned
   const sites = Object.entries(entry.listedByPlatform)
   return (
-    <Link to={`/figure/${encodeURIComponent(entry.key)}`} state={back ? { back } : undefined} className="press-scale card-contain block rounded-2xl bg-surface p-2 shadow-card">
+    <Link to={`/figure/${encodeURIComponent(entry.key)}`} state={back ? { back } : undefined} className="press-scale card-contain block rounded-2xl bg-surface p-2 lift-card">
       <div className="relative">
         <FigurePhoto entry={entry} size="fill" />
         {count !== 1 ? (

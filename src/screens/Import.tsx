@@ -237,31 +237,33 @@ export function Import() {
               )}
             </div>
             {results.length > 0 ? (
-              <table className="w-full border-t border-line text-sm">
-                <thead>
-                  <tr className="bg-surface-2 text-left">
-                    <th className="eyebrow px-4 py-2">What is counted</th>
-                    <th className="eyebrow px-2 py-2 text-right">File</th>
-                    <th className="eyebrow px-2 py-2 text-right">App</th>
-                    <th className="eyebrow px-4 py-2 text-right">Match</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {results.map((row) => (
-                    <tr key={row.label}>
-                      <td className="px-4 py-2">
-                        {row.label}
-                        {row.note ? <span className="block text-xs text-ink-3">{row.note}</span> : null}
-                      </td>
-                      <td className="px-2 py-2 text-right tabular-nums">{row.isMoney ? formatCents(row.expected) : row.expected}</td>
-                      <td className={`px-2 py-2 text-right tabular-nums ${row.ok ? '' : 'font-bold'}`}>{row.actual === null ? '?' : row.isMoney ? formatCents(row.actual) : row.actual}</td>
-                      <td className="px-4 py-2 text-right">
-                        <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${row.ok ? 'bg-good-soft text-good' : 'bg-warn-soft text-warn'}`}>{row.ok ? 'Yes' : 'No'}</span>
-                      </td>
+              <div className="overflow-x-auto">
+                <table className="w-full border-t border-line text-sm">
+                  <thead>
+                    <tr className="bg-surface-2 text-left">
+                      <th className="eyebrow px-4 py-2">What is counted</th>
+                      <th className="eyebrow px-2 py-2 text-right">File</th>
+                      <th className="eyebrow px-2 py-2 text-right">App</th>
+                      <th className="eyebrow px-4 py-2 text-right">Match</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {results.map((row) => (
+                      <tr key={row.label}>
+                        <td className="px-4 py-2">
+                          {row.label}
+                          {row.note ? <span className="block text-xs text-ink-3">{row.note}</span> : null}
+                        </td>
+                        <td className="px-2 py-2 text-right tabular-nums">{row.isMoney ? formatCents(row.expected) : row.expected}</td>
+                        <td className={`px-2 py-2 text-right tabular-nums ${row.ok ? '' : 'font-bold'}`}>{row.actual === null ? '?' : row.isMoney ? formatCents(row.actual) : row.actual}</td>
+                        <td className="px-4 py-2 text-right">
+                          <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${row.ok ? 'bg-good-soft text-good' : 'bg-warn-soft text-warn'}`}>{row.ok ? 'Yes' : 'No'}</span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             ) : null}
           </Card>
         </>
