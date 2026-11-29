@@ -6,7 +6,7 @@ This page is written for you, Greg, not for a programmer. You never need to edit
 
 ## Status today
 
-**Both brands are loaded.** The app is online at **https://collectables-tracker.collectables-tracker.workers.dev** and only you can sign in. It holds your Thrilljoy PIX! figures and your Funko Pops in one catalogue: search by name, license or box number, see where each figure is listed, see what still needs listing, create listings (including bundles), mark things sold, and keep a sales log. Your two spreadsheets are the source of truth for inventory: when you update one, open More → “Sync from a data file”, choose it, and tap Sync; the app then shows the file’s own check counts next to its numbers. Purchases and the money dashboard are the next stage. New versions are shown to you first at the preview address, **https://preview-collectables-tracker.collectables-tracker.workers.dev**; both addresses use the same real data.
+**Both brands are loaded.** The app is online at **https://collectables-tracker.collectables-tracker.workers.dev** and only you can sign in. It holds your Thrilljoy PIX! figures and your Funko Pops in one catalogue: search by name, license or box number, see where each figure is listed, see what still needs listing, create listings (including bundles), mark things sold, and keep a sales log. Your two spreadsheets are the source of truth for inventory: when you update one, open More → “Sync from a data file”, choose it, and tap Sync; the app then shows the file’s own check counts next to its numbers. You can add a picture to any figure (open the figure → Pictures → choose a file or paste one); pictures are private, and the catalogue filter “No picture yet” shows which figures still need one. Purchases and the money dashboard are the next stage. New versions are shown to you first at the preview address, **https://preview-collectables-tracker.collectables-tracker.workers.dev**; both addresses use the same real data.
 
 ## Where things live
 
@@ -20,7 +20,7 @@ This page is written for you, Greg, not for a programmer. You never need to edit
 
 ## Backing up your data
 
-Your data now lives in the database: 226 copies, 110 figures, 26 listings and 17 sales, loaded from your starting spreadsheet on 26 November 2026.
+Your data lives in the database: both brands, synced from your two spreadsheets on 29 November 2026 (246 Thrilljoy copies and 371 Funko copies), plus everything you have done in the app since. The nightly backup covers the database. **Pictures are not in the nightly backup yet** (they are files, stored next to the database); keep the originals of any picture you would not want to find again.
 
 1. **Automatic nightly backup.** Every night a full copy of the database is saved to a private "backups" area of your GitHub repository. Each copy is locked, so nobody can read it even if they got into your GitHub. **Status: running.** The first backup was made on 27 November 2026 and checked to open.
 2. **What unlocks a backup is your Supabase database password**, the one saved in your password manager when you created the project. Keep it. If you ever change it, keep the old one too: older backups only open with the password from the time they were made.
