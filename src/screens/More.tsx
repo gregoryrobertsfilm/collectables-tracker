@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
-import { IconChevronRight, IconGear, IconHeart, IconSold, IconSync, IconTag } from '../components/icons'
+import { IconChevronRight, IconGear, IconHeart, IconReceipt, IconSold, IconSync, IconTag } from '../components/icons'
 import { Card, PageHeader } from '../components/ui'
 import { useData } from '../data/store'
 
@@ -13,6 +13,12 @@ type Row = { to: string; title: string; detail: string; icon: ReactNode }
 export function More() {
   const { stats, status, db } = useData()
   const ready = status === 'ready'
+  const purchases = db.purchases.length
+  const supplies = db.expenses.length
+  const spending =
+    ready && purchases + supplies > 0
+      ? `${purchases} ${purchases === 1 ? 'purchase' : 'purchases'} · ${supplies} supply ${supplies === 1 ? 'expense' : 'expenses'}`
+      : 'What you paid for figures and supplies'
   const groups: Array<{ label: string; rows: Row[] }> = [
     {
       label: 'Selling',
@@ -20,6 +26,10 @@ export function More() {
         { to: '/sales', title: 'Sales', detail: ready ? `${db.sales.length} recorded` : 'Everything sold, and refunds', icon: <IconSold size={22} /> },
         { to: '/not-listed', title: 'Not listed', detail: ready ? `${stats.forSaleNotListed} for-sale copies to list` : 'For-sale copies that aren’t on a listing', icon: <IconTag size={22} /> },
       ],
+    },
+    {
+      label: 'Money',
+      rows: [{ to: '/purchases', title: 'Purchases and supplies', detail: spending, icon: <IconReceipt size={22} /> }],
     },
     {
       label: 'Collection',

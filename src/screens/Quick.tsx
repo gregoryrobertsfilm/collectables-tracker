@@ -1,5 +1,5 @@
 import { Link } from 'react-router'
-import { IconChevronRight, IconPlusCircle, IconSold, IconTag } from '../components/icons'
+import { IconChevronRight, IconPlusCircle, IconReceipt, IconSold, IconTag } from '../components/icons'
 import { PageHeader } from '../components/ui'
 
 /** The quick buttons (brief, section 11): the things done most often, one tap from anywhere. */
@@ -8,6 +8,7 @@ export function Quick() {
     ['/sell', 'Mark sold', 'Something sold: record it and pick the copy', IconSold],
     ['/listing/new', 'Create listing', 'Put a figure up on eBay, Vinted or another site', IconTag],
     ['/add', 'Add copies', 'New copies, a missing figure, or a whole new release', IconPlusCircle],
+    ['/purchase/new', 'Log purchase', 'What you paid: one receipt, one or many copies', IconReceipt],
   ]
   return (
     <div className="space-y-4">
@@ -36,7 +37,6 @@ export function Quick() {
           )
         })}
       </ul>
-      <p className="text-sm text-ink-3">Log purchase joins these in the next stage.</p>
     </div>
   )
 }

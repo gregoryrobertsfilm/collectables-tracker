@@ -10,6 +10,7 @@ import { DataProvider, useData } from './data/store'
 import { AddCopies } from './screens/AddCopies'
 import { Catalogue } from './screens/Catalogue'
 import { Collections } from './screens/Collections'
+import { ExpenseForm } from './screens/ExpenseForm'
 import { FigurePage } from './screens/FigurePage'
 import { Home } from './screens/Home'
 import { Import } from './screens/Import'
@@ -19,6 +20,8 @@ import { Listings } from './screens/Listings'
 import { MarkSold } from './screens/MarkSold'
 import { More } from './screens/More'
 import { NotListed } from './screens/NotListed'
+import { PurchaseForm } from './screens/PurchaseForm'
+import { Purchases } from './screens/Purchases'
 import { Quick } from './screens/Quick'
 import { SaleForm } from './screens/SaleForm'
 import { Sales } from './screens/Sales'
@@ -76,6 +79,11 @@ function AuthGate() {
               <Route path="sell" element={<Loaded><MarkSold /></Loaded>} />
               <Route path="sales" element={<Loaded><Sales /></Loaded>} />
               <Route path="sale/:id" element={<Loaded><SaleForm /></Loaded>} />
+              <Route path="purchases" element={<Loaded><Purchases /></Loaded>} />
+              <Route path="purchase/new" element={<Loaded><PurchaseForm /></Loaded>} />
+              <Route path="purchase/:id" element={<Loaded><PurchaseForm /></Loaded>} />
+              <Route path="expense/new" element={<Loaded><ExpenseForm /></Loaded>} />
+              <Route path="expense/:id" element={<Loaded><ExpenseForm /></Loaded>} />
               <Route path="settings" element={<Settings />} />
               <Route path="import" element={<Import />} />
               <Route path="check" element={<Navigate to="/import" replace />} />

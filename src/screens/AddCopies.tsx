@@ -117,7 +117,7 @@ function CopyForm({ release, start, onPickAnother }: { release: Release; start: 
   const [cost, setCost] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [added, setAdded] = useState<{ count: number; key: string; label: string } | null>(null)
+  const [added, setAdded] = useState<{ count: number; key: string; label: string; ids: string[] } | null>(null)
 
   async function save() {
     if (busy) return
@@ -151,7 +151,7 @@ function CopyForm({ release, start, onPickAnother }: { release: Release; start: 
       if (figureId) label = figure ? figureLabel(figure) : `${newName.trim()} (${newVariant})`
       const storageId = await resolveStorage(storage, actions)
       setStorage({ id: storageId, newName: null })
-      await actions.addCopies({
+      const saved = await actions.addCopies({
         release_id: release.id,
         figure_id: figureId,
         quantity: count,
@@ -166,7 +166,7 @@ function CopyForm({ release, start, onPickAnother }: { release: Release; start: 
         cost_cents: money.cents,
         status,
       })
-      setAdded({ count, key: figureId ?? sealedKey(release.id), label })
+      setAdded({ count, key: figureId ?? sealedKey(release.id), label, ids: saved.map((copy) => copy.id) })
       window.scrollTo(0, 0)
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'Those copies could not be added.')
@@ -185,6 +185,11 @@ function CopyForm({ release, start, onPickAnother }: { release: Release; start: 
         </Notice>
         <div className="flex flex-col gap-2">
           <LinkButton to={`/figure/${encodeURIComponent(added.key)}`}>See {added.count === 1 ? 'it' : 'them'}</LinkButton>
+          {added.ids.length > 0 ? (
+            <LinkButton variant="secondary" to={`/purchase/new?copies=${added.ids.map(encodeURIComponent).join(',')}`} state={{ back: `/figure/${encodeURIComponent(added.key)}` }}>
+              Log the purchase for {added.count === 1 ? 'it' : 'these'}
+            </LinkButton>
+          ) : null}
           <Button
             variant="secondary"
             onClick={() => {

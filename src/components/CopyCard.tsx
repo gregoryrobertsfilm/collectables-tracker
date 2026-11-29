@@ -1,13 +1,14 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 import { useData, type CopyPatch } from '../data/store'
-import { BUCKET_LABEL, BUCKET_SHORT, BUCKETS, type Bucket, type CopyStatus, type Figure } from '../data/types'
+import { BUCKET_LABEL, BUCKET_SHORT, BUCKETS, type Bucket, type CopyStatus, type Db, type Figure, type Purchase } from '../data/types'
 import { figureLabel, type CopyView, type Entry } from '../lib/catalogue/build'
 import { conditionLine } from '../lib/catalogue/condition'
 import { resolveStorage } from '../lib/catalogue/copies'
 import { changedFields, fromTri, moneyText, readMoney, toTri, type Tri } from '../lib/form-values'
 import { reserveFigure } from '../lib/inventory/stats'
 import { formatCents } from '../lib/money'
+import { purchaseByCopy } from '../lib/purchases/plan'
 import { Chip, TagLink } from './catalogue-ui'
 import { SelectBox, StoragePicker, TagEditor, TextBox, TriBox, type StorageChoice } from './forms'
 import { Button, Notice, Segmented } from './ui'
@@ -76,6 +77,58 @@ export function CopyChips({ view }: { view: CopyView }) {
   )
 }
 
+// Which purchase each copy is on. Worked out once and shared by every copy card on the
+// screen; worked out again only when the purchases in memory change.
+let purchaseLookup: { purchases: Db['purchases']; rows: Db['purchaseCopies']; byCopy: Map<string, Purchase> } | null = null
+function purchasesByCopy(db: Db): Map<string, Purchase> {
+  if (!purchaseLookup || purchaseLookup.purchases !== db.purchases || purchaseLookup.rows !== db.purchaseCopies) {
+    purchaseLookup = { purchases: db.purchases, rows: db.purchaseCopies, byCopy: purchaseByCopy(db) }
+  }
+  return purchaseLookup.byCopy
+}
+
+/** "Bought 20 Nov 2026 at Target", with whichever of the date and the place is known. */
+function boughtLine(purchase: Purchase): string {
+  const place = purchase.source?.trim()
+  let day: string | null = null
+  if (purchase.bought_on) {
+    const [year, month, date] = purchase.bought_on.split('-').map(Number)
+    day = new Date(year, month - 1, date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+  }
+  if (!day && !place) return 'From a purchase'
+  return `Bought${day ? ` ${day}` : ''}${place ? ` at ${place}` : ''}`
+}
+
+/** Under a copy's cost: a link to the purchase it came from, when it is on one. */
+function PurchaseLinks({ views }: { views: CopyView[] }) {
+  const { db } = useData()
+  const { pathname } = useLocation()
+  const byCopy = purchasesByCopy(db)
+  const found = new Map<string, { purchase: Purchase; count: number }>()
+  for (const view of views) {
+    const purchase = byCopy.get(view.copy.id)
+    if (!purchase) continue
+    const item = found.get(purchase.id) ?? { purchase, count: 0 }
+    item.count += 1
+    found.set(purchase.id, item)
+  }
+  return (
+    <>
+      {[...found.values()].map(({ purchase, count }) => {
+        const line = boughtLine(purchase)
+        return (
+          <p key={purchase.id}>
+            <Link to={`/purchase/${encodeURIComponent(purchase.id)}`} state={{ back: pathname }} className="-my-2 inline-flex min-h-11 items-center font-semibold text-accent active:opacity-70">
+              {/* In a group of identical copies, say so when only some of them are on this purchase. */}
+              {count < views.length ? `${count} of ${views.length}: ${line.charAt(0).toLowerCase()}${line.slice(1)}` : line}
+            </Link>
+          </p>
+        )
+      })}
+    </>
+  )
+}
+
 /** The look of a copy's card: white, lifted off the page by a soft shadow. */
 const CARD = 'rounded-2xl bg-surface p-4 lift-card'
 
@@ -129,6 +182,7 @@ export function CopyCard({ entry, view, figures, nested = false }: { entry: Entr
         {copy.protector_note ? <p>Case: {copy.protector_note}</p> : null}
         {copy.check_note ? <p className="font-medium text-warn">To check: {copy.check_note}</p> : null}
         <p>Cost: {copy.cost_cents === null ? 'unknown' : formatCents(copy.cost_cents)}</p>
+        <PurchaseLinks views={[view]} />
       </div>
 
       {/* Owner: one tap. */}
@@ -211,10 +265,12 @@ export function CopyCard({ entry, view, figures, nested = false }: { entry: Entr
  * changed are saved, so a change made on another device to some other field is not undone.
  */
 export function CopyEditor({ views, figures, onDone }: { views: CopyView[]; figures: Figure[]; onDone: () => void }) {
-  const { actions } = useData()
+  const { actions, db } = useData()
   const navigate = useNavigate()
   const first = views[0].copy
   const many = views.length > 1
+  const byCopy = purchasesByCopy(db)
+  const onPurchase = views.some((view) => byCopy.has(view.copy.id))
   const [bucket, setBucket] = useState<Bucket>(first.bucket)
   const [storage, setStorage] = useState<StorageChoice>({ id: first.storage_location_id, newName: null })
   const [boxed, setBoxed] = useState<Tri>(toTri(first.boxed))
@@ -306,14 +362,17 @@ export function CopyEditor({ views, figures, onDone }: { views: CopyView[]; figu
         ]}
       />
       <TextBox label="Condition note" value={note} onChange={setNote} placeholder="For example: small tear on the side of the box" />
-      <TextBox
-        label={many ? 'Cost paid, each' : 'Cost paid'}
-        value={cost}
-        onChange={setCost}
-        inputMode="decimal"
-        placeholder="Leave blank if unknown"
-        hint="Blank means unknown. It never counts as zero."
-      />
+      <div className="space-y-1.5">
+        <TextBox
+          label={many ? 'Cost paid, each' : 'Cost paid'}
+          value={cost}
+          onChange={setCost}
+          inputMode="decimal"
+          placeholder="Leave blank if unknown"
+          hint="Blank means unknown. It never counts as zero."
+        />
+        {onPurchase ? <p className="text-sm text-ink-3">On a purchase. Changing the cost here does not change the purchase’s total.</p> : null}
+      </div>
       {first.status === 'incoming' || first.status === 'in_hand' ? (
         <SelectBox
           label={many ? 'Where are they?' : 'Where is it?'}
@@ -397,6 +456,7 @@ export function CopyGroup({ entry, views, figures }: { entry: Entry; views: Copy
         {first.copy.protector_note ? <p>Case: {first.copy.protector_note}</p> : null}
         {first.copy.check_note ? <p className="font-medium text-warn">To check: {first.copy.check_note}</p> : null}
         <p>Cost: {first.copy.cost_cents === null ? 'unknown' : `${formatCents(first.copy.cost_cents)} each`}</p>
+        <PurchaseLinks views={views} />
         {codes.length > 0 ? <p className="tabular-nums text-ink-3">{codes.join(', ')}</p> : null}
       </div>
       <div className="mt-3 flex flex-wrap gap-2">
