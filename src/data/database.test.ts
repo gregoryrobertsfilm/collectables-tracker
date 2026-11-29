@@ -477,9 +477,22 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     ok('a total above the copies is allowed (something on the receipt is not a copy)', (await q('select total_cents from public.purchases where id = $1', [P1]))[0].total_cents === 5000)
 
     // Taking a copy off: its cost goes back to unknown. Adding another: it takes the cost given.
-    await buy({ id: P1, copies: [{ id: b1, cost_cents: 1500 }, { id: N1, cost_cents: 1300 }, { id: b3, cost_cents: 700 }] })
+    await buy({ id: P1, remove_copy_ids: [b2], copies: [{ id: b1, cost_cents: 1500 }, { id: b3, cost_cents: 700 }] })
     ok('a copy taken off the purchase has cost unknown again', (await costOf(b2)) === null)
-    ok('the copies left take the costs sent', (await costOf(b1)) === 1500 && (await costOf(b3)) === 700 && (await onPurchase(P1)).length === 3)
+    ok('the copies named take the costs sent; one not named is left alone', (await costOf(b1)) === 1500 && (await costOf(b3)) === 700 && (await costOf(N1)) === 1300 && (await onPurchase(P1)).length === 3)
+
+    // A device with older data names only what it changed: nothing else comes off or changes.
+    await buy({ id: P1, copies: [{ id: b3, cost_cents: 800 }] })
+    ok('changing one cost leaves the other copies on the purchase', (await onPurchase(P1)).length === 3 && (await costOf(b1)) === 1500 && (await costOf(b3)) === 800)
+    await buy({ id: P1, remove_copy_ids: [b2, 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'] })
+    ok('taking off a copy that is not on it changes nothing', (await onPurchase(P1)).length === 3 && (await costOf(b2)) === null)
+    await raises('taking a copy off cannot be used to break the total', () => buy({ id: P1, remove_copy_ids: [b3], copies: [{ id: b1, cost_cents: 999999 }] }), /more than the total paid/)
+    ok('and the refused save took nothing off', (await onPurchase(P1)).length === 3 && (await costOf(b3)) === 800)
+    await buy({ id: P1, copies: [{ id: b3, cost_cents: 700 }] })
+
+    // A retry of the first save (same new_id) may change amounts, but may not drop a copy the first save put on it.
+    await raises('a retry cannot leave out a copy that was saved', () => buy({ ...first, total_cents: 5000, copies: [{ id: b1, cost_cents: 1500 }], new_copies: [] }), /already saved a moment ago/)
+    ok('the refused retry changed nothing', (await onPurchase(P1)).length === 3 && (await costOf(N1)) === 1300)
 
     // One purchase per copy.
     const P2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2'
@@ -506,7 +519,19 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     ok('removing a copy takes it off its purchase', (await onPurchase(P2)).join() === b2)
 
     // Another signed-in user, and a visitor.
+    // A copy that cannot join (a link this account cannot see) is refused; it gets no cost and no silent "saved".
+    const hidden = await copy(hero)
     await as(U2)
+    const theirs = await one(`insert into public.purchases (total_cents) values (5) returning id`)
+    await q(`insert into public.purchase_copies (copy_id, purchase_id) values ($1, $2)`, [hidden, theirs])
+    await as(U1)
+    await raises('a copy that cannot join is refused', () => buy({ id: P2, copies: [{ id: hidden, cost_cents: 0 }] }), /already on another purchase/)
+    ok('and its cost is not written', (await costOf(hidden)) === null)
+    await raises('a date with a two-digit year is refused', () => buy({ id: P2, bought_on: '0026-11-29' }), /check/)
+
+    await as(U2)
+    ok('another user sees only their own purchase', (await q('select count(*)::int n from public.purchases'))[0].n === 1 && (await q('select count(*)::int n from public.expenses'))[0].n === 0)
+    await q('delete from public.purchases where id = $1', [theirs])
     ok('another user sees no purchases', (await q('select (select count(*) from public.purchases) + (select count(*) from public.purchase_copies) + (select count(*) from public.expenses) as n'))[0].n == 0)
     await raises('another user cannot change my purchase', () => buy({ id: P1, total_cents: 1 }), /no longer exists/)
     await raises('another user cannot reuse my purchase id', () => buy({ new_id: P1, total_cents: 1 }), /no longer exists|row-level security/)

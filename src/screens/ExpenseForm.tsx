@@ -5,7 +5,7 @@ import { IconChevronLeft } from '../components/icons'
 import { Button, Card, inputClass, Notice, StickyBar } from '../components/ui'
 import { useData, type ExpenseFields } from '../data/store'
 import type { Expense } from '../data/types'
-import { changedFields, moneyText, readMoney, todayIso } from '../lib/form-values'
+import { changedFields, dateProblem, moneyText, readMoney, todayIso } from '../lib/form-values'
 import { knownExpenseNames } from '../lib/purchases/plan'
 
 const SUPPLIES = '/purchases?show=supplies'
@@ -29,6 +29,8 @@ function Form({ id }: { id: string | null }) {
   const current = id === null ? null : (db.expenses.find((expense) => expense.id === id) ?? null)
   // The expense as this screen first showed it: only what differs from this is saved.
   const [original] = useState(() => (current ? fieldsOf(current) : null))
+  // Made up once per form, so a save that is sent twice (a weak signal) adds the expense only once.
+  const [newId] = useState(() => crypto.randomUUID())
 
   const [spentOn, setSpentOn] = useState(original?.spent_on ?? todayIso())
   const [description, setDescription] = useState(original?.description ?? '')
@@ -71,6 +73,12 @@ function Form({ id }: { id: string | null }) {
       setError('Choose the date.')
       return null
     }
+    // Typing "26" for the year on a computer gives the year 0026: catch it before it is saved.
+    const wrongDate = dateProblem(spentOn)
+    if (wrongDate) {
+      setError(wrongDate)
+      return null
+    }
     if (description.trim() === '') {
       setError('Say what it was for.')
       return null
@@ -102,7 +110,7 @@ function Form({ id }: { id: string | null }) {
     setBusy('save')
     try {
       if (id !== null && patch) await actions.updateExpense(id, patch)
-      else await actions.addExpense(after)
+      else await actions.addExpense({ ...after, new_id: newId })
       if (mounted.current) navigate(SUPPLIES, { replace: true })
     } catch (problem) {
       working.current = false
@@ -145,7 +153,7 @@ function Form({ id }: { id: string | null }) {
 
       <Card className="space-y-3">
         <Labeled label="Date">
-          <input type="date" className={inputClass} value={spentOn} required onChange={(e) => setSpentOn(e.target.value)} />
+          <input type="date" className={inputClass} value={spentOn} required min="2000-01-01" onChange={(e) => setSpentOn(e.target.value)} />
         </Labeled>
         <Labeled label="What it was for">
           <input

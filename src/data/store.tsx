@@ -183,11 +183,14 @@ export type NewPurchaseCopy = {
 export type NewPurchase = PurchaseFields & { new_id: string; copies: PurchaseCopyCost[]; new_copies: NewPurchaseCopy[] }
 
 /**
- * A change to a purchase: only the fields given are written. `copies`, when given, is the
- * whole list of copies already in the app that it covers (one left out comes off the
- * purchase and its cost goes back to unknown).
+ * A change to a purchase: only what is given is written, so a device with older data
+ * cannot undo a change made on another.
+ *  - `copies`: ONLY the copies being added to the purchase and the copies whose cost is
+ *    being changed. A copy that is on the purchase and not named here is left alone.
+ *  - `remove_copy_ids`: copies to take off the purchase (their cost goes back to unknown).
+ *  - `new_copies`: copies bought with it that are not in the app yet.
  */
-export type PurchasePatch = Partial<PurchaseFields> & { copies?: PurchaseCopyCost[]; new_copies?: NewPurchaseCopy[] }
+export type PurchasePatch = Partial<PurchaseFields> & { copies?: PurchaseCopyCost[]; remove_copy_ids?: string[]; new_copies?: NewPurchaseCopy[] }
 
 export type ExpenseFields = { spent_on: string; description: string; amount_cents: number; note: string | null }
 
@@ -198,7 +201,8 @@ export type Actions = {
   updatePurchase: (id: string, patch: PurchasePatch) => Promise<void>
   /** Removes a purchase record. Its copies stay; their costs go back to unknown. */
   deletePurchase: (id: string) => Promise<void>
-  addExpense: (input: ExpenseFields) => Promise<Expense>
+  /** Adds an expense. new_id is made up once by the form, so saving twice (a retry on a weak signal) adds it only once. */
+  addExpense: (input: ExpenseFields & { new_id: string }) => Promise<Expense>
   updateExpense: (id: string, patch: Partial<ExpenseFields>) => Promise<void>
   deleteExpense: (id: string) => Promise<void>
   /** Adds a picture to a figure: shrinks it, stores it privately, and makes it the main picture if it is the first. */
@@ -295,7 +299,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
   // show them the data as of the last time the screen was drawn).
   const latest = useRef<Db>(EMPTY_DB)
   const loadedAt = useRef(0)
+  // Counts the changes made to memory after a save (every one of them is a function of
+  // the current data). A full read that was under way when one happened is out of date.
+  const writes = useRef(0)
   const setDb = useCallback((change: Db | ((current: Db) => Db)) => {
+    if (typeof change === 'function') writes.current += 1
     latest.current = typeof change === 'function' ? change(latest.current) : change
     setDbState(latest.current)
   }, [])
@@ -310,7 +318,16 @@ export function DataProvider({ children }: { children: ReactNode }) {
   /** Reads everything from the database into memory. Throws if it cannot. */
   const refresh = useCallback(async () => {
     const turn = ++started.current
-    const loaded = await loadAll(client())
+    // If something was saved from this device while the read was under way, the read may
+    // have missed it (or may hold something just removed): read again. Three tries at most.
+    let loaded: Db
+    let seen: number
+    let tries = 0
+    do {
+      seen = writes.current
+      loaded = await loadAll(client())
+      tries += 1
+    } while (seen !== writes.current && tries < 3)
     if (turn < applied.current) return
     applied.current = turn
     loadedAt.current = Date.now()
@@ -489,31 +506,68 @@ export function DataProvider({ children }: { children: ReactNode }) {
       return newCopies.map((copy, index) => ({ ...copy, code: codes[index] }))
     }
 
+    /** True when a save failed without any answer from the database (the connection dropped), so it may or may not have been saved. */
+    const noAnswer = (problem: unknown) => problem instanceof DataError && typeof problem.cause === 'object' && problem.cause !== null && !(problem.cause as DbError).code
+
+    /**
+     * Sends a purchase save. If the connection drops at that moment the save may have
+     * reached the database anyway, so: wait a moment, read the data again, and if
+     * `landed` shows it was saved, carry on as saved; otherwise send the very same thing
+     * once more (the database never saves the same purchase or copy twice). If there is
+     * still no answer, say plainly that the app cannot tell.
+     */
+    async function sendPurchase(send: () => Promise<string>, landed?: () => boolean): Promise<string | null> {
+      try {
+        return await send()
+      } catch (problem) {
+        if (!noAnswer(problem)) throw problem
+        await new Promise((resolve) => setTimeout(resolve, 1500))
+        const read = await refresh().then(
+          () => true,
+          () => false,
+        )
+        if (read && landed?.()) return null
+        try {
+          return await send()
+        } catch (again) {
+          if (!noAnswer(again)) throw again
+          throw new DataError('The connection dropped while saving, so the app cannot tell if this was saved.', (again as DataError).cause, { unsure: true })
+        }
+      }
+    }
+
     return {
       async createPurchase(input) {
         checkPurchase(input.total_cents, input.copies, input.new_copies)
-        const id = await withFreshCodes<string>(() => {
-          const code = nextCodes(
-            'AP',
-            3,
-            latest.current.purchases.map((purchase) => purchase.code),
-            1,
-          )[0]
-          return client().rpc('save_purchase', { payload: { ...input, code, new_copies: withCopyCodes(input.new_copies) ?? [] } })
-        })
+        await sendPurchase(
+          () =>
+            withFreshCodes<string>(() => {
+              const code = nextCodes(
+                'AP',
+                3,
+                latest.current.purchases.map((purchase) => purchase.code),
+                1,
+              )[0]
+              return client().rpc('save_purchase', { payload: { ...input, code, new_copies: withCopyCodes(input.new_copies) ?? [] } })
+            }),
+          // This very save is the only thing that could have created a purchase with this id.
+          () => latest.current.purchases.some((purchase) => purchase.id === input.new_id),
+        )
         // Copies were created or given a cost, so read everything again.
         await reloadAfterWrite()
-        return id
+        return input.new_id
       },
 
       async updatePurchase(id, patch) {
         if (Object.keys(patch).length === 0) return
         checkPurchase(patch.total_cents, patch.copies, patch.new_copies)
-        await withFreshCodes<string>(() => {
-          const payload: Record<string, unknown> = { ...patch, id }
-          if (patch.new_copies) payload.new_copies = withCopyCodes(patch.new_copies)
-          return client().rpc('save_purchase', { payload })
-        })
+        await sendPurchase(() =>
+          withFreshCodes<string>(() => {
+            const payload: Record<string, unknown> = { ...patch, id }
+            if (patch.new_copies) payload.new_copies = withCopyCodes(patch.new_copies)
+            return client().rpc('save_purchase', { payload })
+          }),
+        )
         await reloadAfterWrite()
       },
 
@@ -528,14 +582,20 @@ export function DataProvider({ children }: { children: ReactNode }) {
         if (!description) throw new DataError('Say what the expense was for.', null)
         if (!Number.isInteger(input.amount_cents) || input.amount_cents < 0) throw new DataError('Type the amount.', null)
         if (!input.spent_on) throw new DataError('Choose the date.', null)
-        const { data, error: problem } = await client()
+        const row = { spent_on: input.spent_on, description, amount_cents: input.amount_cents, note: input.note?.trim() || null }
+        let { data, error: problem } = await client()
           .from('expenses')
-          .insert({ spent_on: input.spent_on, description, amount_cents: input.amount_cents, note: input.note?.trim() || null })
+          .insert({ id: input.new_id, ...row })
           .select(EXPENSE_COLUMNS)
           .single()
+        if (problem?.code === '23505') {
+          // This expense was already saved by an earlier try whose answer never arrived:
+          // store what is on the form now, instead of adding it a second time.
+          ;({ data, error: problem } = await client().from('expenses').update(row).eq('id', input.new_id).select(EXPENSE_COLUMNS).single())
+        }
         if (problem) fail(problem)
         const saved = data as unknown as Expense
-        setDb((current) => ({ ...current, expenses: [...current.expenses, saved] }))
+        setDb((current) => ({ ...current, expenses: [...current.expenses.filter((expense) => expense.id !== saved.id), saved] }))
         return saved
       },
 

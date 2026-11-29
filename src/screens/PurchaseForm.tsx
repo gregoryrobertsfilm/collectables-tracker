@@ -5,29 +5,32 @@ import { Labeled, StoragePicker, TextBox, type StorageChoice } from '../componen
 import { IconChevronLeft, IconClose } from '../components/icons'
 import { FigurePhoto, PhotoTile } from '../components/Photo'
 import { Button, Card, Notice, PageHeader, Segmented, StickyBar, inputClass } from '../components/ui'
-import { useData } from '../data/store'
-import { BUCKETS, BUCKET_SHORT, type Bucket, type Copy } from '../data/types'
-import { entryLabel, figureLabel, type Entry } from '../lib/catalogue/build'
+import { DataError } from '../data/inventory'
+import { useData, type NewPurchase, type PurchasePatch } from '../data/store'
+import { BUCKETS, BUCKET_SHORT, type Bucket, type Copy, type Release } from '../data/types'
+import { entryLabel, figureLabel, sealedKey, type Catalogue, type Entry } from '../lib/catalogue/build'
 import { resolveStorage } from '../lib/catalogue/copies'
 import { applyFilter, emptyFilter } from '../lib/catalogue/filter'
 import { moneyText, todayIso } from '../lib/form-values'
 import { formatCents, formatCentsOrUnknown } from '../lib/money'
 import {
   addCopies,
+  asSaved,
   buildChange,
   buildNew,
   checkForm,
   chosenCopies,
-  formCopy,
   formLines,
   freshCopies,
   keepingCost,
   newStorageNames,
   priceCopies,
+  putBack,
   readTotal,
   removeCopy,
   removeLine,
   sameSnapshot,
+  setByHand,
   snapshotOf,
   splitEvenlyAgain,
   startCopies,
@@ -41,13 +44,16 @@ import {
   type FreshCopy,
   type Typed,
 } from '../lib/purchases/form'
-import { copyChoices, knownSources } from '../lib/purchases/plan'
+import { copyChoices, knownSources, type CopyChoice } from '../lib/purchases/plan'
 
 const PURCHASES = '/purchases'
 /** The most new copies one tap of "Add to purchase" can add. */
 const MOST_AT_ONCE = 50
+/** The most figures the search shows at once. */
+const MOST_RESULTS = 6
 const CHECKBOX = 'size-5 shrink-0 accent-[var(--color-accent)]'
 const ROUND_BUTTON = 'press-scale grid size-11 shrink-0 place-items-center rounded-full text-ink-2 active:text-ink disabled:opacity-40'
+const TEXT_BUTTON = 'inline-flex min-h-11 items-center text-sm font-semibold text-accent active:opacity-70'
 
 /** "2026-11-20" -> "20 Nov 2026". */
 function longDate(iso: string): string {
@@ -63,6 +69,50 @@ function copyName(copy: Copy | undefined): string {
   if (copy.code?.startsWith('SOLD-')) return 'Sold before the app'
   return copy.code ?? 'Copy'
 }
+
+/**
+ * The add-copies panel for one figure: what is ticked and counted in it. The form holds
+ * this (not the panel), so "Add to purchase" can sit in the bar at the bottom of the
+ * screen, always in view, in place of "Save purchase".
+ */
+type PanelState = {
+  /** The figure's catalogue key, or "sealed:<release id>". */
+  key: string
+  /** Copies already in the app that are ticked. */
+  ticked: string[]
+  /** How many brand-new copies. */
+  count: number
+  bucket: Bucket
+  storage: StorageChoice
+  status: 'in_hand' | 'incoming'
+  /** The new copies are sealed blind boxes (only offered for a blind-box release). */
+  sealed: boolean
+}
+
+/** What the open panel is about. */
+type PanelTarget = {
+  /** Not there for the sealed blind boxes of a release that has none in the app yet. */
+  entry: Entry | undefined
+  release: Release
+  label: string
+  /** A figure of a blind-box release (Thrilljoy): it can also be bought sealed, before the variant is known. */
+  canBeSealed: boolean
+  /** Sealed blind boxes and nothing else. */
+  sealedOnly: boolean
+}
+
+function panelTarget(key: string, catalogue: Catalogue, releases: Release[]): PanelTarget | null {
+  const entry = catalogue.byKey.get(key)
+  if (entry) return { entry, release: entry.release, label: entryLabel(entry), canBeSealed: entry.kind === 'figure' && !entry.release.standalone, sealedOnly: entry.kind === 'sealed' }
+  const release = key.startsWith('sealed:') ? releases.find((item) => sealedKey(item.id) === key) : undefined
+  return release ? { entry: undefined, release, label: `Sealed blind box: ${release.name}`, canBeSealed: false, sealedOnly: true } : null
+}
+
+/** One row of the figure search: a figure, or the sealed blind boxes of a release. */
+type SearchRow = { key: string; entry: Entry | undefined; release: Release }
+
+/** Exactly what a save sent, kept so that "Try again" can send the very same thing. */
+type Sent = { kind: 'new'; input: NewPurchase } | { kind: 'change'; id: string; patch: PurchasePatch }
 
 /**
  * One purchase: a receipt that covers one or many copies. Log a new one, or correct one.
@@ -102,13 +152,24 @@ function Form({ id }: { id: string | null }) {
   /** The figures whose copies are opened up for adjusting. */
   const [openKeys, setOpenKeys] = useState<string[]>([])
   const [search, setSearch] = useState('')
-  const [picked, setPicked] = useState<string | null>(null)
+  /** The add-copies panel, while a figure is picked. */
+  const [panel, setPanel] = useState<PanelState | null>(null)
   const [busy, setBusy] = useState<'save' | 'remove' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [confirmRemove, setConfirmRemove] = useState(false)
+  /**
+   * True once a save went out and no answer came back: the app cannot tell whether it was
+   * saved. From then on nothing on the form can be changed; the only ways on are sending
+   * the very same thing again, or leaving.
+   */
+  const [unsure, setUnsure] = useState(false)
 
   // A second tap while the first is still saving does nothing, even before the screen has redrawn.
   const working = useRef(false)
+  // Exactly what the last save sent (storage places already made, the same ids), for "Try again".
+  const sent = useRef<Sent | null>(null)
+  // The "Add figures" card, brought to the top of the screen when it is being used.
+  const addCard = useRef<HTMLDivElement>(null)
   // False once he has left this screen, so a slow save does not pull him back to the log.
   const mounted = useRef(true)
   useEffect(() => {
@@ -118,6 +179,16 @@ function Form({ id }: { id: string | null }) {
     }
   }, [])
 
+  /** Brings the "Add figures" card to the top, so its results and its panel are not hidden behind the bar at the bottom. */
+  function showAddCard() {
+    addCard.current?.scrollIntoView({ block: 'start' })
+  }
+  // When a figure is picked, its panel starts at the top of the screen.
+  const panelKey = panel?.key ?? null
+  useEffect(() => {
+    if (panelKey !== null) addCard.current?.scrollIntoView({ block: 'start' })
+  }, [panelKey])
+
   const sources = useMemo(() => knownSources(db), [db])
   const copyById = useMemo(() => new Map(db.copies.map((copy) => [copy.id, copy])), [db])
   const storageNames = useMemo(() => new Map(db.storageLocations.map((place) => [place.id, place.name])), [db])
@@ -125,9 +196,23 @@ function Form({ id }: { id: string | null }) {
   const totalCents = totalRead.ok ? totalRead.value : null
   const priced = useMemo(() => priceCopies(totalCents, copies), [totalCents, copies])
   const lines = useMemo(() => formLines(priced), [priced])
-  const results = useMemo(() => {
+  const results = useMemo((): SearchRow[] => {
     if (search.trim() === '') return []
-    return applyFilter(catalogue.entries, { ...emptyFilter(), q: search, includeUnowned: true }).slice(0, 6)
+    const found = applyFilter(catalogue.entries, { ...emptyFilter(), q: search, includeUnowned: true })
+      .slice(0, MOST_RESULTS)
+      .map((match) => match.entry)
+    const rows: SearchRow[] = []
+    found.forEach((entry, index) => {
+      rows.push({ key: entry.key, entry, release: entry.release })
+      // After the last figure of a blind-box release: its sealed blind boxes, once, so buying
+      // them sealed can be said straight away. (A stand-alone figure, a Pop, has none.)
+      const release = entry.release
+      if (release.standalone || found.slice(index + 1).some((other) => other.release.id === release.id)) return
+      const key = sealedKey(release.id)
+      if (found.some((other) => other.key === key)) return
+      rows.push({ key, entry: catalogue.byKey.get(key), release })
+    })
+    return rows
   }, [catalogue, search])
 
   // Not in memory: removed on his other device, or an old link. (While it is being removed here the form stays until the log opens.)
@@ -146,10 +231,21 @@ function Form({ id }: { id: string | null }) {
   const check = checkForm(totalCents, priced)
   const over = check?.over ?? false
   const anyTyped = copies.some((copy) => copy.typed !== null)
+  const unknownCount = priced.filter((copy) => copy.noCost).length
   const off = original ? takenOff(original, copies) : []
+  /** Copies coming off whose cost was known: saving blanks it. */
+  const losingCost = off.filter((saved) => saved.cost_cents !== null).length
   const savedCost = new Map(original?.copies.map((copy) => [copy.id, copy.cost_cents]) ?? [])
-  const changedElsewhere = busy === null && original !== null && current !== null && !sameSnapshot(original, snapshotOf(current, db))
-  const pickedEntry = picked ? catalogue.byKey.get(picked) : undefined
+  const changedElsewhere = busy === null && !unsure && original !== null && current !== null && !sameSnapshot(original, snapshotOf(current, db))
+  const searching = search.trim() !== ''
+
+  // The add-copies panel, worked out here so its main button can sit in the bar at the bottom.
+  const target = panel ? panelTarget(panel.key, catalogue, db.releases) : null
+  const inList = new Set(copies.map((copy) => copy.id))
+  const choices = target?.entry ? copyChoices(target.entry, db, id).filter((choice) => !inList.has(choice.view.copy.id)) : []
+  const chosen = panel ? choices.filter((choice) => panel.ticked.includes(choice.view.copy.id)).map((choice) => choice.view.copy) : []
+  const asSealed = panel !== null && target !== null && (target.sealedOnly || (target.canBeSealed && panel.sealed))
+  const adding = panel && target ? chosen.length + panel.count : 0
 
   /** The name of a figure line, even when the catalogue has no entry for it (a sealed box of a release with none in stock). */
   function lineLabel(key: string): string {
@@ -167,26 +263,74 @@ function Form({ id }: { id: string | null }) {
     setOpenKeys((keys) => (keys.includes(key) ? keys.filter((item) => item !== key) : [...keys, key]))
   }
 
-  /** From the "Add figures" panel: copies already in the app that were ticked, and how many brand-new ones. */
-  function addFromPanel(ticked: Copy[], count: number, details: FreshCopy | null) {
+  /** Opens the add-copies panel for a search row. */
+  function pick(row: SearchRow) {
+    setPanel({
+      key: row.key,
+      ticked: [],
+      // Sealed boxes of a release with none in the app: there is nothing to tick, so it starts at one.
+      count: row.entry ? 0 : 1,
+      bucket: 'for_sale',
+      storage: { id: null, newName: null },
+      status: 'in_hand',
+      sealed: false,
+    })
+  }
+
+  /** "Add to purchase": the ticked copies already in the app, and the brand-new ones, join the list. */
+  function addFromPanel() {
+    if (!panel || !target || adding === 0) return
+    const details: FreshCopy | null =
+      panel.count > 0
+        ? {
+            release_id: target.release.id,
+            figure_id: asSealed ? null : (target.entry?.figure?.id ?? null),
+            bucket: panel.bucket,
+            storage: panel.storage,
+            status: panel.status,
+            standalone: target.release.standalone,
+          }
+        : null
     // A new copy's id is made up here, once. The database uses it to avoid creating the copy twice if a save is sent twice.
-    const ids = details ? Array.from({ length: count }, () => crypto.randomUUID()) : []
-    const more = [...ticked.map(keepingCost), ...(details ? freshCopies(ids, details) : [])]
+    const ids = details ? Array.from({ length: panel.count }, () => crypto.randomUUID()) : []
+    // A copy that was on this purchase when the screen opened comes back as it was saved, like "Put it back".
+    const ticked = chosen.map((copy) => (original ? asSaved(original, copy) : null) ?? keepingCost(copy))
+    const more = [...ticked, ...(details ? freshCopies(ids, details) : [])]
     setCopies((list) => addCopies(list, more))
-    setPicked(null)
+    setPanel(null)
     setSearch('')
   }
 
-  /** A copy taken off a saved purchase goes back on, at the cost it was saved with. */
-  function putBack(copyId: string) {
+  /** A copy taken off a saved purchase goes back on as it was saved: at its saved cost, or with its cost still unknown. */
+  function restore(copyId: string) {
     const copy = copyById.get(copyId)
-    const saved = original?.copies.find((item) => item.id === copyId)
-    if (!copy || !saved) return
-    setCopies((list) => addCopies(list, [formCopy(copy, saved.cost_cents === null ? null : moneyText(saved.cost_cents))]))
+    if (!copy || !original) return
+    setCopies((list) => putBack(original, list, copy))
+  }
+
+  /** Sends a save, the first time or again. The same thing sent twice is saved once. */
+  async function send(what: Sent, again: boolean) {
+    try {
+      if (what.kind === 'change') await actions.updatePurchase(what.id, what.patch)
+      else await actions.createPurchase(what.input)
+      // Stays busy: the screen is about to change.
+      if (mounted.current) navigate(original ? back : PURCHASES, { replace: true })
+    } catch (problem) {
+      working.current = false
+      if (!mounted.current) return
+      if (problem instanceof DataError && problem.unsure) {
+        // No answer came back. From here on the form is not to be changed (see `unsure`).
+        setUnsure(true)
+        setError(again ? 'That did not get through either. Check your signal, then try again.' : null)
+      } else {
+        setError(problem instanceof Error ? problem.message : 'The purchase could not be saved.')
+      }
+      setBusy(null)
+    }
   }
 
   async function save() {
-    if (working.current) return
+    if (working.current || unsure) return
     setError(null)
     const typed: Typed = { boughtOn, source, total, note }
     const build = (list: FormCopy[]) => (original ? buildChange(original, typed, list) : buildNew(newId, typed, list))
@@ -207,6 +351,7 @@ function Form({ id }: { id: string | null }) {
     }
     working.current = true
     setBusy('save')
+    let what: Sent
     try {
       let ready = copies
       if (names.length > 0) {
@@ -222,24 +367,34 @@ function Form({ id }: { id: string | null }) {
       if (original && id !== null) {
         const built = buildChange(original, typed, ready)
         if (!built.ok) throw new Error(built.message)
-        await actions.updatePurchase(id, built.value)
+        what = { kind: 'change', id, patch: built.value }
       } else {
         const built = buildNew(newId, typed, ready)
         if (!built.ok) throw new Error(built.message)
-        await actions.createPurchase(built.value)
+        what = { kind: 'new', input: built.value }
       }
-      // Stays busy: the screen is about to change.
-      if (mounted.current) navigate(original ? back : PURCHASES, { replace: true })
     } catch (problem) {
       working.current = false
       if (!mounted.current) return
       setError(problem instanceof Error ? problem.message : 'The purchase could not be saved.')
       setBusy(null)
+      return
     }
+    sent.current = what
+    await send(what, false)
+  }
+
+  /** After a save with no answer: sends exactly what was sent before. */
+  async function tryAgain() {
+    if (working.current || sent.current === null) return
+    working.current = true
+    setBusy('save')
+    setError(null)
+    await send(sent.current, true)
   }
 
   async function remove() {
-    if (working.current || id === null) return
+    if (working.current || id === null || unsure) return
     working.current = true
     setBusy('remove')
     setError(null)
@@ -255,6 +410,16 @@ function Form({ id }: { id: string | null }) {
   }
 
   const headline = original ? [original.fields.bought_on ? longDate(original.fields.bought_on) : 'Date not recorded', original.fields.source].filter(Boolean).join(' · ') : undefined
+  const locked = unsure || busy !== null
+
+  /** What the open panel is about to add, in a few words, for the bar at the bottom. */
+  function addingSummary(): string {
+    if (!panel || adding === 0) return 'Tick the copies it paid for, or say how many are new.'
+    const parts: string[] = []
+    if (chosen.length > 0) parts.push(`${chosen.length} already in the app`)
+    if (panel.count > 0) parts.push(asSealed ? `${panel.count} new sealed blind ${panel.count === 1 ? 'box' : 'boxes'}` : `${panel.count} new ${panel.count === 1 ? 'copy' : 'copies'}`)
+    return parts.join(' + ')
+  }
 
   return (
     <div className="space-y-4">
@@ -271,156 +436,229 @@ function Form({ id }: { id: string | null }) {
         <Notice tone="info">This purchase was changed on your other device while this screen was open. Only what you change here will be saved. Go back and open it again to see the latest.</Notice>
       ) : null}
 
-      <Card className="space-y-3">
-        <h2 className="eyebrow">Details</h2>
-        <Labeled label="Date" hint="Clear it if you do not know the date.">
-          <input type="date" className={inputClass} value={boughtOn} onChange={(e) => setBoughtOn(e.target.value)} />
-        </Labeled>
-        <Labeled label="Where you bought it">
-          <input
-            className={inputClass}
-            value={source}
-            list="purchase-sources"
-            placeholder="A shop, a site or a person"
-            maxLength={120}
-            autoComplete="off"
-            onChange={(e) => setSource(e.target.value)}
-          />
-        </Labeled>
-        <datalist id="purchase-sources">
-          {sources.map((name) => (
-            <option key={name} value={name} />
-          ))}
-        </datalist>
-        <TextBox label="Total paid" value={total} onChange={setTotal} inputMode="decimal" placeholder="0.00" hint="Everything you paid, tax and shipping included." />
-        <TextBox label="Note" value={note} onChange={setNote} placeholder="Optional" />
-      </Card>
-
-      <Card className="space-y-3">
-        <h2 className="eyebrow">What it covered</h2>
-        {copies.length === 0 ? (
-          <p className="text-ink-2">No copies on it yet. Find them below, or save the purchase as it is and add the copies later.</p>
-        ) : (
-          <ul className="divide-y divide-line">
-            {lines.map((line) => (
-              <LineItem
-                key={line.key}
-                line={line}
-                label={lineLabel(line.key)}
-                entry={catalogue.byKey.get(line.key)}
-                open={openKeys.includes(line.key)}
-                onToggle={() => toggleOpen(line.key)}
-                copyById={copyById}
-                storageNames={storageNames}
-                savedCost={savedCost}
-                onType={(copyId, text) => setCopies((list) => typeShare(list, copyId, text))}
-                onTidy={(copyId) => setCopies((list) => tidyShare(list, copyId))}
-                onTypeAll={(text) => setCopies((list) => typeLineShare(list, line.key, text))}
-                onRemoveCopy={(copyId) => setCopies((list) => removeCopy(list, copyId))}
-                onRemoveLine={() => setCopies((list) => removeLine(list, line.key))}
-              />
+      {/* Everything that can be changed sits in here, so it can all be switched off at once: while a save is on its way, and for good once a save got no answer. */}
+      <fieldset disabled={locked} className={`min-w-0 space-y-4 transition-opacity ${unsure ? 'opacity-60 [&_button]:opacity-100!' : ''}`}>
+        <Card className="space-y-3">
+          <h2 className="eyebrow">Details</h2>
+          <Labeled label="Date" hint="Clear it if you do not know the date.">
+            <input type="date" className={inputClass} value={boughtOn} min="2000-01-01" onChange={(e) => setBoughtOn(e.target.value)} />
+          </Labeled>
+          <Labeled label="Where you bought it">
+            <input
+              className={inputClass}
+              value={source}
+              list="purchase-sources"
+              placeholder="A shop, a site or a person"
+              maxLength={120}
+              autoComplete="off"
+              onChange={(e) => setSource(e.target.value)}
+            />
+          </Labeled>
+          <datalist id="purchase-sources">
+            {sources.map((name) => (
+              <option key={name} value={name} />
             ))}
-          </ul>
-        )}
+          </datalist>
+          <TextBox label="Total paid" value={total} onChange={setTotal} inputMode="decimal" placeholder="0.00" hint="Everything you paid, tax and shipping included." />
+          <TextBox label="Note" value={note} onChange={setNote} placeholder="Optional" />
+        </Card>
 
-        {off.map((saved) => {
-          const copy = copyById.get(saved.id)
-          return (
-            <div key={saved.id} className="flex items-center gap-2 rounded-xl bg-surface-2 py-1 pl-3.5 pr-1.5">
-              <p className="min-w-0 flex-1 py-1.5 text-sm text-ink-2">
-                <span className="font-semibold text-ink">{copyName(copy)}</span> comes off this purchase.{' '}
-                {saved.cost_cents === null ? 'Its cost stays unknown.' : 'Its cost will go back to unknown when you save.'}
-              </p>
-              {copy ? (
-                <button type="button" onClick={() => putBack(saved.id)} className="inline-flex min-h-11 shrink-0 items-center rounded-lg px-2 text-sm font-semibold text-accent active:bg-accent-soft">
-                  Put it back
-                </button>
+        <Card className="space-y-3">
+          <h2 className="eyebrow">What it covered</h2>
+          {copies.length === 0 ? (
+            <p className="text-ink-2">No copies on it yet. Find them below, or save the purchase as it is and add the copies later.</p>
+          ) : (
+            <ul className="divide-y divide-line">
+              {lines.map((line) => (
+                <LineItem
+                  key={line.key}
+                  line={line}
+                  label={lineLabel(line.key)}
+                  entry={catalogue.byKey.get(line.key)}
+                  open={openKeys.includes(line.key)}
+                  onToggle={() => toggleOpen(line.key)}
+                  copyById={copyById}
+                  storageNames={storageNames}
+                  savedCost={savedCost}
+                  onType={(copyId, text) => setCopies((list) => typeShare(list, copyId, text))}
+                  onTidy={(copyId) => setCopies((list) => tidyShare(list, copyId))}
+                  onTypeAll={(text) => setCopies((list) => typeLineShare(list, line.key, text))}
+                  onRemoveCopy={(copyId) => setCopies((list) => removeCopy(list, copyId))}
+                  onRemoveLine={() => setCopies((list) => removeLine(list, line.key))}
+                />
+              ))}
+            </ul>
+          )}
+
+          {off.map((saved) => {
+            const copy = copyById.get(saved.id)
+            return (
+              <div key={saved.id} className="flex items-center gap-2 rounded-xl bg-surface-2 py-1 pl-3.5 pr-1.5">
+                <p className="min-w-0 flex-1 py-1.5 text-sm text-ink-2">
+                  <span className="font-semibold text-ink">{copyName(copy)}</span> comes off this purchase.{' '}
+                  {saved.cost_cents === null ? 'Its cost stays unknown.' : 'Its cost will go back to unknown when you save.'}
+                </p>
+                {copy ? (
+                  <button type="button" onClick={() => restore(saved.id)} className="inline-flex min-h-11 shrink-0 items-center rounded-lg px-2 text-sm font-semibold text-accent active:bg-accent-soft">
+                    Put it back
+                  </button>
+                ) : null}
+              </div>
+            )
+          })}
+
+          {copies.length > 0 ? (
+            <div className="space-y-2">
+              {check === null ? (
+                <p className="text-sm text-ink-2">Type the total paid above, and it is shared out across these copies.</p>
+              ) : check.over ? (
+                <Notice tone="warn">
+                  The copies add up to {formatCents(check.assigned)}, which is more than the total paid ({formatCents(totalCents ?? 0)}). Raise the total or lower a cost.
+                </Notice>
+              ) : check.left > 0 ? (
+                <p className="text-sm text-ink-2">{formatCents(check.left)} of the total is not on any copy. That is fine if something on the receipt was not a figure.</p>
+              ) : (
+                <p className="text-sm text-ink-2">The copies add up to the total paid.</p>
+              )}
+              {unknownCount > 0 ? (
+                <p className="text-sm text-ink-2">
+                  {unknownCount === 1 ? '1 copy has its cost unknown and is' : `${unknownCount} copies have their cost unknown and are`} not counted in that. “Split evenly again” shares the total across every
+                  copy, {unknownCount === 1 ? 'that one' : 'those'} included.
+                </p>
+              ) : null}
+              {check?.starved && !check.over ? (
+                <Notice tone="info">Nothing is left of the total for the copies you have not priced by hand, so they show $0.00. “Split evenly again” shares the total across every copy.</Notice>
+              ) : null}
+              {anyTyped || unknownCount > 0 ? (
+                <Button variant="secondary" className="w-full" onClick={() => setCopies(splitEvenlyAgain)}>
+                  Split evenly again
+                </Button>
               ) : null}
             </div>
-          )
-        })}
+          ) : null}
+        </Card>
 
-        {copies.length > 0 ? (
-          <div className="space-y-2">
-            {check === null ? (
-              <p className="text-sm text-ink-2">Type the total paid above, and it is shared out across these copies.</p>
-            ) : check.over ? (
-              <Notice tone="warn">
-                The copies add up to {formatCents(check.assigned)}, which is more than the total paid ({formatCents(totalCents ?? 0)}). Raise the total or lower a cost.
-              </Notice>
-            ) : check.left > 0 ? (
-              <p className="text-sm text-ink-2">{formatCents(check.left)} of the total is not on any copy. That is fine if something on the receipt was not a figure.</p>
+        {/* The margin above keeps the card clear of the title bar when it is scrolled to the top of the screen. */}
+        <div ref={addCard} className="scroll-mt-[calc(var(--header-h,calc(3.5rem_+_env(safe-area-inset-top,0px)))_+_0.75rem)]">
+          <Card className="space-y-3">
+            <h2 className="eyebrow">Add figures</h2>
+            {panel && target ? (
+              <FigurePanel
+                key={panel.key}
+                panel={panel}
+                target={target}
+                choices={choices}
+                asSealed={asSealed}
+                onChange={(change) => setPanel((now) => (now ? { ...now, ...change } : now))}
+                onClose={() => setPanel(null)}
+              />
             ) : (
-              <p className="text-sm text-ink-2">The copies add up to the total paid.</p>
-            )}
-            {check?.starved && !check.over ? (
-              <Notice tone="info">Nothing is left of the total for the copies you have not priced by hand, so they show $0.00. “Split evenly again” shares the total across every copy.</Notice>
-            ) : null}
-            {anyTyped ? (
-              <Button variant="secondary" className="w-full" onClick={() => setCopies(splitEvenlyAgain)}>
-                Split evenly again
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
-      </Card>
-
-      <Card className="space-y-3">
-        <h2 className="eyebrow">Add figures</h2>
-        {pickedEntry ? (
-          <FigurePanel
-            key={pickedEntry.key}
-            entry={pickedEntry}
-            purchaseId={id}
-            inList={new Set(copies.map((copy) => copy.id))}
-            onAdd={addFromPanel}
-            onClose={() => setPicked(null)}
-          />
-        ) : (
-          <>
-            <TextBox label={copies.length === 0 ? 'Which figure did you buy?' : 'Add another figure'} value={search} onChange={setSearch} placeholder="Type a name, license or release" />
-            {results.length > 0 ? (
-              <ul className="divide-y divide-line">
-                {results.map(({ entry }) => (
-                  <li key={entry.key}>
-                    <button type="button" onClick={() => setPicked(entry.key)} className="press -mx-2 flex min-h-12 w-[calc(100%+1rem)] items-center gap-3 rounded-xl px-2 py-2 text-left">
-                      <FigurePhoto entry={entry} size="xs" />
-                      <span className="min-w-0 flex-1">
-                        <span className="font-semibold">{entry.kind === 'sealed' ? 'Sealed blind box' : entry.title}</span> {entry.kind === 'sealed' ? null : <VariantChip variant={entry.variant} />}
-                        <span className="block truncate text-sm text-ink-2">{entry.release.name}</span>
-                      </span>
-                      <span className="shrink-0 text-sm text-ink-2 tabular-nums">{entry.counts.owned} owned</span>
+              <>
+                <Labeled label={copies.length === 0 ? 'Which figure did you buy?' : 'Add another figure'}>
+                  <input
+                    className={inputClass}
+                    value={search}
+                    placeholder="Type a name, license or release"
+                    autoComplete="off"
+                    enterKeyHint="search"
+                    onFocus={showAddCard}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                </Labeled>
+                {results.length > 0 ? (
+                  <ul className="divide-y divide-line">
+                    {results.map((row) => {
+                      const isSealed = row.entry === undefined || row.entry.kind === 'sealed'
+                      return (
+                        <li key={row.key}>
+                          <button type="button" onClick={() => pick(row)} className="press -mx-2 flex min-h-12 w-[calc(100%+1rem)] items-center gap-3 rounded-xl px-2 py-2 text-left">
+                            {row.entry ? <FigurePhoto entry={row.entry} size="xs" /> : <PhotoTile path={null} title="" sealed size="xs" />}
+                            <span className="min-w-0 flex-1">
+                              <span className="font-semibold">{isSealed ? 'Sealed blind box' : row.entry?.title}</span> {isSealed ? null : <VariantChip variant={row.entry?.variant ?? null} />}
+                              <span className="block truncate text-sm text-ink-2">{row.release.name}</span>
+                            </span>
+                            <span className="shrink-0 text-sm text-ink-2 tabular-nums">{row.entry?.counts.owned ?? 0} owned</span>
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                ) : null}
+                {searching && results.length === 0 ? (
+                  // No link away from here: leaving the screen would lose what has been typed.
+                  <p className="text-ink-2">
+                    Nothing in your catalogue matches that. For a release you have never had: clear the search, save this purchase as it is, add the release under “Add copies”, then open
+                    the purchase again to put the copies on it.
+                  </p>
+                ) : null}
+                {searching ? (
+                  <div className="flex flex-wrap items-center gap-x-3">
+                    <button type="button" onClick={() => setSearch('')} className={TEXT_BUTTON}>
+                      Clear the search
                     </button>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-            {search.trim() !== '' && results.length === 0 ? (
-              // No link away from here: leaving the screen would lose what has been typed.
-              <p className="text-ink-2">
-                Nothing in your catalogue matches that. For a release you have never had: save this purchase as it is, add the release under “Add copies”, then open the purchase again
-                to put the copies on it.
-              </p>
-            ) : null}
-          </>
-        )}
-      </Card>
+                    <p className="text-sm text-ink-3">“Save purchase” comes back when the search is cleared.</p>
+                  </div>
+                ) : null}
+              </>
+            )}
+          </Card>
+        </div>
+      </fieldset>
 
       {/* The main action stays in thumb reach; a warning or a problem shows right above it, so it is never off screen. */}
-      <StickyBar>
-        <div className="flex flex-col gap-2">
-          {over ? <Notice tone="warn">The copies add up to more than the total paid. Raise the total or lower a cost before saving.</Notice> : null}
-          {error ? <Notice tone="bad">{error}</Notice> : null}
-          {check && copies.length > 0 && !over ? (
-            <p className="text-center text-sm text-ink-2 tabular-nums">
-              {copies.length} {copies.length === 1 ? 'copy' : 'copies'} · {formatCents(check.assigned)} of {formatCents(totalCents ?? 0)}
-            </p>
-          ) : null}
-          <Button busy={busy === 'save'} disabled={busy !== null || over} onClick={save} className="w-full">
-            Save purchase
-          </Button>
-        </div>
-      </StickyBar>
+      {unsure ? (
+        <StickyBar>
+          <div className="flex flex-col gap-2">
+            <Notice tone="bad">The connection dropped while saving, so the app cannot tell if this was saved.</Notice>
+            {error ? <Notice tone="warn">{error}</Notice> : null}
+            <p className="text-sm text-ink-2">“Try again” sends the same thing once more; nothing is saved twice. “Leave” opens your purchases, where you can see if it is there.</p>
+            <div className="flex gap-2">
+              <Button busy={busy === 'save'} onClick={tryAgain} className="flex-1">
+                Try again
+              </Button>
+              <Button variant="quiet" onClick={() => navigate(PURCHASES, { replace: true })}>
+                Leave
+              </Button>
+            </div>
+          </div>
+        </StickyBar>
+      ) : panel && target ? (
+        // While copies of a figure are being chosen, the bar adds them. "Save purchase" comes back afterwards,
+        // so the purchase is never saved without copies that are ticked but not yet added.
+        <StickyBar>
+          <div className="flex flex-col gap-2">
+            <p className="text-center text-sm text-ink-2 tabular-nums">{addingSummary()}</p>
+            <div className="flex gap-2">
+              <Button disabled={adding === 0} onClick={addFromPanel} className="flex-1">
+                {adding === 0 ? 'Add to purchase' : `Add ${adding} to purchase`}
+              </Button>
+              <Button variant="quiet" onClick={() => setPanel(null)}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        </StickyBar>
+      ) : searching && busy === null ? null : (
+        <StickyBar>
+          <div className="flex flex-col gap-2">
+            {over ? <Notice tone="warn">The copies add up to more than the total paid. Raise the total or lower a cost before saving.</Notice> : null}
+            {error ? <Notice tone="bad">{error}</Notice> : null}
+            {losingCost > 0 ? (
+              <p className="text-center text-sm text-ink-2">
+                {losingCost === 1 ? '1 copy comes off this purchase. Its cost goes back to unknown.' : `${losingCost} copies come off this purchase. Their costs go back to unknown.`}
+              </p>
+            ) : null}
+            {check && copies.length > 0 && !over ? (
+              <p className="text-center text-sm text-ink-2 tabular-nums">
+                {copies.length} {copies.length === 1 ? 'copy' : 'copies'} · {formatCents(check.assigned)} of {formatCents(totalCents ?? 0)}
+              </p>
+            ) : null}
+            <Button busy={busy === 'save'} disabled={busy !== null || over} onClick={save} className="w-full">
+              Save purchase
+            </Button>
+          </div>
+        </StickyBar>
+      )}
 
       {original ? (
         <div className="flex flex-col gap-2">
@@ -432,16 +670,16 @@ function Form({ id }: { id: string | null }) {
                 it again.
               </p>
               <div className="flex flex-wrap gap-2">
-                <Button variant="secondary" busy={busy === 'remove'} disabled={busy !== null} onClick={remove}>
+                <Button variant="secondary" busy={busy === 'remove'} disabled={locked} onClick={remove}>
                   Yes, remove it
                 </Button>
-                <Button variant="quiet" disabled={busy !== null} onClick={() => setConfirmRemove(false)}>
+                <Button variant="quiet" disabled={locked} onClick={() => setConfirmRemove(false)}>
                   Keep it
                 </Button>
               </div>
             </Card>
           ) : (
-            <Button variant="quiet" disabled={busy !== null} onClick={() => setConfirmRemove(true)}>
+            <Button variant="quiet" disabled={locked} onClick={() => setConfirmRemove(true)}>
               Remove this purchase
             </Button>
           )}
@@ -454,17 +692,34 @@ function Form({ id }: { id: string | null }) {
 /* ---------- One figure's copies on the purchase ---------- */
 
 /** A small box for a dollar amount, right-aligned so the amounts line up. */
-function MoneyBox({ value, onChange, onBlur, label, bad = false }: { value: string; onChange: (text: string) => void; onBlur?: () => void; label: string; bad?: boolean }) {
+function MoneyBox({
+  value,
+  onChange,
+  onBlur,
+  label,
+  placeholder = '0.00',
+  bad = false,
+}: {
+  value: string
+  onChange: (text: string) => void
+  onBlur?: () => void
+  label: string
+  /** Shown while the box is empty: the share the app worked out, so nothing has to be deleted before typing. */
+  placeholder?: string
+  bad?: boolean
+}) {
   return (
     <div className="w-24 shrink-0">
       <input
         className={`${inputClass} text-right tabular-nums`}
         value={value}
         inputMode="decimal"
-        placeholder="0.00"
+        placeholder={placeholder}
         autoComplete="off"
         aria-label={label}
         aria-invalid={bad || undefined}
+        // An amount already in the box is selected, so typing replaces it.
+        onFocus={(e) => e.target.select()}
         onChange={(e) => onChange(e.target.value)}
         onBlur={onBlur}
       />
@@ -507,6 +762,7 @@ function LineItem({
   const first = line.copies[0].typed
   const sameForEach = first !== null && line.copies.every((copy) => copy.typed === first) ? first : ''
   const newIds = line.copies.filter((copy) => copy.fresh !== null).map((copy) => copy.id)
+  const adjust = count === 1 ? 'Adjust its cost' : 'Adjust each copy’s cost'
 
   return (
     <li className="py-3 first:pt-0 last:pb-0">
@@ -517,15 +773,19 @@ function LineItem({
             <div className="min-w-0 flex-1 pt-0.5">
               <p className="font-semibold">{label}</p>
               <p className="text-sm text-ink-2 tabular-nums">
-                {count} {count === 1 ? 'copy' : 'copies'} · {formatCents(line.cents)}
+                {count} {count === 1 ? 'copy' : 'copies'} · {line.noCost === count ? 'cost unknown' : formatCents(line.cents)}
+                {line.noCost > 0 && line.noCost < count ? ` · ${line.noCost} with cost unknown` : null}
               </p>
+              {line.noCost > 0 ? (
+                <p className="mt-0.5 text-sm text-ink-2">An unknown cost stays unknown when you save. To give it one, type an amount under “{adjust}”, or use “Split evenly again”.</p>
+              ) : null}
             </div>
             <button type="button" onClick={onRemoveLine} aria-label={`Take ${label} off the purchase`} className={`-mr-2 -mt-1.5 ${ROUND_BUTTON}`}>
               <IconClose size={20} />
             </button>
           </div>
-          <button type="button" onClick={onToggle} aria-expanded={open} className="-mb-1.5 inline-flex min-h-11 items-center text-sm font-semibold text-accent active:opacity-70">
-            {open ? 'Done adjusting' : count === 1 ? 'Adjust its cost' : 'Adjust each copy’s cost'}
+          <button type="button" onClick={onToggle} aria-expanded={open} className={`-mb-1.5 ${TEXT_BUTTON}`}>
+            {open ? 'Done adjusting' : adjust}
           </button>
         </div>
       </div>
@@ -547,9 +807,25 @@ function LineItem({
               : existing?.storage_location_id
                 ? storageNames.get(existing.storage_location_id)
                 : undefined
+            // What the copy's cost was when it joined this form: its saved cost on this purchase,
+            // the cost it already had in the app, or nothing at all for a brand-new copy.
+            const wasOnIt = savedCost.has(copy.id)
+            const openedWith = copy.fresh ? undefined : wasOnIt ? savedCost.get(copy.id) : existing?.cost_cents
+            // Where its amount comes from, in a word or two.
+            const how = copy.bad
+              ? null
+              : copy.noCost
+                ? 'cost unknown'
+                : setByHand(copy, openedWith)
+                  ? 'set by hand'
+                  : copy.fixed
+                    ? wasOnIt
+                      ? null
+                      : 'keeps the cost it had'
+                    : 'even share'
             const facts = copy.fresh
               ? [BUCKET_SHORT[copy.fresh.bucket], storage, copy.fresh.status === 'incoming' ? 'on its way' : null]
-              : [storage ?? 'No storage set', savedCost.get(copy.id) === null ? 'cost was unknown' : null]
+              : [storage ?? 'No storage set', wasOnIt && openedWith === null && !copy.noCost ? 'cost was unknown' : null]
             return (
               <div key={copy.id}>
                 <div className="flex items-center gap-2">
@@ -558,12 +834,12 @@ function LineItem({
                       <span className="font-semibold tabular-nums">{name}</span>
                       {existing && isSold(existing) ? <Chip>Sold</Chip> : null}
                     </p>
-                    <p className="text-sm text-ink-2">
-                      {[...facts, copy.fixed ? 'set by hand' : null].filter(Boolean).join(' · ')}
-                    </p>
+                    <p className="text-sm text-ink-2">{[...facts, how].filter(Boolean).join(' · ')}</p>
                   </div>
                   <MoneyBox
-                    value={copy.typed ?? moneyText(copy.cents)}
+                    // Only what he typed sits in the box. A worked-out share shows faintly behind it.
+                    value={copy.typed ?? ''}
+                    placeholder={copy.noCost ? '—' : moneyText(copy.cents)}
                     onChange={(text) => onType(copy.id, text)}
                     onBlur={() => onTidy(copy.id)}
                     label={`Cost of ${name}, ${label}`}
@@ -573,7 +849,8 @@ function LineItem({
                     <IconClose size={18} />
                   </button>
                 </div>
-                {copy.bad ? <p className="mt-1 text-sm font-medium text-bad">That is not an amount. It should look like 12.50, or be left empty to share what is left.</p> : null}
+                {copy.bad ? <p className="mt-1 text-sm font-medium text-bad">That is not an amount. It should look like 12.50, or be left empty{copy.unknown ? '' : ' to share what is left'}.</p> : null}
+                {copy.noCost ? <p className="mt-1 text-sm text-ink-2">Left empty, its cost stays unknown. Type an amount to give it one.</p> : null}
               </div>
             )
           })}
@@ -585,6 +862,7 @@ function LineItem({
 
 /* ---------- Choosing copies of one figure ---------- */
 
+/** A number with − and + beside it. The number itself can be typed too (8 blind boxes is one tap and one key, not eight taps). */
 function Stepper({ value, onChange, max, label }: { value: number; onChange: (value: number) => void; max: number; label: string }) {
   const button = 'press-scale grid size-11 shrink-0 place-items-center rounded-full bg-surface-2 text-xl font-semibold text-ink disabled:opacity-40'
   return (
@@ -592,9 +870,22 @@ function Stepper({ value, onChange, max, label }: { value: number; onChange: (va
       <button type="button" aria-label="One fewer" disabled={value <= 0} onClick={() => onChange(Math.max(0, value - 1))} className={button}>
         −
       </button>
-      <span className="min-w-10 text-center text-stat tabular-nums" aria-live="polite">
-        {value}
-      </span>
+      <input
+        // 16px text or larger, so the iPhone does not zoom in when the box is tapped.
+        className="h-12 w-16 rounded-xl border border-line-2 bg-surface text-center text-lg font-semibold tabular-nums text-ink focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/30"
+        value={String(value)}
+        inputMode="numeric"
+        pattern="[0-9]*"
+        autoComplete="off"
+        aria-label={label}
+        // The number is selected when the box is tapped, so typing replaces it.
+        onFocus={(e) => e.target.select()}
+        onChange={(e) => {
+          // Digits only, never below 0 or above the most allowed. An emptied box reads as 0.
+          const digits = e.target.value.replace(/\D/g, '').slice(0, 4)
+          onChange(Math.min(max, Number(digits || '0')))
+        }}
+      />
       <button type="button" aria-label="One more" disabled={value >= max} onClick={() => onChange(Math.min(max, value + 1))} className={button}>
         +
       </button>
@@ -605,149 +896,132 @@ function Stepper({ value, onChange, max, label }: { value: number; onChange: (va
 /**
  * After a figure is chosen: tick the copies of it that are already in the app, and say
  * how many brand-new ones came with this purchase. Nothing joins the purchase until
- * "Add to purchase" is pressed.
+ * "Add to purchase" is pressed; that button is in the bar at the bottom of the screen,
+ * which is why the form (not this panel) holds what is ticked and counted.
  */
 function FigurePanel({
-  entry,
-  purchaseId,
-  inList,
-  onAdd,
+  panel,
+  target,
+  choices,
+  asSealed,
+  onChange,
   onClose,
 }: {
-  entry: Entry
-  purchaseId: string | null
-  /** Copies already in the purchase's list: not offered again. */
-  inList: Set<string>
-  onAdd: (ticked: Copy[], count: number, details: FreshCopy | null) => void
+  panel: PanelState
+  target: PanelTarget
+  /** The copies already in the app that this purchase could cover and are not in its list yet. */
+  choices: CopyChoice[]
+  /** True when the new copies will be sealed blind boxes. */
+  asSealed: boolean
+  onChange: (change: Partial<PanelState>) => void
   onClose: () => void
 }) {
-  const { db } = useData()
-  const [ticked, setTicked] = useState<string[]>([])
-  const [count, setCount] = useState(0)
-  const [bucket, setBucket] = useState<Bucket>('for_sale')
-  const [storage, setStorage] = useState<StorageChoice>({ id: null, newName: null })
-  const [status, setStatus] = useState<'in_hand' | 'incoming'>('in_hand')
-  const [sealed, setSealed] = useState(false)
-
-  const label = entryLabel(entry)
-  const choices = copyChoices(entry, db, purchaseId).filter((choice) => !inList.has(choice.view.copy.id))
+  const { entry, release, label } = target
   const inStock = choices.filter((choice) => !choice.sold)
   const sold = choices.filter((choice) => choice.sold)
-  const everyCopy = entry.copies.length + entry.pastCopies.length
-  // A blind-box release (Thrilljoy) can be bought sealed, before the variant is known.
-  const canBeSealed = entry.kind === 'figure' && !entry.release.standalone
-  const asSealed = entry.kind === 'sealed' || (canBeSealed && sealed)
-  const chosen = choices.filter((choice) => ticked.includes(choice.view.copy.id)).map((choice) => choice.view.copy)
-  const adding = chosen.length + count
+  const everyCopy = entry ? entry.copies.length + entry.pastCopies.length : 0
 
   function tick(copyId: string, on: boolean) {
-    setTicked((ids) => (on ? [...ids.filter((item) => item !== copyId), copyId] : ids.filter((item) => item !== copyId)))
+    const others = panel.ticked.filter((item) => item !== copyId)
+    onChange({ ticked: on ? [...others, copyId] : others })
   }
 
-  function add() {
-    if (adding === 0) return
-    const details: FreshCopy | null =
-      count > 0 ? { release_id: entry.release.id, figure_id: asSealed ? null : (entry.figure?.id ?? null), bucket, storage, status } : null
-    onAdd(chosen, count, details)
-  }
-
+  // The ID and the cost share the first line; the chips sit underneath and a long storage name is cut short, so nothing runs into the cost on a phone.
   const row = (copy: Copy, storageName: string | null, isSoldCopy: boolean) => (
-    <label key={copy.id} className="flex min-h-12 items-center gap-3 py-2">
-      <input type="checkbox" className={CHECKBOX} checked={ticked.includes(copy.id)} onChange={(e) => tick(copy.id, e.target.checked)} />
-      <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-        <span className="font-semibold tabular-nums">{copyName(copy)}</span>
-        <Chip>{BUCKET_SHORT[copy.bucket]}</Chip>
-        <Chip>{storageName ?? 'No storage set'}</Chip>
-        {isSoldCopy ? <Chip>Sold</Chip> : null}
+    <label key={copy.id} className="flex min-h-12 items-start gap-3 py-2.5">
+      <input type="checkbox" className={`mt-0.5 ${CHECKBOX}`} checked={panel.ticked.includes(copy.id)} onChange={(e) => tick(copy.id, e.target.checked)} />
+      <span className="min-w-0 flex-1">
+        <span className="flex items-baseline justify-between gap-3">
+          <span className="min-w-0 font-semibold tabular-nums">{copyName(copy)}</span>
+          <span className="shrink-0 text-sm text-ink-2 tabular-nums">{formatCentsOrUnknown(copy.cost_cents, 'cost unknown')}</span>
+        </span>
+        <span className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5">
+          <Chip>{BUCKET_SHORT[copy.bucket]}</Chip>
+          {isSoldCopy ? <Chip>Sold</Chip> : null}
+          <span className="max-w-full min-w-0 truncate rounded-full bg-surface-2 px-2 py-0.5 text-xs font-bold text-ink-2">{storageName ?? 'No storage set'}</span>
+        </span>
       </span>
-      <span className="shrink-0 text-sm text-ink-2 tabular-nums">{formatCentsOrUnknown(copy.cost_cents, 'cost unknown')}</span>
     </label>
   )
 
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-3 rounded-xl bg-surface-2 py-1.5 pl-1.5">
-        <FigurePhoto entry={entry} size="sm" />
+        {entry ? <FigurePhoto entry={entry} size="sm" /> : <PhotoTile path={null} title="" sealed size="sm" />}
         <span className="min-w-0 flex-1">
           <span className="block font-semibold">{label}</span>
-          <span className="block truncate text-sm text-ink-2">{entry.release.name}</span>
+          {target.sealedOnly ? null : <span className="block truncate text-sm text-ink-2">{release.name}</span>}
         </span>
         <button type="button" onClick={onClose} aria-label="Choose a different figure" className={ROUND_BUTTON}>
           <IconClose size={20} />
         </button>
       </div>
 
-      <fieldset>
-        <legend className="text-headline">Already in the app</legend>
-        {choices.length === 0 ? (
-          <p className="mt-1 text-sm text-ink-2">
-            {everyCopy === 0 ? 'You have no copies of this in the app yet.' : 'Every copy of this is already on this purchase or on another one.'}
-          </p>
-        ) : (
-          <p className="mt-1 text-sm text-ink-2">Tick the copies this purchase paid for.</p>
-        )}
-        {inStock.length > 1 ? (
-          <button
-            type="button"
-            onClick={() => setTicked((ids) => [...new Set([...ids, ...inStock.map((choice) => choice.view.copy.id)])])}
-            className="inline-flex min-h-11 items-center text-sm font-semibold text-accent active:opacity-70"
-          >
-            Tick all {inStock.length} in stock
-          </button>
-        ) : null}
-        {inStock.length > 0 ? <div className="divide-y divide-line">{inStock.map((choice) => row(choice.view.copy, choice.view.storage, false))}</div> : null}
-        {sold.length > 0 ? (
-          <>
-            <p className="mt-3 text-sm font-semibold text-ink-2">Already sold</p>
-            <div className="divide-y divide-line">{sold.map((choice) => row(choice.view.copy, choice.view.storage, true))}</div>
-          </>
-        ) : null}
-      </fieldset>
+      {entry ? (
+        <fieldset className="min-w-0">
+          <legend className="text-headline">Already in the app</legend>
+          {choices.length === 0 ? (
+            <p className="mt-1 text-sm text-ink-2">
+              {everyCopy === 0 ? 'You have no copies of this in the app yet.' : 'Every copy of this is already on this purchase or on another one.'}
+            </p>
+          ) : (
+            <p className="mt-1 text-sm text-ink-2">Tick the copies this purchase paid for.</p>
+          )}
+          {inStock.length > 1 ? (
+            <button type="button" onClick={() => onChange({ ticked: [...new Set([...panel.ticked, ...inStock.map((choice) => choice.view.copy.id)])] })} className={TEXT_BUTTON}>
+              Tick all {inStock.length} in stock
+            </button>
+          ) : null}
+          {inStock.length > 0 ? <div className="divide-y divide-line">{inStock.map((choice) => row(choice.view.copy, choice.view.storage, false))}</div> : null}
+          {sold.length > 0 ? (
+            <>
+              <p className="mt-3 text-sm font-semibold text-ink-2">Already sold</p>
+              <div className="divide-y divide-line">{sold.map((choice) => row(choice.view.copy, choice.view.storage, true))}</div>
+            </>
+          ) : null}
+        </fieldset>
+      ) : null}
 
-      <fieldset className="space-y-3">
+      <fieldset className="min-w-0 space-y-3">
         <legend className="text-headline">Just bought (not in the app yet)</legend>
+        {/* Asked first, before any number is tapped, so blind boxes are never added as an opened figure by accident. */}
+        {target.canBeSealed ? (
+          <label className="flex min-h-11 items-start gap-3 rounded-xl bg-surface-2 p-3">
+            <input type="checkbox" className={`mt-0.5 ${CHECKBOX}`} checked={panel.sealed} onChange={(e) => onChange({ sealed: e.target.checked })} />
+            <span className="font-medium">Sealed blind boxes (not opened, variant not known yet)</span>
+          </label>
+        ) : null}
+        {target.sealedOnly ? <p className="text-sm text-ink-2">These go in as sealed blind boxes: not opened, variant not known yet.</p> : null}
         <div className="flex items-center justify-between gap-3">
-          <p className="text-sm text-ink-2">How many new copies?</p>
-          <Stepper value={count} onChange={setCount} max={MOST_AT_ONCE} label="How many new copies" />
+          <p className="text-sm text-ink-2">{asSealed ? 'How many sealed boxes?' : 'How many new copies?'}</p>
+          <Stepper value={panel.count} onChange={(count) => onChange({ count })} max={MOST_AT_ONCE} label={asSealed ? 'How many sealed boxes' : 'How many new copies'} />
         </div>
-        {count > 0 ? (
+        {panel.count > 0 ? (
           <>
-            {canBeSealed ? (
-              <label className="flex min-h-11 items-start gap-3 rounded-xl bg-surface-2 p-3">
-                <input type="checkbox" className={`mt-0.5 ${CHECKBOX}`} checked={sealed} onChange={(e) => setSealed(e.target.checked)} />
-                <span className="font-medium">Sealed blind boxes (not opened, variant not known yet)</span>
-              </label>
-            ) : null}
             <div>
               <p className="mb-1.5 text-sm font-medium text-ink-2">Whose are they?</p>
-              <Segmented label="Whose are they?" value={bucket} onSelect={setBucket} options={BUCKETS.map((value) => ({ value, label: BUCKET_SHORT[value] }))} />
+              <Segmented label="Whose are they?" value={panel.bucket} onSelect={(bucket) => onChange({ bucket })} options={BUCKETS.map((value) => ({ value, label: BUCKET_SHORT[value] }))} />
             </div>
-            <StoragePicker value={storage} onChange={setStorage} />
+            <StoragePicker value={panel.storage} onChange={(storage) => onChange({ storage })} />
             <div>
               <p className="mb-1.5 text-sm font-medium text-ink-2">Where are they?</p>
               <Segmented
                 label="Where are they?"
-                value={status}
-                onSelect={setStatus}
+                value={panel.status}
+                onSelect={(status) => onChange({ status })}
                 options={[
                   { value: 'in_hand', label: 'In hand' },
                   { value: 'incoming', label: 'On its way' },
                 ]}
               />
             </div>
-            <p className="text-sm text-ink-3">Each one becomes its own copy{asSealed ? ', as a sealed blind box' : ''}. Box, sleeve and the rest can be set on the copy afterwards.</p>
+            <p className="text-sm text-ink-3">
+              Each one becomes its own copy{asSealed ? ', as a sealed blind box' : target.canBeSealed ? ` of ${label}` : ''}.{' '}
+              {release.standalone ? 'Its box condition and the rest can be set on the copy afterwards.' : 'Box, sleeve and the rest can be set on the copy afterwards.'}
+            </p>
           </>
         ) : null}
       </fieldset>
-
-      <div className="flex gap-2">
-        <Button variant="secondary" className="flex-1" disabled={adding === 0} onClick={add}>
-          {adding === 0 ? 'Add to purchase' : `Add ${adding} to purchase`}
-        </Button>
-        <Button variant="quiet" onClick={onClose}>
-          Cancel
-        </Button>
-      </div>
     </div>
   )
 }

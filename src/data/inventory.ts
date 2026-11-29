@@ -196,10 +196,17 @@ export function snapshotFromDb(db: Db): Snapshot {
 /** An error with a message that is safe and useful to show on screen. */
 export class DataError extends Error {
   readonly cause: unknown
-  constructor(message: string, cause: unknown) {
+  /**
+   * True when the connection dropped at the moment of saving, so the app cannot tell
+   * whether the save reached the database. The screen should offer only "try again"
+   * (sending exactly the same thing, which is safe) or leaving, never further edits.
+   */
+  readonly unsure: boolean
+  constructor(message: string, cause: unknown, options: { unsure?: boolean } = {}) {
     super(message)
     this.name = 'DataError'
     this.cause = cause
+    this.unsure = options.unsure ?? false
   }
 }
 

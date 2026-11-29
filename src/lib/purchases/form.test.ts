@@ -4,6 +4,7 @@ import {
   MOST_NEW_COPIES,
   OVER_MESSAGE,
   addCopies,
+  asSaved,
   buildChange,
   buildNew,
   checkForm,
@@ -14,10 +15,12 @@ import {
   keepingCost,
   newStorageNames,
   priceCopies,
+  putBack,
   readTotal,
   removeCopy,
   removeLine,
   sameSnapshot,
+  setByHand,
   snapshotOf,
   splitEvenlyAgain,
   startCopies,
@@ -50,9 +53,11 @@ const db: Db = {
   ],
 }
 
-const fresh: FreshCopy = { release_id: 'r1', figure_id: 'hero', bucket: 'greg', storage: { id: 'bag-1', newName: null }, status: 'incoming' }
+const fresh: FreshCopy = { release_id: 'r1', figure_id: 'hero', bucket: 'greg', storage: { id: 'bag-1', newName: null }, status: 'incoming', standalone: false }
 const typed = (total: string, more: Partial<Typed> = {}): Typed => ({ boughtOn: '2026-11-20', source: 'Target', total, note: '', ...more })
-const open = (...ids: string[]): FormCopy[] => ids.map((id) => ({ id, key: 'chase', fresh: null, typed: null }))
+const open = (...ids: string[]): FormCopy[] => ids.map((id) => ({ id, key: 'chase', fresh: null, typed: null, unknown: false }))
+/** A copy that is on the saved purchase with its cost unknown. */
+const unknownCopy = (id: string): FormCopy => ({ id, key: 'chase', fresh: null, typed: null, unknown: true })
 const cents = (total: number | null, copies: FormCopy[]) => priceCopies(total, copies).map((item) => item.cents)
 
 describe('each copy’s share', () => {
@@ -95,7 +100,7 @@ describe('each copy’s share', () => {
   })
 
   it('“Same for each” sets every copy of that figure, and blank hands them back', () => {
-    const copies = [...open('a', 'b'), { id: 'h', key: 'hero', fresh: null, typed: null }]
+    const copies = [...open('a', 'b'), { id: 'h', key: 'hero', fresh: null, typed: null, unknown: false }]
     const same = typeLineShare(copies, 'chase', '2.50')
     expect(cents(1000, same)).toEqual([250, 250, 500])
     expect(typeLineShare(same, 'chase', '').map((item) => item.typed)).toEqual([null, null, null])
@@ -107,7 +112,7 @@ describe('each copy’s share', () => {
   })
 
   it('gathers copies by figure in the order each figure was added, with what they add up to', () => {
-    const copies = [...open('a'), { id: 'h', key: 'hero', fresh: null, typed: '1' }, ...open('b')]
+    const copies = [...open('a'), { id: 'h', key: 'hero', fresh: null, typed: '1', unknown: false }, ...open('b')]
     const lines = formLines(priceCopies(1001, copies))
     expect(lines.map((line) => [line.key, line.copies.map((item) => item.id), line.cents])).toEqual([
       ['chase', ['a', 'b'], 901],
@@ -129,13 +134,76 @@ describe('each copy’s share', () => {
   })
 })
 
+describe('a copy whose cost is unknown', () => {
+  it('takes no share of the total and counts as nothing', () => {
+    const copies = [...open('a', 'b'), unknownCopy('u')]
+    const priced = priceCopies(1000, copies)
+    expect(priced.map((item) => [item.cents, item.noCost])).toEqual([[500, false], [500, false], [0, true]])
+    expect(checkForm(1000, priced)).toEqual({ assigned: 1000, left: 0, over: false, starved: false })
+    // On its own it leaves the whole total unassigned, and is not "left with $0.00".
+    expect(checkForm(1000, priceCopies(1000, [unknownCopy('u')]))).toEqual({ assigned: 0, left: 1000, over: false, starved: false })
+    expect(checkForm(1000, priceCopies(1000, [...typeShare(open('a'), 'a', '10'), unknownCopy('u')]))).toMatchObject({ starved: false })
+  })
+
+  it('is counted on its figure’s line', () => {
+    const lines = formLines(priceCopies(1000, [...open('a'), unknownCopy('u'), { id: 'h', key: 'hero', fresh: null, typed: null, unknown: false }]))
+    expect(lines.map((line) => [line.key, line.cents, line.noCost])).toEqual([
+      ['chase', 500, 1],
+      ['hero', 500, 0],
+    ])
+  })
+
+  it('gets a cost when an amount is typed for it, and goes back to unknown when the box is emptied', () => {
+    const copies = [...open('a'), unknownCopy('u')]
+    const typedIn = typeShare(copies, 'u', '4')
+    expect(priceCopies(1000, typedIn).map((item) => [item.cents, item.fixed, item.noCost])).toEqual([[600, false, false], [400, true, false]])
+    const emptied = tidyShare(typeShare(typedIn, 'u', ''), 'u')
+    expect(priceCopies(1000, emptied).map((item) => [item.cents, item.noCost])).toEqual([[1000, false], [0, true]])
+    // Something typed that is not an amount is flagged, not treated as unknown.
+    expect(priceCopies(1000, typeShare(copies, 'u', 'x'))[1]).toMatchObject({ bad: true, noCost: false })
+  })
+
+  it('“Same for each” gives it the amount; blanking that puts it back to unknown', () => {
+    const copies = [...open('a'), unknownCopy('u')]
+    const same = typeLineShare(copies, 'chase', '3')
+    expect(priceCopies(1000, same).map((item) => [item.cents, item.noCost])).toEqual([[300, false], [300, false]])
+    expect(priceCopies(1000, typeLineShare(same, 'chase', '')).map((item) => [item.cents, item.noCost])).toEqual([[1000, false], [0, true]])
+  })
+
+  it('“Split evenly again” gives it a share like every other copy', () => {
+    const again = splitEvenlyAgain([...typeShare(open('a'), 'a', '9'), unknownCopy('u')])
+    expect(again.map((item) => [item.typed, item.unknown])).toEqual([[null, false], [null, false]])
+    expect(cents(1000, again)).toEqual([500, 500])
+  })
+
+  it('is never sent with a new purchase either', () => {
+    const built = buildNew('new-1', typed('10'), [...open('C-7'), unknownCopy('C-6')])
+    expect(built.ok && built.value.copies).toEqual([{ id: 'C-7', cost_cents: 1000 }])
+  })
+})
+
+describe('“set by hand”', () => {
+  it('is only said of an amount that differs from what the copy opened with', () => {
+    const [kept, shared] = priceCopies(2000, [...typeShare(open('a'), 'a', '10.00'), ...open('b')])
+    // A saved cost carried over as it was: not by hand.
+    expect(setByHand(kept, 1000)).toBe(false)
+    // Typed over with something else, or typed for a copy that had no cost, or for a brand-new copy.
+    expect(setByHand(kept, 1500)).toBe(true)
+    expect(setByHand(kept, null)).toBe(true)
+    expect(setByHand(kept, undefined)).toBe(true)
+    // A share the app worked out is never "by hand".
+    expect(setByHand(shared, undefined)).toBe(false)
+    expect(setByHand(shared, 1000)).toBe(false)
+  })
+})
+
 describe('the list of copies', () => {
   it('never holds a copy twice', () => {
     expect(addCopies(open('a', 'b'), open('b', 'c', 'c')).map((item) => item.id)).toEqual(['a', 'b', 'c'])
   })
 
   it('files a copy under its figure, and a sealed box under its release', () => {
-    expect(formCopy(db.copies[0])).toEqual({ id: 'C-1', key: 'chase', fresh: null, typed: null })
+    expect(formCopy(db.copies[0])).toEqual({ id: 'C-1', key: 'chase', fresh: null, typed: null, unknown: false })
     expect(formCopy(db.copies[4]).key).toBe('sealed:r1')
   })
 
@@ -162,17 +230,34 @@ describe('what the form starts with', () => {
     expect(snapshotOf(db.purchases[2], db).copies).toEqual([])
   })
 
-  it('opens saved costs as if typed by hand; a copy with no cost shares what is left', () => {
+  it('opens saved costs as if typed by hand; a copy with no cost stays unknown', () => {
     const copies = startCopies(snapshot, db)
-    expect(copies.map((item) => [item.id, item.key, item.typed])).toEqual([
-      ['C-1', 'chase', '10.00'],
-      ['C-2', 'chase', '10.00'],
-      ['C-4', 'hero', '5.00'],
-      ['C-10', 'chase', null],
+    expect(copies.map((item) => [item.id, item.key, item.typed, item.unknown])).toEqual([
+      ['C-1', 'chase', '10.00', false],
+      ['C-2', 'chase', '10.00', false],
+      ['C-4', 'hero', '5.00', false],
+      ['C-10', 'chase', null, true],
     ])
-    expect(cents(3500, copies)).toEqual([1000, 1000, 500, 1000])
-    // A new total does not quietly re-split the saved costs.
-    expect(cents(5000, copies)).toEqual([1000, 1000, 500, 2500])
+    expect(cents(3500, copies)).toEqual([1000, 1000, 500, 0])
+    // A new total does not quietly re-split the saved costs, or give the unknown one a cost.
+    expect(cents(5000, copies)).toEqual([1000, 1000, 500, 0])
+    expect(priceCopies(5000, copies).map((item) => item.noCost)).toEqual([false, false, false, true])
+  })
+
+  it('puts a copy that was taken off back exactly as it was saved', () => {
+    const start = startCopies(snapshot, db)
+    const without = removeCopy(removeCopy(start, 'C-2'), 'C-10')
+    const back = putBack(snapshot, putBack(snapshot, without, db.copies[1]), db.copies[2])
+    expect(back.map((item) => [item.id, item.typed, item.unknown])).toEqual([
+      ['C-1', '10.00', false],
+      ['C-4', '5.00', false],
+      ['C-2', '10.00', false],
+      ['C-10', null, true],
+    ])
+    // A copy that was never on the purchase is not "put back", and nothing is added twice.
+    expect(putBack(snapshot, start, db.copies[6])).toBe(start)
+    expect(putBack(snapshot, start, db.copies[0]).length).toBe(start.length)
+    expect(asSaved(snapshot, db.copies[6])).toBeNull()
   })
 
   it('starts a new purchase with the copies it was opened for, ignoring unknown ids and copies already on a purchase', () => {
@@ -181,7 +266,7 @@ describe('what the form starts with', () => {
   })
 
   it('a copy that already has a cost keeps it when it joins a purchase, until “Split evenly again”', () => {
-    expect(keepingCost(db.copies[7])).toEqual({ id: 'C-8', key: 'hero', fresh: null, typed: '15.00' })
+    expect(keepingCost(db.copies[7])).toEqual({ id: 'C-8', key: 'hero', fresh: null, typed: '15.00', unknown: false })
     expect(keepingCost(db.copies[6]).typed).toBeNull()
     const copies = chosenCopies(['C-8', 'C-7'], db)
     expect(cents(2000, copies)).toEqual([1500, 500])
@@ -291,12 +376,34 @@ describe('saving a new purchase', () => {
     const built = buildNew('new-1', typed('10'), withStorageIds(unnamed, new Map([['Bag 07', 'loc-7']])))
     expect(built.ok && built.value.new_copies[0].storage_location_id).toBe('loc-7')
   })
+
+  it('a new copy of a stand-alone figure (a Pop) is not given a sleeve; other new copies keep the usual start', () => {
+    const pop = buildNew('new-1', typed('10'), freshCopies(['n1'], { ...fresh, standalone: true }))
+    expect(pop.ok && pop.value.new_copies[0]).toMatchObject({ boxed: true, has_sleeve: null, has_coa: null, in_protector: null })
+    const pix = buildNew('new-1', typed('10'), freshCopies(['n1'], fresh))
+    expect(pix.ok && pix.value.new_copies[0]).toMatchObject({ boxed: true, has_sleeve: true, has_coa: null, in_protector: null })
+    // A sealed blind box belongs to a blind-box release, so it keeps the usual start too.
+    const sealed = buildNew('new-1', typed('10'), freshCopies(['n1'], { ...fresh, figure_id: null }))
+    expect(sealed.ok && sealed.value.new_copies[0]).toMatchObject({ figure_id: null, has_sleeve: true })
+  })
+
+  it('refuses a date with a slipped year, such as a two-digit year typed on a computer', () => {
+    expect(buildNew('new-1', typed('10', { boughtOn: '0026-11-29' }), [])).toEqual({ ok: false, message: 'Check the year of the date.' })
+    expect(buildNew('new-1', typed('10', { boughtOn: '1999-12-31' }), []).ok).toBe(false)
+    expect(buildNew('new-1', typed('10', { boughtOn: '2000-01-01' }), []).ok).toBe(true)
+    // No date at all is allowed: it means not recorded.
+    expect(buildNew('new-1', typed('10', { boughtOn: '' }), []).ok).toBe(true)
+  })
 })
 
 describe('changing a purchase', () => {
   const snapshot = snapshotOf(db.purchases[1], db) // P-2: $7.00, one sealed box (C-5) at $7.00
   const start = startCopies(snapshot, db)
   const asOpened = typed('7.00')
+  // P-1: $35.00; C-1 and C-2 at $10.00, C-4 at $5.00, C-10 with its cost unknown.
+  const p1 = snapshotOf(db.purchases[0], db)
+  const p1Start = startCopies(p1, db)
+  const p1Opened = typed('35.00')
 
   it('sends nothing when nothing was changed', () => {
     expect(buildChange(snapshot, asOpened, start)).toEqual({ ok: true, value: {} })
@@ -304,29 +411,60 @@ describe('changing a purchase', () => {
     expect(buildChange(snapshot, typed('7'), typeShare(start, 'C-5', '7'))).toEqual({ ok: true, value: {} })
   })
 
-  it('sends only the details that differ', () => {
+  it('sends only the details that differ, and never the copies he did not touch', () => {
     expect(buildChange(snapshot, typed('7.00', { note: 'gift card' }), start)).toEqual({ ok: true, value: { note: 'gift card' } })
     expect(buildChange(snapshot, typed('9', { boughtOn: '' }), start)).toEqual({ ok: true, value: { bought_on: null, total_cents: 900 } })
+    expect(buildChange(p1, typed('35.00', { note: 'receipt in drawer' }), p1Start)).toEqual({ ok: true, value: { note: 'receipt in drawer' } })
   })
 
-  it('sends the whole list of copies when a cost changes', () => {
+  it('opening and saving a purchase with a cost unknown sends no copies: unknown stays unknown', () => {
+    expect(buildChange(p1, p1Opened, p1Start)).toEqual({ ok: true, value: {} })
+    // Not even when the total is raised: the unknown copy is not handed the difference.
+    expect(buildChange(p1, typed('50'), p1Start)).toEqual({ ok: true, value: { total_cents: 5000 } })
+  })
+
+  it('a changed cost sends only that copy', () => {
     expect(buildChange(snapshot, asOpened, typeShare(start, 'C-5', '6.50'))).toEqual({ ok: true, value: { copies: [{ id: 'C-5', cost_cents: 650 }] } })
+    expect(buildChange(p1, p1Opened, typeShare(p1Start, 'C-2', '12'))).toEqual({ ok: true, value: { copies: [{ id: 'C-2', cost_cents: 1200 }] } })
   })
 
-  it('sends the whole list of copies when one is added or taken off', () => {
+  it('a cost typed for the copy whose cost was unknown sends only that copy', () => {
+    expect(buildChange(p1, p1Opened, typeShare(p1Start, 'C-10', '8'))).toEqual({ ok: true, value: { copies: [{ id: 'C-10', cost_cents: 800 }] } })
+    // Typed, then emptied again: back to unknown, nothing sent.
+    expect(buildChange(p1, p1Opened, tidyShare(typeShare(typeShare(p1Start, 'C-10', '8'), 'C-10', ''), 'C-10'))).toEqual({ ok: true, value: {} })
+  })
+
+  it('an added copy is sent on its own, with its share; the copies already on it are not', () => {
     const added = buildChange(snapshot, typed('10'), addCopies(start, chosenCopies(['C-7'], db)))
-    expect(added).toEqual({
+    expect(added).toEqual({ ok: true, value: { total_cents: 1000, copies: [{ id: 'C-7', cost_cents: 300 }] } })
+  })
+
+  it('a removed copy is sent only in the list of copies to take off', () => {
+    expect(buildChange(snapshot, asOpened, removeCopy(start, 'C-5'))).toEqual({ ok: true, value: { remove_copy_ids: ['C-5'] } })
+    expect(buildChange(p1, p1Opened, removeCopy(removeCopy(p1Start, 'C-2'), 'C-10'))).toEqual({ ok: true, value: { remove_copy_ids: ['C-2', 'C-10'] } })
+    expect(buildChange(p1, p1Opened, removeLine(p1Start, 'chase'))).toEqual({ ok: true, value: { remove_copy_ids: ['C-1', 'C-2', 'C-10'] } })
+  })
+
+  it('“Put it back” sends nothing for that copy', () => {
+    const without = removeCopy(removeCopy(p1Start, 'C-2'), 'C-10')
+    const back = putBack(p1, putBack(p1, without, db.copies[1]), db.copies[2])
+    expect(buildChange(p1, p1Opened, back)).toEqual({ ok: true, value: {} })
+    // One put back, the other still off.
+    expect(buildChange(p1, p1Opened, putBack(p1, without, db.copies[2]))).toEqual({ ok: true, value: { remove_copy_ids: ['C-2'] } })
+  })
+
+  it('adding, changing and removing at once sends each copy in the right place only', () => {
+    const copies = addCopies(typeShare(removeCopy(p1Start, 'C-1'), 'C-4', '6'), chosenCopies(['C-7'], db))
+    expect(buildChange(p1, p1Opened, copies)).toEqual({
       ok: true,
       value: {
-        total_cents: 1000,
         copies: [
-          { id: 'C-5', cost_cents: 700 },
-          { id: 'C-7', cost_cents: 300 },
+          { id: 'C-4', cost_cents: 600 },
+          { id: 'C-7', cost_cents: 1900 },
         ],
+        remove_copy_ids: ['C-1'],
       },
     })
-    // Taking the last copy off sends an empty list, so the database takes it off too.
-    expect(buildChange(snapshot, asOpened, removeCopy(start, 'C-5'))).toEqual({ ok: true, value: { copies: [] } })
   })
 
   it('sends new copies on their own when the copies already in the app are untouched', () => {
@@ -335,24 +473,23 @@ describe('changing a purchase', () => {
     expect(built.ok && built.value.new_copies?.map((item) => [item.id, item.cost_cents])).toEqual([['n1', 1000]])
   })
 
-  it('a copy whose cost was unknown takes its share, and that counts as a change', () => {
-    const p1 = snapshotOf(db.purchases[0], db)
-    const built = buildChange(p1, typed('35.00'), startCopies(p1, db))
-    expect(built.ok && built.value.copies).toEqual([
-      { id: 'C-1', cost_cents: 1000 },
-      { id: 'C-2', cost_cents: 1000 },
-      { id: 'C-4', cost_cents: 500 },
-      { id: 'C-10', cost_cents: 1000 },
-    ])
+  it('“Split evenly again” on a saved purchase re-splits, and sends only the costs that changed', () => {
+    const built = buildChange(p1, p1Opened, splitEvenlyAgain(p1Start))
+    expect(built.ok && built.value).toEqual({
+      copies: [
+        { id: 'C-1', cost_cents: 875 },
+        { id: 'C-2', cost_cents: 875 },
+        { id: 'C-4', cost_cents: 875 },
+        { id: 'C-10', cost_cents: 875 },
+      ],
+    })
+    // With a total that leaves some costs as they were, those are not sent.
+    const p2 = buildChange(snapshot, asOpened, splitEvenlyAgain(start))
+    expect(p2).toEqual({ ok: true, value: {} })
   })
 
-  it('“Split evenly again” on a saved purchase re-splits the saved costs', () => {
-    const p1 = snapshotOf(db.purchases[0], db)
-    const built = buildChange(p1, typed('35.00'), splitEvenlyAgain(startCopies(p1, db)))
-    expect(built.ok && built.value.copies?.map((item) => item.cost_cents)).toEqual([875, 875, 875, 875])
-  })
-
-  it('refuses copies that add up to more than a lowered total', () => {
+  it('refuses copies that add up to more than a lowered total, and a slipped year', () => {
     expect(buildChange(snapshot, typed('5'), start)).toEqual({ ok: false, message: OVER_MESSAGE })
+    expect(buildChange(snapshot, typed('7', { boughtOn: '0026-11-20' }), start)).toEqual({ ok: false, message: 'Check the year of the date.' })
   })
 })

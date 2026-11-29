@@ -36,6 +36,19 @@ export function todayIso(now: Date = new Date()): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
 }
 
+/**
+ * Catches a slip in a typed date. On a computer, typing a two-digit year into a date box
+ * ("11/29/26") gives the year 0026. Returns a plain message, or null when the date is fine.
+ * A date up to a year ahead is allowed (a pre-order).
+ */
+export function dateProblem(iso: string, now: Date = new Date()): string | null {
+  const match = /^(\d{4,6})-(\d{2})-(\d{2})$/.exec(iso)
+  if (!match) return 'Check the date.'
+  const year = Number(match[1])
+  if (year < 2000 || year > now.getFullYear() + 1) return 'Check the year of the date.'
+  return null
+}
+
 /** Only the fields that differ between two versions of a record, so a save never rewrites what was not touched. */
 export function changedFields<T extends object>(before: T, after: Partial<T>): Partial<T> {
   const out: Partial<T> = {}

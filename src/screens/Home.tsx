@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
-import { IconAlert, IconBell, IconBox, IconCheck, IconChevronRight, IconClipboard, IconClock, IconExternal, IconPlusCircle, IconSold, IconTag, IconTruck } from '../components/icons'
+import { IconAlert, IconBell, IconBox, IconCheck, IconChevronRight, IconClipboard, IconClock, IconExternal, IconPlusCircle, IconReceipt, IconSold, IconTag, IconTruck } from '../components/icons'
 import { FigurePhoto, PhotoStack } from '../components/Photo'
 import { Button, Card, CountBadge, EmptyState, LinkButton, Notice, PageHeader, SectionHeader, SkeletonList } from '../components/ui'
 import { useData } from '../data/store'
@@ -105,12 +105,12 @@ function Dashboard({ today }: { today: string }) {
 
 /* ---------- 1. Quick actions ---------- */
 
-const QUICK_TILE = 'press-scale relative flex min-h-20 flex-col items-center gap-1.5 rounded-2xl px-1 pb-2.5 pt-3.5 text-center text-[0.8125rem] font-semibold leading-4'
+const QUICK_TILE = 'press-scale relative flex min-h-20 flex-col items-center gap-1.5 rounded-2xl px-0.5 pb-2.5 pt-3.5 text-center text-xs font-semibold leading-4 sm:text-[0.8125rem]'
 const QUICK_PLAIN = `${QUICK_TILE} press bg-surface text-ink lift-card`
 
 function QuickActions({ toList }: { toList: number }) {
   return (
-    <nav aria-label="Quick actions" className="grid grid-cols-4 gap-2">
+    <nav aria-label="Quick actions" className="grid grid-cols-5 gap-1.5 sm:gap-2">
       <Link to="/sell" className={`${QUICK_TILE} bg-accent text-accent-ink active:bg-accent-press`}>
         <IconSold />
         Mark sold
@@ -122,6 +122,10 @@ function QuickActions({ toList }: { toList: number }) {
       <Link to="/add" className={QUICK_PLAIN}>
         <IconPlusCircle className="text-ink-2" />
         Add copies
+      </Link>
+      <Link to="/purchase/new" state={{ back: '/' }} className={QUICK_PLAIN}>
+        <IconReceipt className="text-ink-2" />
+        Log purchase
       </Link>
       <Link to="/not-listed" className={QUICK_PLAIN}>
         <IconClipboard className="text-ink-2" />

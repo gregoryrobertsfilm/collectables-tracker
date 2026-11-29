@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { changedFields, fromTri, moneyText, readMoney, todayIso, toTri } from './form-values'
+import { changedFields, dateProblem, fromTri, moneyText, readMoney, todayIso, toTri } from './form-values'
 
 describe('form values', () => {
   it('yes / no / not recorded round-trips with true / false / null', () => {
@@ -41,5 +41,17 @@ describe('form values', () => {
   it('gives today as a plain date in local time', () => {
     expect(todayIso(new Date(2026, 10, 26, 23, 59))).toBe('2026-11-26')
     expect(todayIso(new Date(2027, 0, 5, 0, 1))).toBe('2027-01-05')
+  })
+
+  it('catches a two-digit year typed into a date box, and allows a pre-order next year', () => {
+    const now = new Date(2026, 10, 29)
+    expect(dateProblem('2026-11-29', now)).toBeNull()
+    expect(dateProblem('2027-03-01', now)).toBeNull()
+    expect(dateProblem('2000-01-01', now)).toBeNull()
+    expect(dateProblem('0026-11-29', now)).toBe('Check the year of the date.')
+    expect(dateProblem('1999-12-31', now)).toBe('Check the year of the date.')
+    expect(dateProblem('2028-01-01', now)).toBe('Check the year of the date.')
+    expect(dateProblem('29/11/2026', now)).toBe('Check the date.')
+    expect(dateProblem('', now)).toBe('Check the date.')
   })
 })

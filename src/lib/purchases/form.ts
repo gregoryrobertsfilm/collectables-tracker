@@ -1,6 +1,6 @@
 import type { NewPurchase, NewPurchaseCopy, PurchaseCopyCost, PurchaseFields, PurchasePatch } from '../../data/store'
 import type { Bucket, Copy, Db, Purchase } from '../../data/types'
-import { changedFields, moneyText, readMoney } from '../form-values'
+import { changedFields, dateProblem, moneyText, readMoney } from '../form-values'
 import { sumCents, type Cents } from '../money'
 import { checkShares, copyKey, shareOut, type ShareCheck } from './plan'
 
@@ -11,8 +11,13 @@ import { checkShares, copyKey, shareOut, type ShareCheck } from './plan'
  * The rules:
  *  - The form remembers only what was TYPED for a copy. A copy with nothing typed shares
  *    what is left of the total evenly with the others like it (shareOut in plan.ts).
+ *  - A copy that is on a saved purchase with its cost unknown stays unknown until he gives
+ *    it a cost himself (types one, or presses "Split evenly again"). A blank cost is never
+ *    turned into an amount on its own.
  *  - Changing an existing purchase sends only what differs from how it was when the
- *    screen opened. "copies", when sent, is the whole list of copies already in the app.
+ *    screen opened: the copies he added, the copies whose cost he changed, and the ids of
+ *    the copies he took off. A copy he did not touch is never sent, so a phone with older
+ *    data cannot undo what was done on another device.
  *  - A new copy's id is made up once, by the screen, when it is added to the list.
  */
 
@@ -31,6 +36,8 @@ export type FreshCopy = {
   bucket: Bucket
   storage: StoragePick
   status: 'in_hand' | 'incoming'
+  /** True for a stand-alone figure (a Funko Pop). It has no sleeve, so none is recorded for it. */
+  standalone: boolean
 }
 
 export type FormCopy = {
@@ -42,11 +49,21 @@ export type FormCopy = {
   fresh: FreshCopy | null
   /** What was typed in its cost box. null = nothing typed: it shares what is left of the total. */
   typed: string | null
+  /**
+   * True for a copy that is on the saved purchase with its cost unknown. While nothing is
+   * typed for it, its cost STAYS unknown: it takes no share of the total and is not saved.
+   * An amount typed for it counts like any other; emptying the box again puts it back to
+   * unknown. "Split evenly again" switches this off, so it then shares like the rest.
+   */
+  unknown: boolean
 }
 
 /** A copy with its share worked out. */
 export type PricedCopy = FormCopy & {
+  /** Its share. Nothing (0) for a copy whose cost is unknown: see noCost. */
   cents: Cents
+  /** True when its cost is unknown and stays that way: it has no amount at all, which is not the same as $0.00. */
+  noCost: boolean
   /** True when its share was typed by hand (a valid amount), so re-splitting leaves it alone. */
   fixed: boolean
   /** True when what was typed is not an amount. */
@@ -56,11 +73,18 @@ export type PricedCopy = FormCopy & {
 /** The condition a brand-new copy starts with: the same defaults the Add copies screen uses. */
 export const NEW_COPY_CONDITION = { boxed: true, has_sleeve: true, has_coa: null, in_protector: null } as const
 
+/** What a brand-new copy is created with. A stand-alone figure (a Funko Pop) has no sleeve, so that is left as not recorded. */
+export function newCopyCondition(standalone: boolean): { boxed: boolean | null; has_sleeve: boolean | null; has_coa: boolean | null; in_protector: boolean | null } {
+  return standalone ? { ...NEW_COPY_CONDITION, has_sleeve: null } : NEW_COPY_CONDITION
+}
+
 /** The most new copies one save may create (the database refuses more). */
 export const MOST_NEW_COPIES = 200
 
+const blank = (typed: string | null) => typed === null || typed.trim() === ''
+
 function readShare(typed: string | null): { fixed: boolean; bad: boolean; cents: Cents } {
-  if (typed === null || typed.trim() === '') return { fixed: false, bad: false, cents: 0 }
+  if (typed === null || blank(typed)) return { fixed: false, bad: false, cents: 0 }
   const read = readMoney(typed, 'The cost')
   if (!read.ok || read.cents === null) return { fixed: false, bad: true, cents: 0 }
   return { fixed: true, bad: false, cents: read.cents }
@@ -69,28 +93,42 @@ function readShare(typed: string | null): { fixed: boolean; bad: boolean; cents:
 /**
  * Works out every copy's share. Amounts typed by hand stay; the rest of the total is
  * split evenly over the copies with nothing typed. With no total yet, those get nothing.
+ * A copy whose cost is unknown (and has nothing typed) is left out altogether.
  */
 export function priceCopies(total: Cents | null, copies: FormCopy[]): PricedCopy[] {
   const reads = copies.map((copy) => readShare(copy.typed))
-  const shares = shareOut(
-    total ?? 0,
-    copies.map((copy, index) => ({ key: copy.id, cents: reads[index].cents, fixed: reads[index].fixed })),
-  )
-  return copies.map((copy, index) => ({ ...copy, cents: shares[index].cents, fixed: reads[index].fixed, bad: reads[index].bad }))
+  const noCost = copies.map((copy) => copy.unknown && blank(copy.typed))
+  const sharing = copies.flatMap((copy, index) => (noCost[index] ? [] : [{ key: copy.id, cents: reads[index].cents, fixed: reads[index].fixed }]))
+  const shares = shareOut(total ?? 0, sharing)
+  let next = 0
+  return copies.map((copy, index) => ({
+    ...copy,
+    cents: noCost[index] ? 0 : shares[next++].cents,
+    fixed: reads[index].fixed,
+    bad: reads[index].bad,
+    noCost: noCost[index],
+  }))
 }
 
 /** The copies of one figure in the form, in the order they were added. */
-export type FormLine = { key: string; copies: PricedCopy[]; cents: Cents }
+export type FormLine = {
+  key: string
+  copies: PricedCopy[]
+  /** What the copies with a cost add up to. */
+  cents: Cents
+  /** How many of them have their cost unknown (counted as nothing in `cents`). */
+  noCost: number
+}
 
 /** The copies gathered by figure, in the order each figure first appeared. */
 export function formLines(copies: PricedCopy[]): FormLine[] {
   const lines = new Map<string, FormLine>()
   for (const copy of copies) {
-    const line = lines.get(copy.key) ?? { key: copy.key, copies: [], cents: 0 }
+    const line = lines.get(copy.key) ?? { key: copy.key, copies: [], cents: 0, noCost: 0 }
     line.copies.push(copy)
     lines.set(copy.key, line)
   }
-  return [...lines.values()].map((line) => ({ ...line, cents: sumCents(line.copies.map((copy) => copy.cents)) }))
+  return [...lines.values()].map((line) => ({ ...line, cents: sumCents(line.copies.map((copy) => copy.cents)), noCost: line.copies.filter((copy) => copy.noCost).length }))
 }
 
 export type FormCheck = ShareCheck & {
@@ -105,7 +143,16 @@ export type FormCheck = ShareCheck & {
 export function checkForm(total: Cents | null, copies: PricedCopy[]): FormCheck | null {
   if (total === null) return null
   const check = checkShares(total, copies)
-  return { ...check, starved: total > 0 && copies.some((copy) => copy.fixed) && copies.some((copy) => !copy.fixed && !copy.bad && copy.cents === 0) }
+  return { ...check, starved: total > 0 && copies.some((copy) => copy.fixed) && copies.some((copy) => !copy.fixed && !copy.bad && !copy.noCost && copy.cents === 0) }
+}
+
+/**
+ * True when a copy's amount was typed in this visit: it differs from what the copy opened
+ * with. `openedWith` is the cost it had when it joined the form (null = unknown), or
+ * undefined for a brand-new copy. A saved cost that was only carried over is not "by hand".
+ */
+export function setByHand(copy: PricedCopy, openedWith: Cents | null | undefined): boolean {
+  return copy.fixed && copy.cents !== openedWith
 }
 
 // ---------------------------------------------------------------------------------------
@@ -114,7 +161,7 @@ export function checkForm(total: Cents | null, copies: PricedCopy[]): FormCheck 
 
 /** A copy already in the app, as the form holds it. */
 export function formCopy(copy: Pick<Copy, 'id' | 'figure_id' | 'release_id'>, typed: string | null = null): FormCopy {
-  return { id: copy.id, key: copyKey(copy), fresh: null, typed }
+  return { id: copy.id, key: copyKey(copy), fresh: null, typed, unknown: false }
 }
 
 /**
@@ -141,10 +188,10 @@ export function addCopies(copies: FormCopy[], more: FormCopy[]): FormCopy[] {
 /** New copies of one figure (or sealed boxes of one release). `ids` are made up by the screen, once. */
 export function freshCopies(ids: string[], details: FreshCopy): FormCopy[] {
   const key = copyKey(details)
-  return ids.map((id) => ({ id, key, fresh: { ...details, storage: { ...details.storage } }, typed: null }))
+  return ids.map((id) => ({ id, key, fresh: { ...details, storage: { ...details.storage } }, typed: null, unknown: false }))
 }
 
-/** What was typed in one copy's cost box. */
+/** What was typed in one copy's cost box. (A copy whose cost was unknown goes back to unknown if the box is emptied again.) */
 export function typeShare(copies: FormCopy[], id: string, text: string): FormCopy[] {
   return copies.map((copy) => (copy.id === id ? { ...copy, typed: text } : copy))
 }
@@ -160,9 +207,9 @@ export function typeLineShare(copies: FormCopy[], key: string, text: string): Fo
   return copies.map((copy) => (copy.key === key ? { ...copy, typed } : copy))
 }
 
-/** "Split evenly again": forgets every amount typed by hand. */
+/** "Split evenly again": forgets every amount typed by hand, and gives the copies whose cost was unknown a share too. */
 export function splitEvenlyAgain(copies: FormCopy[]): FormCopy[] {
-  return copies.map((copy) => (copy.typed === null ? copy : { ...copy, typed: null }))
+  return copies.map((copy) => (copy.typed === null && !copy.unknown ? copy : { ...copy, typed: null, unknown: false }))
 }
 
 export function removeCopy(copies: FormCopy[], id: string): FormCopy[] {
@@ -198,18 +245,36 @@ export function snapshotOf(purchase: Purchase, db: Db): Snapshot {
 }
 
 /**
+ * A copy that was on the purchase when the screen opened, exactly as it was saved: its
+ * saved cost as if typed by hand, or its cost still unknown. null for a copy that was not
+ * on it. Used when the purchase opens, and when a copy that was taken off goes back on.
+ */
+export function asSaved(snapshot: Snapshot, copy: Pick<Copy, 'id' | 'figure_id' | 'release_id'>): FormCopy | null {
+  const saved = snapshot.copies.find((item) => item.id === copy.id)
+  if (!saved) return null
+  return { ...formCopy(copy, saved.cost_cents === null ? null : moneyText(saved.cost_cents)), unknown: saved.cost_cents === null }
+}
+
+/**
  * The copies an existing purchase opens with. Each keeps its saved cost as if typed by
  * hand, so opening and saving changes nothing and a new total does not quietly re-split
- * saved costs. A copy whose cost is unknown shares what is left of the total.
+ * saved costs. A copy whose cost is unknown stays unknown (see FormCopy.unknown).
  */
 export function startCopies(snapshot: Snapshot, db: Db): FormCopy[] {
   const copyById = new Map(db.copies.map((copy) => [copy.id, copy]))
   const out: FormCopy[] = []
   for (const saved of snapshot.copies) {
     const copy = copyById.get(saved.id)
-    if (copy) out.push(formCopy(copy, saved.cost_cents === null ? null : moneyText(saved.cost_cents)))
+    const start = copy ? asSaved(snapshot, copy) : null
+    if (start) out.push(start)
   }
   return out
+}
+
+/** "Put it back": a copy taken off a saved purchase goes back on as it was saved, so nothing is sent for it. */
+export function putBack(snapshot: Snapshot, copies: FormCopy[], copy: Pick<Copy, 'id' | 'figure_id' | 'release_id'>): FormCopy[] {
+  const start = asSaved(snapshot, copy)
+  return start ? addCopies(copies, [start]) : copies
 }
 
 /**
@@ -294,11 +359,15 @@ export function readTotal(text: string): Built<Cents> {
   return { ok: true, value: read.cents }
 }
 
+/** `copies` holds every copy already in the app that has a cost; one whose cost is unknown is not in it. */
 type Read = { fields: PurchaseFields; copies: PurchaseCopyCost[]; new_copies: NewPurchaseCopy[] }
 
 function readForm(typed: Typed, copies: FormCopy[]): Built<Read> {
   const total = readTotal(typed.total)
   if (!total.ok) return total
+  // A date typed with a two-digit year on a computer ("11/29/26") arrives as the year 0026.
+  const wrongDate = typed.boughtOn.trim() === '' ? null : dateProblem(typed.boughtOn.trim())
+  if (wrongDate) return { ok: false, message: wrongDate }
   const priced = priceCopies(total.value, copies)
   if (priced.some((copy) => copy.bad)) return { ok: false, message: 'One of the costs is not an amount. It should look like 12.50, or be left empty to share what is left.' }
   if (checkShares(total.value, priced).over) return { ok: false, message: OVER_MESSAGE }
@@ -312,7 +381,7 @@ function readForm(typed: Typed, copies: FormCopy[]): Built<Read> {
     ok: true,
     value: {
       fields: { bought_on: text(typed.boughtOn), source: text(typed.source), total_cents: total.value, note: text(typed.note) },
-      copies: priced.filter((copy) => copy.fresh === null).map((copy) => ({ id: copy.id, cost_cents: copy.cents })),
+      copies: priced.filter((copy) => copy.fresh === null && !copy.noCost).map((copy) => ({ id: copy.id, cost_cents: copy.cents })),
       new_copies: fresh.map((copy) => {
         const details = copy.fresh as FreshCopy
         return {
@@ -322,7 +391,7 @@ function readForm(typed: Typed, copies: FormCopy[]): Built<Read> {
           bucket: details.bucket,
           storage_location_id: details.storage.id,
           status: details.status,
-          ...NEW_COPY_CONDITION,
+          ...newCopyCondition(details.standalone),
           cost_cents: copy.cents,
         }
       }),
@@ -340,16 +409,22 @@ export function buildNew(newId: string, typed: Typed, copies: FormCopy[]): Built
 /**
  * The change to an existing purchase, ready for actions.updatePurchase: only what differs
  * from the snapshot. An empty result means there is nothing to save.
- *  - "copies" is sent only when the set of copies already in the app, or any of their
- *    costs, differs; it is then the WHOLE list (one left out comes off the purchase).
- *  - "new_copies" is sent only when there are any.
+ *  - "copies": ONLY the copies added to the purchase and the copies whose cost differs
+ *    from the snapshot. A copy he did not touch is never sent, and neither is one whose
+ *    cost is unknown and was left that way.
+ *  - "remove_copy_ids": the copies that were on it and have been taken off.
+ *  - "new_copies": the brand-new ones.
+ * Each is sent only when there is something in it.
  */
 export function buildChange(snapshot: Snapshot, typed: Typed, copies: FormCopy[]): Built<PurchasePatch> {
   const read = readForm(typed, copies)
   if (!read.ok) return read
   const patch: PurchasePatch = changedFields(snapshot.fields, read.value.fields)
-  const now: Snapshot = { fields: snapshot.fields, copies: read.value.copies }
-  if (!sameSnapshot(snapshot, now)) patch.copies = read.value.copies
+  const saved = new Map(snapshot.copies.map((copy) => [copy.id, copy.cost_cents]))
+  const changed = read.value.copies.filter((copy) => !saved.has(copy.id) || saved.get(copy.id) !== copy.cost_cents)
+  if (changed.length > 0) patch.copies = changed
+  const removed = takenOff(snapshot, copies).map((copy) => copy.id)
+  if (removed.length > 0) patch.remove_copy_ids = removed
   if (read.value.new_copies.length > 0) patch.new_copies = read.value.new_copies
   return { ok: true, value: patch }
 }

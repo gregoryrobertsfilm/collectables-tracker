@@ -9,7 +9,9 @@
 --  * expenses: supplies such as protectors, boxes, bubble wrap and tape.
 --  * save_purchase(payload): creates or changes a purchase in ONE step: its details, the
 --    copies it covers and their costs, and any brand-new copies bought with it. Either
---    all of it is saved or none of it. Only the fields that are sent are written.
+--    all of it is saved or none of it. Only what is sent is written: a copy that is on
+--    the purchase and is not named is left alone, so a phone with older data cannot undo
+--    a change made on the computer.
 --  * delete_purchase(purchase): removes a purchase record. Its copies stay; their costs
 --    go back to unknown (the purchase was where those costs came from).
 --
@@ -26,8 +28,8 @@ create table public.purchases (
   id uuid primary key default gen_random_uuid(),
   owner_id uuid not null default auth.uid() references auth.users (id) on delete restrict,
   code text check (code is null or length(btrim(code)) > 0),          -- e.g. AP-001
-  -- NULL = date not recorded.
-  bought_on date,
+  -- NULL = date not recorded. (The year check catches a two-digit year typed on a computer.)
+  bought_on date check (bought_on is null or bought_on >= date '2000-01-01'),
   -- Where it was bought (a shop, a site, a person).
   source text,
   -- Everything paid, tax and shipping included. Whole cents.
@@ -53,7 +55,7 @@ create index purchase_copies_purchase_id_idx on public.purchase_copies (purchase
 create table public.expenses (
   id uuid primary key default gen_random_uuid(),
   owner_id uuid not null default auth.uid() references auth.users (id) on delete restrict,
-  spent_on date not null,
+  spent_on date not null check (spent_on >= date '2000-01-01'),
   description text not null check (length(btrim(description)) > 0),
   amount_cents integer not null check (amount_cents >= 0),
   note text,
@@ -94,14 +96,20 @@ $$;
 --   code          its code (only used when it is created).
 --   bought_on, source, total_cents, note
 --                 only the ones that are sent are written.
---   copies        [{ id, cost_cents }]: the copies ALREADY IN THE APP that this purchase
---                 covers, with what each cost. When sent, it is the whole list: a copy
---                 that was on the purchase and is no longer listed comes off it and its
---                 cost goes back to unknown.
+--   copies        [{ id, cost_cents }]: copies ALREADY IN THE APP to put on this purchase
+--                 (or already on it), with what each cost. Copies on the purchase that
+--                 are not named are left exactly as they are.
+--   remove_copy_ids
+--                 [id, ...]: copies to take off this purchase. Their cost goes back to
+--                 unknown. An id that is not on this purchase is ignored.
 --   new_copies    [{ id, code, release_id, figure_id, bucket, storage_location_id, status,
 --                 boxed, has_sleeve, has_coa, in_protector, cost_cents }]: copies bought
 --                 with this purchase that are not in the app yet. They are created and
 --                 put on the purchase. An id that already exists is not created twice.
+--
+-- A second save with the same new_id (a retry) may change amounts and add copies, but it
+-- is refused if it would leave out a copy the first save put on the purchase: the app
+-- must not quietly keep a copy on a purchase that the screen no longer shows.
 -- ---------------------------------------------------------------------------------------
 create or replace function public.save_purchase(payload jsonb)
 returns uuid
@@ -118,6 +126,7 @@ declare
   v_sum bigint;
   v_has_copies boolean;
   v_has_new boolean;
+  v_has_remove boolean;
 begin
   if uid is null then
     raise exception 'Not signed in.';
@@ -128,6 +137,10 @@ begin
 
   v_has_copies := payload ? 'copies';
   v_has_new := payload ? 'new_copies';
+  v_has_remove := payload ? 'remove_copy_ids';
+  if v_has_remove and jsonb_typeof(payload -> 'remove_copy_ids') <> 'array' then
+    raise exception 'The purchase is not in the expected shape.';
+  end if;
   if v_has_copies and jsonb_typeof(payload -> 'copies') <> 'array' then
     raise exception 'The purchase is not in the expected shape.';
   end if;
@@ -178,6 +191,21 @@ begin
     raise exception 'That purchase no longer exists.';
   end if;
 
+  -- A retry of a NEW purchase that already saved: it must name every copy that is on it.
+  if payload ? 'new_id' and not v_created and exists (
+    select 1 from public.purchase_copies pc
+    where pc.purchase_id = pid and pc.owner_id = uid
+      and not exists (
+        select 1 from jsonb_array_elements(
+          coalesce(case when v_has_copies then payload -> 'copies' end, '[]'::jsonb)
+          || coalesce(case when v_has_new then payload -> 'new_copies' end, '[]'::jsonb)
+        ) e
+        where jsonb_typeof(e) = 'object' and nullif(e ->> 'id', '')::uuid = pc.copy_id
+      )
+  ) then
+    raise exception 'This purchase was already saved a moment ago. Open it from Purchases to change which copies are on it.';
+  end if;
+
   if not v_created then
     update public.purchases p
     set bought_on = case when payload ? 'bought_on' then nullif(payload ->> 'bought_on', '')::date else p.bought_on end,
@@ -205,6 +233,19 @@ begin
     raise exception 'Every copy on a purchase needs a cost (0 is allowed).';
   end if;
 
+  -- Copies taken off the purchase: their cost goes back to unknown.
+  if v_has_remove then
+    with gone as (
+      delete from public.purchase_copies pc
+      using jsonb_array_elements_text(payload -> 'remove_copy_ids') r
+      where pc.copy_id = nullif(r, '')::uuid and pc.purchase_id = pid and pc.owner_id = uid
+      returning pc.copy_id
+    )
+    update public.copies c set cost_cents = null
+    from gone
+    where c.id = gone.copy_id and c.owner_id = uid and c.cost_cents is not null;
+  end if;
+
   if v_has_copies then
     if (select count(*) <> count(distinct e ->> 'id') from jsonb_array_elements(payload -> 'copies') e) then
       raise exception 'A copy is on this purchase twice.';
@@ -223,26 +264,22 @@ begin
       raise exception 'One of those copies is already on another purchase. Take it off that one first.';
     end if;
 
-    -- Copies that came off the purchase: their cost goes back to unknown. (Copies created
-    -- by this same save on an earlier try are in new_copies, and stay.)
-    with gone as (
-      delete from public.purchase_copies pc
-      where pc.purchase_id = pid and pc.owner_id = uid
-        and not exists (select 1 from jsonb_array_elements(payload -> 'copies') e where (e ->> 'id')::uuid = pc.copy_id)
-        and not exists (
-          select 1 from jsonb_array_elements(coalesce(case when v_has_new then payload -> 'new_copies' end, '[]'::jsonb)) n
-          where (n ->> 'id')::uuid = pc.copy_id
-        )
-      returning pc.copy_id
-    )
-    update public.copies c set cost_cents = null
-    from gone
-    where c.id = gone.copy_id and c.owner_id = uid;
-
     insert into public.purchase_copies (copy_id, purchase_id, owner_id)
     select (e ->> 'id')::uuid, pid, uid
     from jsonb_array_elements(payload -> 'copies') e
     on conflict (copy_id) do nothing;
+
+    -- Every copy named must now be on THIS purchase. (One that could not join, for a
+    -- reason this account cannot see, must not get a cost and a silent "saved".)
+    if exists (
+      select 1 from jsonb_array_elements(payload -> 'copies') e
+      where not exists (
+        select 1 from public.purchase_copies pc
+        where pc.copy_id = (e ->> 'id')::uuid and pc.purchase_id = pid and pc.owner_id = uid
+      )
+    ) then
+      raise exception 'One of those copies is already on another purchase. Take it off that one first.';
+    end if;
 
     update public.copies c
     set cost_cents = (e ->> 'cost_cents')::integer
@@ -294,6 +331,16 @@ begin
     join public.copies c on c.id = (e ->> 'id')::uuid and c.owner_id = uid
     on conflict (copy_id) do nothing;
 
+    if exists (
+      select 1 from jsonb_array_elements(payload -> 'new_copies') e
+      where not exists (
+        select 1 from public.purchase_copies pc
+        where pc.copy_id = (e ->> 'id')::uuid and pc.purchase_id = pid and pc.owner_id = uid
+      )
+    ) then
+      raise exception 'One of the new copies could not be added. Go back, open the purchase again and check it.';
+    end if;
+
     update public.copies c
     set cost_cents = (e ->> 'cost_cents')::integer
     from jsonb_array_elements(payload -> 'new_copies') e, public.purchase_copies pc
@@ -304,7 +351,7 @@ begin
 
   -- The copies may add up to less than the total (something on the receipt is not a
   -- copy in the app), never to more.
-  if v_has_copies or v_has_new or payload ? 'total_cents' then
+  if v_has_copies or v_has_new or v_has_remove or payload ? 'total_cents' then
     select p.total_cents into v_total from public.purchases p where p.id = pid;
     select coalesce(sum(c.cost_cents), 0) into v_sum
     from public.purchase_copies pc
