@@ -42,17 +42,17 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
  * "A new version is ready." Shown only when one is. Signed-in screens place it inside the
  * sticky title bar so the two move as one block; other screens place it at the top of the page.
  */
-export function UpdateBanner({ className = '' }: { className?: string }) {
+export function UpdateBanner({ className = '', wide = false }: { className?: string; wide?: boolean }) {
   const ready = useContext(UpdateContext)
   if (!ready) return null
   return (
     <div role="status" className={`bg-accent text-accent-ink ${className}`}>
-      <div className="px-safe mx-auto flex w-full max-w-3xl items-center gap-3 py-2">
+      <div className={`px-safe mx-auto flex w-full ${wide ? 'max-w-5xl' : 'max-w-3xl'} items-center gap-3 py-2`}>
         <p className="flex-1 text-sm font-semibold">A new version is ready.</p>
         <button
           type="button"
           onClick={() => window.location.reload()}
-          className="min-h-11 rounded-lg bg-accent-ink px-3 text-sm font-bold text-accent"
+          className="press-scale min-h-11 rounded-xl bg-accent-ink px-3.5 text-sm font-bold text-accent"
         >
           Update now
         </button>

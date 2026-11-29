@@ -34,7 +34,7 @@ export function SetNewPassword() {
       <FullScreenMessage>
         <div className="mb-6 flex flex-col items-center text-center">
           <Logo size={56} />
-          <h1 className="mt-4 text-2xl font-bold tracking-tight">Password saved</h1>
+          <h1 className="mt-4 text-display">Password saved</h1>
         </div>
         <Notice tone="good">
           Your new password is saved. If you use the app from your iPhone home screen, go back to it and sign in
@@ -51,7 +51,7 @@ export function SetNewPassword() {
     <FullScreenMessage>
       <div className="mb-8 flex flex-col items-center text-center">
         <Logo size={56} />
-        <h1 className="mt-4 text-2xl font-bold tracking-tight">Choose a new password</h1>
+        <h1 className="mt-4 text-display">Choose a new password</h1>
         <p className="mt-1 text-ink-2">Let your phone or computer suggest and save a strong one.</p>
       </div>
       <form onSubmit={save} className="space-y-4">

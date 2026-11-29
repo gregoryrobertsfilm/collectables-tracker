@@ -1,6 +1,10 @@
+import type { ReactNode } from 'react'
 import { Link } from 'react-router'
-import { Card } from '../components/ui'
+import { IconChevronRight, IconGear, IconHeart, IconSold, IconSync, IconTag } from '../components/icons'
+import { Card, PageHeader } from '../components/ui'
 import { useData } from '../data/store'
+
+type Row = { to: string; title: string; detail: string; icon: ReactNode }
 
 /**
  * Everything that does not have its own tab on the phone. Drawn even when the data could
@@ -9,33 +13,53 @@ import { useData } from '../data/store'
 export function More() {
   const { stats, status, db } = useData()
   const ready = status === 'ready'
-  const links: Array<[string, string, string]> = [
-    ['/sales', 'Sales', ready ? `${db.sales.length} recorded` : 'Everything sold, and refunds'],
-    ['/collections/greg', 'Collections', ready ? `Greg’s ${stats.gregs} · Kaitlyn’s ${stats.kaitlyns}` : 'Greg’s and Kaitlyn’s'],
-    ['/not-listed', 'Not listed', ready ? `${stats.forSaleNotListed} for-sale copies to list` : 'For-sale copies that aren’t on a listing'],
-    ['/import', 'Sync from a data file', 'Load an updated spreadsheet and check its counts against the app'],
-    ['/settings', 'Settings and account', 'Selling fees, reminders, sign out'],
+  const groups: Array<{ label: string; rows: Row[] }> = [
+    {
+      label: 'Selling',
+      rows: [
+        { to: '/sales', title: 'Sales', detail: ready ? `${db.sales.length} recorded` : 'Everything sold, and refunds', icon: <IconSold size={22} /> },
+        { to: '/not-listed', title: 'Not listed', detail: ready ? `${stats.forSaleNotListed} for-sale copies to list` : 'For-sale copies that aren’t on a listing', icon: <IconTag size={22} /> },
+      ],
+    },
+    {
+      label: 'Collection',
+      rows: [{ to: '/collections/greg', title: 'Collections', detail: ready ? `Greg’s ${stats.gregs} · Kaitlyn’s ${stats.kaitlyns}` : 'Greg’s and Kaitlyn’s', icon: <IconHeart size={22} /> }],
+    },
+    {
+      label: 'Data',
+      rows: [{ to: '/import', title: 'Sync from a data file', detail: 'Load an updated spreadsheet and check its counts against the app', icon: <IconSync size={22} /> }],
+    },
+    {
+      label: 'App',
+      rows: [{ to: '/settings', title: 'Settings and account', detail: 'Selling fees, reminders, sign out', icon: <IconGear size={22} /> }],
+    },
   ]
   return (
-    <div className="space-y-3">
-      <h1 className="text-2xl font-bold tracking-tight">More</h1>
-      <Card className="p-0!">
-        <ul className="divide-y divide-line">
-          {links.map(([to, title, detail]) => (
-            <li key={to}>
-              <Link to={to} className="flex min-h-14 items-center justify-between gap-3 px-4 py-3">
-                <span>
-                  <span className="block font-semibold">{title}</span>
-                  <span className="block text-sm text-ink-2">{detail}</span>
-                </span>
-                <span aria-hidden="true" className="text-ink-2">
-                  ›
-                </span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      </Card>
+    <div className="space-y-6">
+      <PageHeader title="More" />
+      {groups.map((group) => (
+        <section key={group.label} aria-labelledby={`more-${group.label.toLowerCase()}`} className="space-y-2">
+          <h2 id={`more-${group.label.toLowerCase()}`} className="eyebrow px-1">
+            {group.label}
+          </h2>
+          <Card className="overflow-hidden p-0!">
+            <ul className="divide-y divide-line">
+              {group.rows.map((row) => (
+                <li key={row.to}>
+                  <Link to={row.to} className="press flex min-h-14 items-center gap-3 px-4 py-3">
+                    <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-surface-2 text-ink-2">{row.icon}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-headline">{row.title}</span>
+                      <span className="block text-sm text-ink-2">{row.detail}</span>
+                    </span>
+                    <IconChevronRight size={20} className="text-ink-3" />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </Card>
+        </section>
+      ))}
     </div>
   )
 }

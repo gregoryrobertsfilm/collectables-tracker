@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 import { useAuth } from '../auth/auth-context'
 import { friendlyAuthError } from '../auth/messages'
-import { Button, Card, Notice } from '../components/ui'
+import { IconChevronRight, IconSync } from '../components/icons'
+import { Button, Card, Notice, PageHeader } from '../components/ui'
 import { supabase } from '../lib/supabase'
 import { SellingSettings } from './SellingSettings'
 
@@ -26,14 +27,14 @@ export function Settings() {
 
   return (
     <div className="space-y-4">
-      <h1 className="text-2xl font-bold tracking-tight">Settings</h1>
+      <PageHeader title="Settings" />
 
       <Card>
-        <h2 className="font-semibold">My account</h2>
-        <dl className="mt-3 space-y-3 text-sm">
+        <h2 className="text-headline">My account</h2>
+        <dl className="mt-3 space-y-3">
           <div>
-            <dt className="text-ink-3">Signed in as</dt>
-            <dd className="break-all text-base text-ink">{email ?? 'Unknown'}</dd>
+            <dt className="eyebrow">Signed in as</dt>
+            <dd className="mt-0.5 break-all text-base text-ink">{email ?? 'Unknown'}</dd>
           </div>
         </dl>
         {error ? (
@@ -57,12 +58,14 @@ export function Settings() {
 
       <SellingSettings />
 
-      <Card>
-        <h2 className="font-semibold">Your data</h2>
+      <Card className="overflow-hidden p-0!">
+        <h2 className="px-4 pt-4 text-headline">Your data</h2>
         <ul className="mt-2 divide-y divide-line">
           <li>
-            <Link to="/import" className="flex min-h-12 items-center justify-between font-medium text-accent">
-              Sync from a data file <span aria-hidden="true">›</span>
+            <Link to="/import" className="press flex min-h-14 items-center gap-3 px-4 py-3 font-semibold text-accent">
+              <IconSync size={22} />
+              <span className="flex-1">Sync from a data file</span>
+              <IconChevronRight size={20} className="text-ink-3" />
             </Link>
           </li>
         </ul>

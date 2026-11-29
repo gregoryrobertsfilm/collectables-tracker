@@ -3,17 +3,17 @@ import { Link } from 'react-router'
 import { useData } from '../data/store'
 import { filterFor, toQuery } from '../lib/catalogue/filter'
 import { type Tri } from '../lib/form-values'
+import { IconClose } from './icons'
+import { buttonClass, inputClass } from './ui'
 
 /** Form pieces shared by the copy editor, the figure page and the Add screen. */
-
-const BOX = 'block min-h-12 w-full rounded-xl border border-line bg-surface px-3 text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/30'
 
 export function Labeled({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
     <label className="block">
-      <span className="mb-1 block text-sm font-medium text-ink-2">{label}</span>
+      <span className="mb-1.5 block text-sm font-medium text-ink-2">{label}</span>
       {children}
-      {hint ? <span className="mt-1 block text-sm text-ink-3">{hint}</span> : null}
+      {hint ? <span className="mt-1.5 block text-sm text-ink-3">{hint}</span> : null}
     </label>
   )
 }
@@ -33,7 +33,7 @@ export function SelectBox({
 }) {
   return (
     <Labeled label={label} hint={hint}>
-      <select className={BOX} value={value} onChange={(e) => onChange(e.target.value)}>
+      <select className={inputClass} value={value} onChange={(e) => onChange(e.target.value)}>
         {options.map(([key, text]) => (
           <option key={key} value={key}>
             {text}
@@ -64,7 +64,7 @@ export function TextBox({
   return (
     <Labeled label={label} hint={hint}>
       <input
-        className={BOX}
+        className={inputClass}
         value={value}
         placeholder={placeholder}
         inputMode={inputMode}
@@ -116,7 +116,7 @@ export function StoragePicker({ value, onChange, label = 'Storage location' }: {
       {adding ? (
         <div className="mt-2">
           <input
-            className={BOX}
+            className={inputClass}
             value={value.newName ?? ''}
             placeholder="Name it, for example Bag 07"
             aria-label="New storage location name"
@@ -124,7 +124,7 @@ export function StoragePicker({ value, onChange, label = 'Storage location' }: {
             autoComplete="off"
             onChange={(e) => onChange({ id: null, newName: e.target.value })}
           />
-          <span className="mt-1 block text-sm text-ink-3">It is added to your list when you save.</span>
+          <span className="mt-1.5 block text-sm text-ink-3">It is added to your list when you save.</span>
         </div>
       ) : null}
     </div>
@@ -164,11 +164,12 @@ export function TagEditor({
 
   return (
     <div>
-      <p className="mb-1 text-sm font-medium text-ink-2">{label}</p>
-      <div className="flex flex-wrap items-center gap-1.5">
+      <p className="mb-1.5 text-sm font-medium text-ink-2">{label}</p>
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-3 py-1.5">
         {tags.map((tag) => (
-          <span key={tag} className="inline-flex min-h-11 items-center rounded-full bg-accent-soft text-sm font-medium text-accent">
-            <Link to={`/catalogue?${toQuery(filterFor('tag', tag))}`} className="inline-flex min-h-11 items-center pl-3 pr-1">
+          // The pill is drawn 32px tall; the link and the remove button inside it each answer a tap over 44px.
+          <span key={tag} className="inline-flex h-8 items-center rounded-full bg-accent-soft text-sm font-semibold text-accent">
+            <Link to={`/catalogue?${toQuery(filterFor('tag', tag))}`} className="inline-flex min-h-11 items-center pl-3 pr-0.5 active:opacity-70">
               {tag}
             </Link>
             <button
@@ -176,9 +177,9 @@ export function TagEditor({
               aria-label={`Remove tag ${tag}`}
               disabled={busy}
               onClick={() => run(() => onRemove(tag))}
-              className="grid size-11 place-items-center rounded-full text-base leading-none"
+              className="-ml-2 -mr-1.5 grid size-11 place-items-center rounded-full active:opacity-60 disabled:opacity-60"
             >
-              ×
+              <IconClose size={16} />
             </button>
           </span>
         ))}
@@ -197,7 +198,7 @@ export function TagEditor({
         }}
       >
         <input
-          className={BOX}
+          className={inputClass}
           value={name}
           list={listId}
           placeholder="Add a tag, such as horror"
@@ -211,11 +212,11 @@ export function TagEditor({
             <option key={tag.id} value={tag.name} />
           ))}
         </datalist>
-        <button type="submit" disabled={busy || name.trim() === ''} className="min-h-12 shrink-0 rounded-xl border border-line bg-surface px-4 font-semibold disabled:opacity-60">
+        <button type="submit" disabled={busy || name.trim() === ''} className={`${buttonClass('secondary')} shrink-0 disabled:cursor-not-allowed disabled:opacity-60`}>
           Add
         </button>
       </form>
-      {error ? <p className="mt-1 text-sm font-medium text-bad">{error}</p> : null}
+      {error ? <p className="mt-1.5 text-sm font-medium text-bad">{error}</p> : null}
     </div>
   )
 }

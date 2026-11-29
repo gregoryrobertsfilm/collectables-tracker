@@ -2,17 +2,31 @@ import { useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { Chip } from '../components/catalogue-ui'
 import { SelectBox, TextBox } from '../components/forms'
-import { Button, Card, Notice } from '../components/ui'
+import { IconChevronLeft, IconChevronRight } from '../components/icons'
+import { FigurePhoto, PhotoStack, PhotoTile } from '../components/Photo'
+import { Button, Card, inputClass, Notice, StickyBar } from '../components/ui'
 import { useData, type SaleFields, type SalePatch } from '../data/store'
-import type { SaleStatus } from '../data/types'
+import type { Copy, SaleStatus } from '../data/types'
 import { changedFields, moneyText, readMoney } from '../lib/form-values'
-import { entryLabel } from '../lib/catalogue/build'
+import { entryLabel, type Catalogue } from '../lib/catalogue/build'
 import { listingName } from '../lib/listings/check'
 import { formatCents, saleNet, saleProfit } from '../lib/money'
 import { saleRows, type SaleRow } from '../lib/sales/summary'
 import { SALE_STATUS_LABEL } from './Sales'
 
-const BOX = 'block min-h-12 w-full rounded-xl border border-line bg-surface px-3 text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/30'
+/** The catalogue entry a sold copy belongs to: its figure, or its release's sealed blind boxes. */
+function entryOf(catalogue: Catalogue, copy: Copy) {
+  return catalogue.byKey.get(copy.figure_id ?? `sealed:${copy.release_id}`)
+}
+
+/** The picture beside the title: the figure that sold, or the figures overlapped when it was a set or bundle. */
+function SoldPhotos({ row }: { row: SaleRow }) {
+  const { catalogue } = useData()
+  const keys = [...new Set(row.copies.map((copy) => copy.figure_id ?? `sealed:${copy.release_id}`))]
+  // A sealed box whose release no longer has an entry still shows as a box, not a question mark.
+  if (keys.length === 1 && row.copies[0].figure_id === null && !catalogue.byKey.has(keys[0])) return <PhotoTile path={null} title="" sealed size="sm" />
+  return <PhotoStack entries={keys.map((key) => catalogue.byKey.get(key))} size="sm" />
+}
 
 /** One sale: see it, correct it, move it along (shipped, complete), or refund it. Route: /sale/<id>. */
 export function SaleForm() {
@@ -23,7 +37,7 @@ export function SaleForm() {
   if (!row) {
     return (
       <Card>
-        <h1 className="text-xl font-bold">Sale not found</h1>
+        <h1 className="text-title">Sale not found</h1>
         <Link to="/sales" className="mt-2 inline-flex min-h-11 items-center font-semibold text-accent">
           Back to sales
         </Link>
@@ -162,35 +176,46 @@ function Form({ row }: { row: SaleRow }) {
 
   return (
     <div className="space-y-4">
-      <div>
-        <Link to={back} className="inline-flex min-h-11 items-center text-sm font-semibold text-accent">
-          ‹ Back
+      <header>
+        <Link to={back} className="-ml-1 inline-flex min-h-11 items-center gap-0.5 text-sm font-semibold text-accent">
+          <IconChevronLeft size={18} />
+          Back
         </Link>
-        <h1 className="text-2xl font-bold tracking-tight">{row.name}</h1>
-        <div className="mt-1 flex flex-wrap items-center gap-1.5">
-          <Chip tone={refunded ? 'bad' : s.status === 'to_ship' ? 'accent' : undefined}>{SALE_STATUS_LABEL[s.status]}</Chip>
-          <span className="text-ink-2">
-            {s.code ? `${s.code} · ` : ''}
-            {row.platform}
-          </span>
+        <div className="flex items-start gap-3">
+          <SoldPhotos row={row} />
+          <div className="min-w-0 flex-1">
+            <p className="eyebrow">Sale</p>
+            <h1 className="text-title">{row.name}</h1>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <Chip tone={refunded ? 'bad' : s.status === 'to_ship' ? 'accent' : undefined}>{SALE_STATUS_LABEL[s.status]}</Chip>
+              <span className="text-sm text-ink-2">
+                {s.code ? `${s.code} · ` : ''}
+                {row.platform}
+              </span>
+            </div>
+          </div>
         </div>
-        {s.needs_review ? <p className="mt-1 text-ink-2">This sale came from a screenshot with only the price. Add what you know; saving marks it as checked.</p> : null}
-      </div>
+        {s.needs_review ? <p className="mt-2 text-ink-2">This sale came from a screenshot with only the price. Add what you know; saving marks it as checked.</p> : null}
+      </header>
       {changedElsewhere ? (
         <Notice tone="info">This sale was changed on your other device while this screen was open. Only what you change here will be saved. Go back and open it again to see the latest.</Notice>
       ) : null}
       {refunded ? <Notice tone="info">This sale was refunded. It stays here as history and counts for nothing in your totals.</Notice> : null}
 
       <Card className="space-y-2">
-        <h2 className="font-semibold">What sold</h2>
-        <ul className="divide-y divide-line">
+        <h2 className="text-headline">What sold</h2>
+        <ul className="-mx-4 divide-y divide-line">
           {row.copies.map((copy) => {
             const entry = copy.figure_id ? catalogue.byKey.get(copy.figure_id) : undefined
             return (
               <li key={copy.id}>
-                <Link to={entry ? `/figure/${encodeURIComponent(entry.key)}` : '/catalogue'} className="flex min-h-11 items-center justify-between gap-3 py-2">
-                  <span className="font-medium">{entry ? entryLabel(entry) : 'Sealed blind box'}</span>
-                  <span className="text-sm text-ink-2">{copy.code?.startsWith('SOLD-') ? 'Sold before the app' : (copy.code ?? '')}</span>
+                <Link to={entry ? `/figure/${encodeURIComponent(entry.key)}` : '/catalogue'} className="press flex min-h-14 items-center gap-3 px-4 py-2">
+                  {copy.figure_id === null && !entryOf(catalogue, copy) ? <PhotoTile path={null} title="" sealed size="xs" /> : <FigurePhoto entry={entryOf(catalogue, copy)} size="xs" />}
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-semibold">{entry ? entryLabel(entry) : 'Sealed blind box'}</span>
+                    <span className="block text-sm text-ink-2">{copy.code?.startsWith('SOLD-') ? 'Sold before the app' : (copy.code ?? '')}</span>
+                  </span>
+                  <IconChevronRight size={18} className="text-ink-3" />
                 </Link>
               </li>
             )
@@ -212,7 +237,7 @@ function Form({ row }: { row: SaleRow }) {
       </Card>
 
       <Card className="space-y-3">
-        <h2 className="font-semibold">The money</h2>
+        <h2 className="text-headline">The money</h2>
         <div className="grid grid-cols-2 gap-3">
           <TextBox label="Sale price" value={price} onChange={setPrice} inputMode="decimal" placeholder="0.00" />
           <TextBox label="Shipping buyer paid" value={shipping} onChange={setShipping} inputMode="decimal" placeholder="Not known" />
@@ -220,19 +245,28 @@ function Form({ row }: { row: SaleRow }) {
           <TextBox label="Label cost" value={label} onChange={setLabel} inputMode="decimal" placeholder="Not known" />
         </div>
         <TextBox label="Other cost" value={other} onChange={setOther} inputMode="decimal" placeholder="Optional" />
-        <p className="text-base font-semibold" role="status">
-          {net === null ? 'Net: check the amounts above' : `Net ${formatCents(net)}`}
-          {net !== null ? <span className="font-normal text-ink-2"> · {profit === null ? 'cost unknown' : `profit ${formatCents(profit)}`}</span> : null}
+        <p className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 rounded-xl bg-surface-2 px-3.5 py-3" role="status">
+          {net === null ? (
+            <span className="font-semibold">Net: check the amounts above</span>
+          ) : (
+            <>
+              <span className="flex items-baseline gap-2">
+                <span className="eyebrow">Net</span>
+                <span className="text-stat tabular-nums">{formatCents(net)}</span>
+              </span>
+              <span className="tabular-nums text-ink-2">{profit === null ? 'cost unknown' : `profit ${formatCents(profit)}`}</span>
+            </>
+          )}
         </p>
         <p className="text-sm text-ink-3">Net = sale price + shipping the buyer paid − fee − label cost − other cost. A blank counts as nothing.</p>
       </Card>
 
       <Card className="space-y-3">
-        <h2 className="font-semibold">Details</h2>
+        <h2 className="text-headline">Details</h2>
         <SelectBox label="Sold on" value={platform} onChange={setPlatform} options={platforms.map((p): [string, string] => [p.id, p.name])} />
         <label className="block">
           <span className="mb-1 block text-sm font-medium text-ink-2">Date sold</span>
-          <input type="date" className={BOX} value={soldOn} onChange={(e) => setSoldOn(e.target.value)} />
+          <input type="date" className={inputClass} value={soldOn} onChange={(e) => setSoldOn(e.target.value)} />
         </label>
         {refunded ? null : (
           <SelectBox
@@ -251,19 +285,34 @@ function Form({ row }: { row: SaleRow }) {
         <TextBox label="Note" value={note} onChange={setNote} placeholder="Optional" />
       </Card>
 
-      {error ? <Notice tone="bad">{error}</Notice> : null}
-      <div className="flex flex-col gap-2">
-        {!refunded && s.status === 'to_ship' && status === 'to_ship' ? (
-          <Button busy={busy === 'save'} disabled={busy !== null} onClick={() => save('shipped')}>
-            Mark shipped
-          </Button>
+      {/* The main actions stay in thumb reach; a problem shows right above them, so it is never off screen. */}
+      <StickyBar>
+        {error ? (
+          <div className="mb-2">
+            <Notice tone="bad">{error}</Notice>
+          </div>
         ) : null}
-        <Button variant={!refunded && s.status === 'to_ship' && status === 'to_ship' ? 'secondary' : 'primary'} busy={busy === 'save'} disabled={busy !== null} onClick={() => save(refunded ? 'refunded' : status)}>
-          Save changes
-        </Button>
+        <div className="flex gap-2">
+          {!refunded && s.status === 'to_ship' && status === 'to_ship' ? (
+            <Button busy={busy === 'save'} disabled={busy !== null} onClick={() => save('shipped')} className="flex-1 px-2!">
+              Mark shipped
+            </Button>
+          ) : null}
+          <Button
+            variant={!refunded && s.status === 'to_ship' && status === 'to_ship' ? 'secondary' : 'primary'}
+            busy={busy === 'save'}
+            disabled={busy !== null}
+            onClick={() => save(refunded ? 'refunded' : status)}
+            className="flex-1 px-2!"
+          >
+            Save changes
+          </Button>
+        </div>
+      </StickyBar>
+      <div className="flex flex-col gap-2">
         {refunded ? null : confirmRefund ? (
           <Card className="space-y-2">
-            <p className="font-semibold">Refund this sale?</p>
+            <p className="text-headline">Refund this sale?</p>
             <p className="text-sm text-ink-2">
               The sale stays in the log marked Refunded and stops counting in your totals. {row.copies.length === 1 ? 'The copy goes' : 'The copies go'} back in stock as For
               sale, not listed, and any take-down task from this sale is ticked off. A refund can’t be undone; if it sells again, mark it sold again.

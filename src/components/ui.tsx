@@ -106,7 +106,7 @@ export function Card({ children, className = '' }: { children: ReactNode; classN
 export function PageHeader({ title, overline, right, children }: { title: ReactNode; overline?: ReactNode; right?: ReactNode; children?: ReactNode }) {
   return (
     <header>
-      {overline ? <p className="overline">{overline}</p> : null}
+      {overline ? <p className="eyebrow">{overline}</p> : null}
       <div className="flex items-end justify-between gap-3">
         <h1 className="text-display">{title}</h1>
         {right ? <div className="shrink-0 pb-1 text-sm text-ink-2">{right}</div> : null}

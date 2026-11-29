@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react'
-import { Link, useSearchParams } from 'react-router'
+import { useSearchParams } from 'react-router'
 import { VariantChip } from '../components/catalogue-ui'
+import { IconChevronLeft, IconChevronRight } from '../components/icons'
+import { FigurePhoto } from '../components/Photo'
 import { resolveStorage } from '../lib/catalogue/copies'
 import { SelectBox, StoragePicker, TextBox, TriBox, type StorageChoice } from '../components/forms'
 import { fromTri, readMoney, type Tri } from '../lib/form-values'
-import { Button, Card, Notice } from '../components/ui'
+import { Button, Card, LinkButton, Notice, PageHeader, StickyBar } from '../components/ui'
 import { useData } from '../data/store'
 import { BUCKET_LABEL, BUCKETS, type Bucket, type CopyStatus, type Release } from '../data/types'
 import { figureLabel, sealedKey } from '../lib/catalogue/build'
@@ -55,27 +57,28 @@ export function AddCopies() {
 
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Add copies</h1>
-        <p className="mt-1 text-ink-2">Find the figure first. If it’s a release you’ve never had, add it as new.</p>
-      </div>
+      <PageHeader title="Add copies">
+        <p>Find the figure first. If it’s a release you’ve never had, add it as new.</p>
+      </PageHeader>
       <Card>
         <TextBox label="Which figure?" value={search} onChange={setSearch} placeholder="Type a name, license or release" />
         {search.trim() !== '' && results.length === 0 ? <p className="mt-2 text-ink-2">Nothing in your catalogue matches that.</p> : null}
         {results.length > 0 ? (
-          <ul className="mt-2 divide-y divide-line">
+          <ul className="-mx-4 mt-3 divide-y divide-line border-t border-line">
             {results.map(({ entry }) => (
               <li key={entry.key}>
                 <button
                   type="button"
                   onClick={() => setParams(`release=${encodeURIComponent(entry.release.id)}&figure=${encodeURIComponent(entry.key)}`)}
-                  className="flex min-h-12 w-full items-center justify-between gap-3 py-2 text-left"
+                  className="press flex min-h-14 w-full items-center gap-3 px-4 py-2.5 text-left"
                 >
-                  <span>
-                    <span className="font-medium">{entry.title}</span> <VariantChip variant={entry.variant} />
+                  <FigurePhoto entry={entry} size="xs" />
+                  <span className="min-w-0 flex-1">
+                    <span className="text-headline">{entry.title}</span> <VariantChip variant={entry.variant} />
                     <span className="block text-sm text-ink-2">{entry.release.name}</span>
                   </span>
                   <span className="shrink-0 text-sm text-ink-3">{entry.counts.owned} owned</span>
+                  <IconChevronRight size={20} className="text-ink-3" />
                 </button>
               </li>
             ))}
@@ -83,7 +86,7 @@ export function AddCopies() {
         ) : null}
       </Card>
       <Card>
-        <h2 className="font-semibold">Not in your catalogue yet?</h2>
+        <h2 className="text-headline">Not in your catalogue yet?</h2>
         <p className="mt-1 text-ink-2">Add the release once, with its Hero and Chase. Then add your copies.</p>
         <Button className="mt-3" variant="secondary" onClick={() => setCreating(true)}>
           Add a new release
@@ -176,17 +179,12 @@ function CopyForm({ release, start, onPickAnother }: { release: Release; start: 
   if (added) {
     return (
       <div className="space-y-4">
-        <h1 className="text-2xl font-bold tracking-tight">Added</h1>
+        <PageHeader title="Added" />
         <Notice tone="good">
           Added {added.count} {added.count === 1 ? 'copy' : 'copies'} of {added.label}.
         </Notice>
         <div className="flex flex-col gap-2">
-          <Link
-            to={`/figure/${encodeURIComponent(added.key)}`}
-            className="inline-flex min-h-12 items-center justify-center rounded-xl bg-accent px-4 text-base font-semibold text-accent-ink"
-          >
-            See {added.count === 1 ? 'it' : 'them'}
-          </Link>
+          <LinkButton to={`/figure/${encodeURIComponent(added.key)}`}>See {added.count === 1 ? 'it' : 'them'}</LinkButton>
           <Button
             variant="secondary"
             onClick={() => {
@@ -209,11 +207,13 @@ function CopyForm({ release, start, onPickAnother }: { release: Release; start: 
   return (
     <div className="space-y-4">
       <div>
-        <button type="button" onClick={onPickAnother} className="inline-flex min-h-11 items-center text-sm font-semibold text-accent">
-          ‹ Pick a different figure
+        <button type="button" onClick={onPickAnother} className="press-scale -ml-1 inline-flex min-h-11 items-center gap-0.5 text-sm font-semibold text-accent">
+          <IconChevronLeft size={18} />
+          Pick a different figure
         </button>
-        <h1 className="text-2xl font-bold tracking-tight">Add copies</h1>
-        <p className="mt-1 text-ink-2">{release.name}</p>
+        <PageHeader title="Add copies">
+          <p>{release.name}</p>
+        </PageHeader>
       </div>
 
       <Card className="space-y-3">
@@ -262,11 +262,17 @@ function CopyForm({ release, start, onPickAnother }: { release: Release; start: 
         />
         <TextBox label="Condition note" value={note} onChange={setNote} placeholder="Optional" />
         <TextBox label="Cost paid, each" value={cost} onChange={setCost} inputMode="decimal" placeholder="Leave blank if unknown" hint="Blank means unknown. It never counts as zero." />
-        {error ? <Notice tone="bad">{error}</Notice> : null}
-        <Button busy={busy} onClick={save} className="w-full">
-          Add {/^\d+$/.test(quantity.trim()) && Number(quantity) > 1 ? `${Number(quantity)} copies` : 'copy'}
-        </Button>
       </Card>
+
+      {/* The main action stays in thumb reach while the form scrolls; any problem shows right above it. */}
+      <StickyBar>
+        <div className="space-y-2">
+          {error ? <Notice tone="bad">{error}</Notice> : null}
+          <Button busy={busy} onClick={save} className="w-full">
+            Add {/^\d+$/.test(quantity.trim()) && Number(quantity) > 1 ? `${Number(quantity)} copies` : 'copy'}
+          </Button>
+        </div>
+      </StickyBar>
     </div>
   )
 }
@@ -333,11 +339,13 @@ function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; onCreat
   return (
     <div className="space-y-4">
       <div>
-        <button type="button" onClick={onCancel} className="inline-flex min-h-11 items-center text-sm font-semibold text-accent">
-          ‹ Back
+        <button type="button" onClick={onCancel} className="press-scale -ml-1 inline-flex min-h-11 items-center gap-0.5 text-sm font-semibold text-accent">
+          <IconChevronLeft size={18} />
+          Back
         </button>
-        <h1 className="text-2xl font-bold tracking-tight">Add a new release</h1>
-        <p className="mt-1 text-ink-2">One product, with its Hero and its Chase. You’ll add your copies next.</p>
+        <PageHeader title="Add a new release">
+          <p>One product, with its Hero and its Chase. You’ll add your copies next.</p>
+        </PageHeader>
       </div>
       <Card className="space-y-3">
         {brands.length > 1 ? <SelectBox label="Brand" value={brand} onChange={setBrand} options={brands.map((b): [string, string] => [b.id, b.name])} /> : null}
@@ -349,7 +357,7 @@ function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; onCreat
         <TextBox label="Link to the maker’s page" value={url} onChange={setUrl} inputMode="url" placeholder="Optional" />
       </Card>
       <Card className="space-y-3">
-        <h2 className="font-semibold">Figures in this release</h2>
+        <h2 className="text-headline">Figures in this release</h2>
         <p className="text-sm text-ink-2">Leave a name blank to skip that figure. You can add the other one later, from “Add copies”.</p>
         {figures.map((figure, index) => (
           <div key={index} className="grid grid-cols-[1fr_8.5rem] gap-2">
@@ -366,11 +374,16 @@ function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; onCreat
             />
           </div>
         ))}
-        {error ? <Notice tone="bad">{error}</Notice> : null}
-        <Button busy={busy} onClick={save} className="w-full">
-          Add this release
-        </Button>
       </Card>
+
+      <StickyBar>
+        <div className="space-y-2">
+          {error ? <Notice tone="bad">{error}</Notice> : null}
+          <Button busy={busy} onClick={save} className="w-full">
+            Add this release
+          </Button>
+        </div>
+      </StickyBar>
     </div>
   )
 }

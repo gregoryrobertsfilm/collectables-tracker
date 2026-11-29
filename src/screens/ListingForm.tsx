@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { Chip, VariantChip } from '../components/catalogue-ui'
-import { SelectBox, TextBox } from '../components/forms'
-import { Button, Card, Notice } from '../components/ui'
+import { Labeled, SelectBox, TextBox } from '../components/forms'
+import { IconChevronLeft, IconClose, IconExternal } from '../components/icons'
+import { FigurePhoto } from '../components/Photo'
+import { Button, Card, LinkButton, Notice, PageHeader, StickyBar, inputClass } from '../components/ui'
 import { useData, type ListingFields } from '../data/store'
 import { BUCKET_SHORT, type ListingStatus } from '../data/types'
 import { entryLabel, type ListingView } from '../lib/catalogue/build'
@@ -14,7 +16,8 @@ import { formatCentsOrUnknown } from '../lib/money'
 
 const NEW_SITE = '__new_site__'
 type SameCopy = { listingId: string; copyId: string; added: boolean }
-const BOX = 'block min-h-12 w-full rounded-xl border border-line bg-surface px-3 text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/30'
+/** The smaller buttons beside the main one in the bottom bar: still 44px tall, sharing the width. */
+const SMALL = 'min-h-11! px-2! py-1.5 text-center text-sm!'
 
 /** Create a listing, or change one. Route: /listing/new (optionally ?figure=<id>) or /listing/<id>. */
 export function ListingForm() {
@@ -25,11 +28,11 @@ export function ListingForm() {
   if (id && !existing) {
     return (
       <Card>
-        <h1 className="text-xl font-bold">Listing not found</h1>
+        <h1 className="text-title">Listing not found</h1>
         <p className="mt-1 text-ink-2">It may have been a draft that was removed.</p>
-        <Link to="/listings" className="mt-2 inline-flex min-h-11 items-center font-semibold text-accent">
+        <LinkButton variant="secondary" to="/listings" className="mt-3">
           Back to listings
-        </Link>
+        </LinkButton>
       </Card>
     )
   }
@@ -266,14 +269,15 @@ function Form({ existing }: { existing: ListingView | undefined }) {
   return (
     <div className="space-y-4">
       <div>
-        <Link to={back} className="inline-flex min-h-11 items-center text-sm font-semibold text-accent">
-          ‹ Back
+        <Link to={back} className="-ml-1 inline-flex min-h-11 items-center gap-0.5 text-sm font-semibold text-accent">
+          <IconChevronLeft size={18} />
+          Back
         </Link>
-        <h1 className="text-2xl font-bold tracking-tight">{l ? 'Edit listing' : 'Create listing'}</h1>
-        {l?.needs_review ? <p className="mt-1 text-ink-2">This one came from a screenshot. Saving it marks it as checked.</p> : null}
+        <PageHeader title={l ? 'Edit listing' : 'Create listing'}>{l?.needs_review ? <p>This one came from a screenshot. Saving it marks it as checked.</p> : null}</PageHeader>
         {existing && listingLink(existing) ? (
-          <a href={listingLink(existing) ?? undefined} target="_blank" rel="noreferrer noopener" className="inline-flex min-h-11 items-center font-semibold text-accent underline">
-            Open it on {existing.platform} ↗
+          <a href={listingLink(existing) ?? undefined} target="_blank" rel="noreferrer noopener" className="inline-flex min-h-11 items-center gap-1.5 font-semibold text-accent active:opacity-70">
+            Open it on {existing.platform}
+            <IconExternal size={18} />
           </a>
         ) : null}
       </div>
@@ -282,7 +286,7 @@ function Form({ existing }: { existing: ListingView | undefined }) {
       ) : null}
 
       <Card className="space-y-3">
-        <h2 className="font-semibold">Where and what</h2>
+        <h2 className="eyebrow">Where and what</h2>
         <SelectBox
           label="Which site?"
           value={platform}
@@ -295,13 +299,19 @@ function Form({ existing }: { existing: ListingView | undefined }) {
           {figureIds.map((figureId) => {
             const entry = catalogue.byKey.get(figureId)
             return (
-              <li key={figureId} className="flex items-center justify-between gap-2 rounded-xl bg-surface-2 px-3 py-2">
-                <span className="min-w-0">
-                  <span className="font-medium">{entry ? entry.title : 'Unknown figure'}</span> {entry ? <VariantChip variant={entry.variant} /> : null}
+              <li key={figureId} className="flex items-center gap-3 rounded-xl bg-surface-2 py-1.5 pl-1.5">
+                <FigurePhoto entry={entry} size="xs" />
+                <span className="min-w-0 flex-1">
+                  <span className="font-semibold">{entry ? entry.title : 'Unknown figure'}</span> {entry ? <VariantChip variant={entry.variant} /> : null}
                   <span className="block truncate text-sm text-ink-2">{entry?.release.name}</span>
                 </span>
-                <button type="button" onClick={() => removeFigure(figureId)} aria-label={`Take ${entry ? entryLabel(entry) : 'this figure'} off the listing`} className="grid size-11 shrink-0 place-items-center text-lg text-ink-2">
-                  ×
+                <button
+                  type="button"
+                  onClick={() => removeFigure(figureId)}
+                  aria-label={`Take ${entry ? entryLabel(entry) : 'this figure'} off the listing`}
+                  className="press-scale grid size-11 shrink-0 place-items-center rounded-full text-ink-2 active:text-ink"
+                >
+                  <IconClose size={20} />
                 </button>
               </li>
             )
@@ -323,13 +333,14 @@ function Form({ existing }: { existing: ListingView | undefined }) {
                     setFigureIds((ids) => [...ids, entry.key])
                     setSearch('')
                   }}
-                  className="flex min-h-12 w-full items-center justify-between gap-3 py-2 text-left"
+                  className="press -mx-2 flex min-h-12 w-[calc(100%+1rem)] items-center gap-3 rounded-xl px-2 py-2 text-left"
                 >
-                  <span>
-                    <span className="font-medium">{entry.title}</span> <VariantChip variant={entry.variant} />
-                    <span className="block text-sm text-ink-2">{entry.release.name}</span>
+                  <FigurePhoto entry={entry} size="xs" />
+                  <span className="min-w-0 flex-1">
+                    <span className="font-semibold">{entry.title}</span> <VariantChip variant={entry.variant} />
+                    <span className="block truncate text-sm text-ink-2">{entry.release.name}</span>
                   </span>
-                  <span className="shrink-0 text-sm text-ink-2">{entry.counts.for_sale} for sale</span>
+                  <span className="shrink-0 text-sm text-ink-2 tabular-nums">{entry.counts.for_sale} for sale</span>
                 </button>
               </li>
             ))}
@@ -341,7 +352,7 @@ function Form({ existing }: { existing: ListingView | undefined }) {
       {/* The double-listing check: always visible once a figure is chosen. */}
       {checks.length > 0 ? (
         <Card className="space-y-2">
-          <h2 className="font-semibold">Already listed?</h2>
+          <h2 className="eyebrow">Already listed?</h2>
           <ul className="space-y-1 text-sm text-ink-2">
             {checks.map((check) => (
               <li key={check.entry.key}>{check.line}</li>
@@ -367,7 +378,7 @@ function Form({ existing }: { existing: ListingView | undefined }) {
                 const copyId = on ? linked.copyId : other.copyId
                 const code = db.copies.find((copy) => copy.id === copyId)?.code
                 return (
-                  <label key={key} className="flex min-h-11 items-start gap-3 py-1">
+                  <label key={key} className="flex min-h-11 items-start gap-3 rounded-xl bg-surface-2 p-3">
                     <input
                       type="checkbox"
                       className="mt-0.5 size-5 shrink-0 accent-[var(--color-accent)]"
@@ -391,7 +402,7 @@ function Form({ existing }: { existing: ListingView | undefined }) {
       ) : null}
 
       <Card className="space-y-3">
-        <h2 className="font-semibold">The listing</h2>
+        <h2 className="eyebrow">The listing</h2>
         <SelectBox label="Status" value={status} onChange={(v) => changeStatus(v as ListingStatus)} options={statusOptions} />
         <div className="grid grid-cols-2 gap-3">
           <TextBox label="List price" value={price} onChange={setPrice} inputMode="decimal" placeholder="0.00" />
@@ -405,10 +416,9 @@ function Form({ existing }: { existing: ListingView | undefined }) {
           hint={figureIds.length > 1 ? 'A set takes one copy of each figure.' : 'More than 1 for a multi-quantity listing.'}
         />
         {status === 'draft' ? null : (
-          <label className="block">
-            <span className="mb-1 block text-sm font-medium text-ink-2">Date listed</span>
-            <input type="date" className={BOX} value={listedOn} onChange={(e) => setListedOn(e.target.value)} />
-          </label>
+          <Labeled label="Date listed">
+            <input type="date" className={inputClass} value={listedOn} onChange={(e) => setListedOn(e.target.value)} />
+          </Labeled>
         )}
         <TextBox label="Listing title" value={title} onChange={setTitle} placeholder="Optional" />
         <TextBox label="Listing number" value={externalId} onChange={setExternalId} placeholder="Optional" hint="The site’s own number for it, such as the eBay item ID." />
@@ -417,17 +427,16 @@ function Form({ existing }: { existing: ListingView | undefined }) {
       </Card>
 
       <Card className="space-y-3">
-        <h2 className="font-semibold">Reminder</h2>
+        <h2 className="eyebrow">Reminder</h2>
         <p className="text-sm text-ink-2">Optional. The reminder shows on Home when its date arrives.</p>
-        <label className="block">
-          <span className="mb-1 block text-sm font-medium text-ink-2">Remind me on</span>
-          <input type="date" className={BOX} value={reminderOn} onChange={(e) => setReminderOn(e.target.value)} />
-        </label>
+        <Labeled label="Remind me on">
+          <input type="date" className={inputClass} value={reminderOn} onChange={(e) => setReminderOn(e.target.value)} />
+        </Labeled>
         <TextBox label="About what?" value={reminderNote} onChange={setReminderNote} placeholder="For example: drop the price" />
       </Card>
 
       <Card className="space-y-3">
-        <h2 className="font-semibold">Which copy?</h2>
+        <h2 className="eyebrow">Which copy?</h2>
         <p className="text-sm text-ink-2">
           Usually it doesn’t matter which copy ships, so leave this alone. Choose a copy only when it does: a copy with a flaw, or the very same copy
           listed on two sites.
@@ -444,41 +453,43 @@ function Form({ existing }: { existing: ListingView | undefined }) {
             )
             return (
               <fieldset key={figureId}>
-                <legend className="text-sm font-medium text-ink-2">{entry ? entryLabel(entry) : 'Unknown figure'}</legend>
+                <legend className="text-sm font-semibold text-ink-2">{entry ? entryLabel(entry) : 'Unknown figure'}</legend>
                 {forSale.length === 0 ? <p className="text-sm text-ink-2">No for-sale copies.</p> : null}
-                {forSale.map((view) => {
-                  const elsewhere = [...new Set(view.attachedTo.filter((a) => a.listing.id !== l?.id).map((a) => a.platform))]
-                  return (
-                    <label key={view.copy.id} className="flex min-h-11 items-center gap-3">
-                      <input
-                        type="checkbox"
-                        className="size-5 shrink-0 accent-[var(--color-accent)]"
-                        checked={copyIds.includes(view.copy.id)}
-                        onChange={(e) => setCopyIds((ids) => (e.target.checked ? [...ids, view.copy.id] : ids.filter((x) => x !== view.copy.id)))}
-                      />
-                      <span className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-medium">{view.copy.code ?? 'Copy'}</span>
-                        <Chip>{view.storage ?? 'No storage set'}</Chip>
-                        {view.copy.flaw ? <Chip tone="bad">Flaw</Chip> : null}
-                        {view.copy.status === 'sold' || view.copy.status === 'shipped' ? (
-                          <Chip tone="bad">Sold</Chip>
-                        ) : view.copy.bucket !== 'for_sale' ? (
-                          <Chip tone="bad">{BUCKET_SHORT[view.copy.bucket]}, not for sale</Chip>
-                        ) : null}
-                        {elsewhere.map((name) => (
-                          <Chip key={name} tone="good">
-                            Also on {name}
-                          </Chip>
-                        ))}
-                      </span>
-                    </label>
-                  )
-                })}
+                <div className="mt-1 divide-y divide-line">
+                  {forSale.map((view) => {
+                    const elsewhere = [...new Set(view.attachedTo.filter((a) => a.listing.id !== l?.id).map((a) => a.platform))]
+                    return (
+                      <label key={view.copy.id} className="flex min-h-12 items-center gap-3 py-2">
+                        <input
+                          type="checkbox"
+                          className="size-5 shrink-0 accent-[var(--color-accent)]"
+                          checked={copyIds.includes(view.copy.id)}
+                          onChange={(e) => setCopyIds((ids) => (e.target.checked ? [...ids, view.copy.id] : ids.filter((x) => x !== view.copy.id)))}
+                        />
+                        <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <span className="font-semibold tabular-nums">{view.copy.code ?? 'Copy'}</span>
+                          <Chip>{view.storage ?? 'No storage set'}</Chip>
+                          {view.copy.flaw ? <Chip tone="bad">Flaw</Chip> : null}
+                          {view.copy.status === 'sold' || view.copy.status === 'shipped' ? (
+                            <Chip tone="bad">Sold</Chip>
+                          ) : view.copy.bucket !== 'for_sale' ? (
+                            <Chip tone="bad">{BUCKET_SHORT[view.copy.bucket]}, not for sale</Chip>
+                          ) : null}
+                          {elsewhere.map((name) => (
+                            <Chip key={name} tone="good">
+                              Also on {name}
+                            </Chip>
+                          ))}
+                        </span>
+                      </label>
+                    )
+                  })}
+                </div>
               </fieldset>
             )
           })
         ) : (
-          <Button variant="secondary" onClick={() => setPickCopies(true)} disabled={figureIds.length === 0}>
+          <Button variant="secondary" className="w-full" onClick={() => setPickCopies(true)} disabled={figureIds.length === 0}>
             Choose a particular copy
           </Button>
         )}
@@ -490,43 +501,47 @@ function Form({ existing }: { existing: ListingView | undefined }) {
           {warning}
         </Notice>
       ))}
-      {error ? <Notice tone="bad">{error}</Notice> : null}
-      <div className="flex flex-col gap-2">
-        <Button busy={busy} onClick={() => save()}>
-          {warnings.length > 0 ? 'Save anyway' : l ? 'Save changes' : status === 'draft' ? 'Save draft' : 'Save listing'}
-        </Button>
-        {l && l.status === 'live' && status === 'live' ? (
-          <Link to={`/sell?listing=${encodeURIComponent(l.id)}`} className="inline-flex min-h-12 items-center justify-center rounded-xl border border-line bg-surface px-4 text-base font-semibold">
-            It sold: mark sold
-          </Link>
-        ) : null}
-        {l && l.status === 'live' && status === 'live' ? (
-          <Button variant="secondary" disabled={busy} onClick={() => save('ended')}>
-            End this listing
+      {/* The main action stays in thumb reach while the form scrolls. A problem with saving shows
+          inside the bar, right above the button, so it is seen wherever the form is scrolled to. */}
+      <StickyBar>
+        <div className="flex flex-col gap-2">
+          {error ? <Notice tone="bad">{error}</Notice> : null}
+          <Button busy={busy} className="w-full" onClick={() => save()}>
+            {warnings.length > 0 ? 'Save anyway' : l ? 'Save changes' : status === 'draft' ? 'Save draft' : 'Save listing'}
           </Button>
-        ) : null}
-        {l && l.status === 'ended' && status === 'ended' ? (
-          <Button variant="secondary" disabled={busy} onClick={reopen}>
-            Make it live again
-          </Button>
-        ) : null}
-        {l && l.status === 'draft' ? (
-          confirmRemove ? (
-            <div className="flex flex-wrap gap-2">
-              <Button variant="secondary" busy={busy} onClick={removeDraft}>
-                Yes, remove this draft
-              </Button>
-              <Button variant="quiet" disabled={busy} onClick={() => setConfirmRemove(false)}>
-                Keep it
+          {l && l.status === 'live' && status === 'live' ? (
+            <div className="flex gap-2">
+              <LinkButton variant="secondary" to={`/sell?listing=${encodeURIComponent(l.id)}`} className={`flex-1 ${SMALL}`}>
+                It sold: mark sold
+              </LinkButton>
+              <Button variant="secondary" className={`flex-1 ${SMALL}`} disabled={busy} onClick={() => save('ended')}>
+                End this listing
               </Button>
             </div>
-          ) : (
-            <Button variant="quiet" disabled={busy} onClick={() => setConfirmRemove(true)}>
-              Remove this draft
+          ) : null}
+          {l && l.status === 'ended' && status === 'ended' ? (
+            <Button variant="secondary" className={SMALL} disabled={busy} onClick={reopen}>
+              Make it live again
             </Button>
-          )
-        ) : null}
-      </div>
+          ) : null}
+          {l && l.status === 'draft' ? (
+            confirmRemove ? (
+              <div className="flex gap-2">
+                <Button variant="secondary" className={`flex-1 ${SMALL}`} busy={busy} onClick={removeDraft}>
+                  Yes, remove this draft
+                </Button>
+                <Button variant="quiet" className={`flex-1 ${SMALL}`} disabled={busy} onClick={() => setConfirmRemove(false)}>
+                  Keep it
+                </Button>
+              </div>
+            ) : (
+              <Button variant="quiet" className={SMALL} disabled={busy} onClick={() => setConfirmRemove(true)}>
+                Remove this draft
+              </Button>
+            )
+          ) : null}
+        </div>
+      </StickyBar>
       {l && l.status !== 'draft' ? <p className="text-sm text-ink-3">Listings that have been live are kept as history. End one rather than removing it.</p> : null}
     </div>
   )

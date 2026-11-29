@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type ChangeEvent } from 'react'
-import { Button, Card, Notice } from '../components/ui'
+import { Button, Card, Notice, PageHeader } from '../components/ui'
 import { useData } from '../data/store'
 import { todayIso } from '../lib/form-values'
 import { compareWithApp, readFileChecks, type FileCheck } from '../lib/import/file-checks'
@@ -91,15 +91,14 @@ export function Import() {
 
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Sync from a data file</h1>
-        <p className="mt-1 text-ink-2">
+      <PageHeader title="Sync from a data file">
+        <p>
           Choose one of your data files. Rows are matched by their IDs: what is already here is updated, what is new is added, and nothing is ever added twice. Costs, sales and
           anything else you typed in the app are kept.
         </p>
-      </div>
+      </PageHeader>
 
-      <Card className="space-y-2">
+      <Card className="flex flex-col gap-2">
         <input ref={input} type="file" accept=".xlsx" className="sr-only" onChange={chooseFile} aria-label="Choose a data file" />
         <Button busy={busy === 'read'} disabled={busy !== null || status !== 'ready'} onClick={() => input.current?.click()}>
           Choose a data file
@@ -118,7 +117,7 @@ export function Import() {
 
       {problems ? (
         <Card>
-          <h2 className="font-semibold">This file can’t be synced yet</h2>
+          <h2 className="text-headline">This file can’t be synced yet</h2>
           <p className="mt-1 text-sm text-ink-2">Nothing was changed. Fix these in the spreadsheet and choose it again.</p>
           <ul className="mt-2 list-disc space-y-1 pl-5 text-sm">
             {problems.slice(0, 40).map((problem, index) => (
@@ -135,7 +134,7 @@ export function Import() {
       {file && plan ? (
         <>
           <Card className="space-y-2">
-            <h2 className="font-semibold">{done ? 'Synced' : 'What this file changes'}</h2>
+            <h2 className="text-headline">{done ? 'Synced' : 'What this file changes'}</h2>
             <p className="text-sm text-ink-2">{file.fileName}</p>
             {done ? (
               <Notice tone="good">
@@ -214,15 +213,15 @@ export function Import() {
               </details>
             ) : null}
             {done ? null : (
-              <Button busy={busy === 'sync'} disabled={busy !== null} onClick={sync}>
+              <Button busy={busy === 'sync'} disabled={busy !== null} onClick={sync} className="w-full">
                 {plan.summary.nothingNew ? 'Sync anyway (bring details up to date)' : 'Sync now'}
               </Button>
             )}
           </Card>
 
-          <Card className="p-0!">
+          <Card className="overflow-hidden p-0!">
             <div className="p-4">
-              <h2 className="font-semibold">Check: the file’s counts next to the app’s</h2>
+              <h2 className="text-headline">Check: the file’s counts next to the app’s</h2>
               {results.length === 0 ? (
                 <p className="mt-1 text-sm text-ink-2">This file has no “Check: counts” table on its “Read me” tab.</p>
               ) : wrong.length === 0 ? (
@@ -240,11 +239,11 @@ export function Import() {
             {results.length > 0 ? (
               <table className="w-full border-t border-line text-sm">
                 <thead>
-                  <tr className="text-left text-ink-2">
-                    <th className="px-4 py-2 font-medium">What is counted</th>
-                    <th className="px-2 py-2 text-right font-medium">File</th>
-                    <th className="px-2 py-2 text-right font-medium">App</th>
-                    <th className="px-4 py-2 text-right font-medium">Match</th>
+                  <tr className="bg-surface-2 text-left">
+                    <th className="eyebrow px-4 py-2">What is counted</th>
+                    <th className="eyebrow px-2 py-2 text-right">File</th>
+                    <th className="eyebrow px-2 py-2 text-right">App</th>
+                    <th className="eyebrow px-4 py-2 text-right">Match</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">

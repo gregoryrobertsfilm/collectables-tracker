@@ -82,15 +82,22 @@ export function PhotoTile({
   )
 }
 
-/** Two or more pictures overlapped: a set or bundle. */
-export function PhotoStack({ entries, size = 'sm' }: { entries: Array<Entry | undefined>; size?: 'xs' | 'sm' }) {
-  const shown = entries.slice(0, 3)
-  if (shown.length <= 1) return <FigurePhoto entry={shown[0]} size={size} />
+/**
+ * The picture for a listing or sale: one figure shows its picture; a set or bundle shows
+ * two, overlapped corner to corner inside the SAME square a single picture would fill, so
+ * rows of singles and sets line up.
+ */
+export function PhotoStack({ entries, size = 'sm' }: { entries: Array<Entry | undefined>; size?: 'xs' | 'sm' | 'md' }) {
+  if (entries.length <= 1) return <FigurePhoto entry={entries[0]} size={size} />
+  const box = { xs: 'size-11', sm: 'size-14', md: 'size-[72px]' }[size]
+  const tile = { xs: 'size-8! rounded-md! text-xs!', sm: 'size-10! rounded-lg! text-sm!', md: 'size-[52px]! rounded-lg! text-base!' }[size]
   return (
-    <span className="flex shrink-0 items-center" aria-hidden="true">
-      {shown.map((entry, index) => (
-        <FigurePhoto key={entry?.key ?? index} entry={entry} size="xs" className={`ring-2 ring-surface ${index > 0 ? '-ml-5' : ''}`} />
-      ))}
+    <span className={`relative block shrink-0 ${box}`} aria-hidden="true">
+      <FigurePhoto entry={entries[0]} size="xs" className={`absolute left-0 top-0 ${tile}`} />
+      <FigurePhoto entry={entries[1]} size="xs" className={`absolute bottom-0 right-0 ring-2 ring-surface ${tile}`} />
+      {entries.length > 2 ? (
+        <span className="absolute -right-1 -top-1 rounded-full bg-badge px-1.5 text-[0.6875rem] font-bold leading-5 text-badge-ink">+{entries.length - 2}</span>
+      ) : null}
     </span>
   )
 }

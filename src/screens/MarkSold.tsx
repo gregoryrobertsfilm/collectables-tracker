@@ -2,7 +2,9 @@ import { useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { Chip, VariantChip } from '../components/catalogue-ui'
 import { SelectBox, TextBox } from '../components/forms'
-import { Button, Card, Notice } from '../components/ui'
+import { IconCheck, IconChevronLeft, IconSearch, IconTag } from '../components/icons'
+import { FigurePhoto, PhotoStack } from '../components/Photo'
+import { Button, Card, CountBadge, EmptyState, inputClass, Notice, PageHeader, StickyBar } from '../components/ui'
 import { useData } from '../data/store'
 import type { SaleStatus } from '../data/types'
 import { entryLabel, type ListingView } from '../lib/catalogue/build'
@@ -13,7 +15,11 @@ import { bpToPercentText, estimateFee, formatCents, formatCentsOrUnknown, saleNe
 import { planSale, saleChoices } from '../lib/sales/plan'
 
 const NEW_SITE = '__new_site__'
-const BOX = 'block min-h-12 w-full rounded-xl border border-line bg-surface px-3 text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/30'
+/**
+ * A site's heading stays in view under the title bar while its listings scroll past. The page
+ * colour behind it hides the rows passing underneath.
+ */
+const STICKY_HEADING = 'sticky top-[var(--header-h,calc(3.5rem_+_env(safe-area-inset-top,0px)))] z-[5] -mx-1 bg-page px-1 py-2'
 
 /**
  * Mark sold (brief, section 11): pick the listing, confirm the price, pick the copy.
@@ -33,7 +39,7 @@ export function MarkSold() {
   if (listingId || figureId) {
     return (
       <Card>
-        <h1 className="text-xl font-bold">Not found</h1>
+        <h1 className="text-title">Not found</h1>
         <p className="mt-1 text-ink-2">That listing or figure is no longer there.</p>
         <Link to="/sell" className="mt-2 inline-flex min-h-11 items-center font-semibold text-accent">
           Choose what sold
@@ -69,52 +75,68 @@ function PickWhatSold() {
   const platforms = [...new Set(live.map(({ view }) => view.platform))]
 
   return (
-    <div className="space-y-3">
-      <h1 className="text-2xl font-bold tracking-tight">Mark sold</h1>
+    <div className="space-y-4">
+      <PageHeader title="Mark sold" />
       <TextBox label="What sold?" value={search} onChange={setSearch} placeholder="Type a name to narrow the list" />
 
       {live.length === 0 ? (
-        <Card>
-          <p className="text-ink-2">{needle === '' ? 'Nothing is listed right now.' : 'No live listing matches that.'}</p>
-        </Card>
+        needle === '' ? (
+          <EmptyState icon={<IconTag />} title="Nothing is listed right now." />
+        ) : (
+          <EmptyState icon={<IconSearch />} title="No live listing matches that." />
+        )
       ) : (
-        platforms.map((platform) => (
-          <section key={platform} className="space-y-2">
-            <h2 className="text-lg font-bold">{platform}</h2>
-            <Card className="p-0!">
-              <ul className="divide-y divide-line">
-                {live
-                  .filter(({ view }) => view.platform === platform)
-                  .map(({ view, name }) => (
-                    <li key={view.listing.id}>
-                      <Link to={`/sell?listing=${encodeURIComponent(view.listing.id)}`} className="flex min-h-14 items-center justify-between gap-3 px-4 py-3 hover:bg-surface-2">
-                        <span className="min-w-0">
-                          <span className="block font-semibold">{name}</span>
-                          <span className="flex flex-wrap items-center gap-1.5">
-                            {view.isSet ? <Chip>Set</Chip> : null}
-                            {view.listing.quantity > 1 ? <Chip>Quantity {view.listing.quantity}</Chip> : null}
+        <div className="space-y-3">
+          {platforms.map((platform) => {
+            const rows = live.filter(({ view }) => view.platform === platform)
+            return (
+              <section key={platform}>
+                <h2 className={`${STICKY_HEADING} flex items-center gap-2 text-title`}>
+                  {platform}
+                  <CountBadge>
+                    {rows.length}
+                    <span className="sr-only"> live {rows.length === 1 ? 'listing' : 'listings'}</span>
+                  </CountBadge>
+                </h2>
+                <Card className="overflow-hidden p-0!">
+                  <ul className="divide-y divide-line">
+                    {rows.map(({ view, name }) => (
+                      <li key={view.listing.id}>
+                        <Link to={`/sell?listing=${encodeURIComponent(view.listing.id)}`} className="press flex min-h-14 items-center gap-3 px-4 py-3">
+                          {/* The picture confirms it is the right listing at a glance; a set shows its figures overlapped. */}
+                          <PhotoStack entries={view.figureIds.map((id) => catalogue.byKey.get(id))} size="sm" />
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-headline">{name}</span>
+                            {view.isSet || view.listing.quantity > 1 ? (
+                              <span className="mt-1 flex flex-wrap items-center gap-1.5">
+                                {view.isSet ? <Chip>Set</Chip> : null}
+                                {view.listing.quantity > 1 ? <Chip>Quantity {view.listing.quantity}</Chip> : null}
+                              </span>
+                            ) : null}
                           </span>
-                        </span>
-                        <span className="shrink-0 font-semibold tabular-nums">{formatCentsOrUnknown(view.listing.price_cents, 'No price')}</span>
-                      </Link>
-                    </li>
-                  ))}
-              </ul>
-            </Card>
-          </section>
-        ))
+                          <span className="shrink-0 text-headline tabular-nums">{formatCentsOrUnknown(view.listing.price_cents, 'No price')}</span>
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                </Card>
+              </section>
+            )
+          })}
+        </div>
       )}
 
       <Card>
-        <h2 className="font-semibold">It wasn’t on a listing</h2>
+        <h2 className="text-headline">It wasn’t on a listing</h2>
         <p className="mt-1 text-sm text-ink-2">Sold in person, or on a site you hadn’t listed it on? Type its name above, then choose the figure here.</p>
         {figures.length > 0 ? (
-          <ul className="mt-2 divide-y divide-line">
+          <ul className="-mx-4 mt-2 divide-y divide-line">
             {figures.map(({ entry }) => (
               <li key={entry.key}>
-                <Link to={`/sell?figure=${encodeURIComponent(entry.key)}`} className="flex min-h-12 items-center justify-between gap-3 py-2">
-                  <span>
-                    <span className="font-medium">{entry.kind === 'sealed' ? 'Sealed blind box' : entry.title}</span>{' '}
+                <Link to={`/sell?figure=${encodeURIComponent(entry.key)}`} className="press flex min-h-14 items-center gap-3 px-4 py-2">
+                  <FigurePhoto entry={entry} size="xs" />
+                  <span className="min-w-0 flex-1">
+                    <span className="font-semibold">{entry.kind === 'sealed' ? 'Sealed blind box' : entry.title}</span>{' '}
                     {entry.kind === 'figure' ? <VariantChip variant={entry.variant} /> : null}
                     <span className="block text-sm text-ink-2">{entry.release.name}</span>
                   </span>
@@ -252,20 +274,27 @@ function SaleDetails({ listing, figureIds }: { listing: ListingView | null; figu
 
   return (
     <div className="space-y-4">
-      <div>
-        <Link to="/sell" className="inline-flex min-h-11 items-center text-sm font-semibold text-accent">
-          ‹ Choose something else
+      <header>
+        <Link to="/sell" className="-ml-1 inline-flex min-h-11 items-center gap-0.5 text-sm font-semibold text-accent">
+          <IconChevronLeft size={18} />
+          Choose something else
         </Link>
-        <h1 className="text-2xl font-bold tracking-tight">Mark sold</h1>
-        <p className="mt-1 text-ink-2">
-          {listing
-            ? `${listingName(catalogue, listing)} · ${listing.platform} listing`
-            : `${choices.map((choice) => (choice.entry.kind === 'sealed' ? `Sealed blind box (${choice.entry.release.name})` : entryLabel(choice.entry))).join(' + ')} · not on a listing`}
-        </p>
-      </div>
+        <div className="flex items-center gap-3">
+          {/* One figure gets a 64px picture; a set shows its figures overlapped. */}
+          {figureIds.length === 1 ? <FigurePhoto entry={catalogue.byKey.get(figureIds[0])} size="sm" className="size-16!" /> : <PhotoStack entries={figureIds.map((id) => catalogue.byKey.get(id))} size="sm" />}
+          <div className="min-w-0 flex-1">
+            <h1 className="text-display">Mark sold</h1>
+            <p className="mt-0.5 text-ink-2">
+              {listing
+                ? `${listingName(catalogue, listing)} · ${listing.platform} listing`
+                : `${choices.map((choice) => (choice.entry.kind === 'sealed' ? `Sealed blind box (${choice.entry.release.name})` : entryLabel(choice.entry))).join(' + ')} · not on a listing`}
+            </p>
+          </div>
+        </div>
+      </header>
 
       <Card className="space-y-3">
-        <h2 className="font-semibold">The price</h2>
+        <h2 className="text-headline">The price</h2>
         {listing ? null : (
           <SelectBox
             label="Where did it sell?"
@@ -293,17 +322,13 @@ function SaleDetails({ listing, figureIds }: { listing: ListingView | null; figu
           placeholder="If you know it"
           hint={label === null ? 'Starts the same as the shipping the buyer paid. Change it if the label cost you something different, or fill it in later.' : undefined}
         />
-        <p className="text-base font-semibold" role="status">
-          {net === null ? 'You keep: fill in the price' : `You keep ${formatCents(net)}`}
-          {net !== null ? <span className="font-normal text-ink-2"> · {profit === null ? 'cost unknown' : `profit ${formatCents(profit)}`}</span> : null}
-        </p>
       </Card>
 
       <Card className="space-y-3">
-        <h2 className="font-semibold">Which copy did you pull?</h2>
+        <h2 className="text-headline">Which copy did you pull?</h2>
         {choices.map((choice) => (
-          <fieldset key={choice.entry.key}>
-            {choices.length > 1 ? <legend className="text-sm font-medium text-ink-2">{entryLabel(choice.entry)}</legend> : null}
+          <fieldset key={choice.entry.key} className="space-y-2">
+            {choices.length > 1 ? <legend className="pb-1.5 text-sm font-medium text-ink-2">{entryLabel(choice.entry)}</legend> : null}
             {choice.copies.length === 0 ? (
               <p className="text-ink-2">
                 You have no for-sale copy of {choice.entry.kind === 'sealed' ? 'this sealed box' : entryLabel(choice.entry)} in stock.{' '}
@@ -316,21 +341,35 @@ function SaleDetails({ listing, figureIds }: { listing: ListingView | null; figu
             {choice.copies.map((view) => {
               const onThis = listing?.copyIds.includes(view.copy.id) ?? false
               const elsewhere = [...new Set(view.attachedTo.filter((other) => other.listing.id !== listing?.listing.id).map((other) => other.platform))]
+              const on = copyIds.includes(view.copy.id)
+              // The whole row is the label of a real checkbox (kept for screen readers and keyboards, drawn as the round tick).
               return (
-                <label key={view.copy.id} className="flex min-h-12 items-center gap-3 py-1">
-                  <input type="checkbox" className="size-6 shrink-0 accent-[var(--color-accent)]" checked={copyIds.includes(view.copy.id)} onChange={(e) => toggle(view.copy.id, e.target.checked)} />
-                  <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <span className="font-semibold">{view.storage ?? 'No storage set'}</span>
-                    <span className="text-ink-2">{view.copy.code ?? 'Copy'}</span>
-                    {view.copy.flaw ? <Chip tone="bad">Flaw</Chip> : null}
-                    {view.copy.box_condition ? <Chip>Box: {view.copy.box_condition}</Chip> : null}
-                    {view.copy.condition_note ? <span className="w-full text-sm text-ink-2">{view.copy.condition_note}</span> : null}
-                    {onThis ? <Chip tone="good">The copy on this listing</Chip> : null}
-                    {elsewhere.map((name) => (
-                      <Chip key={name} tone="warn">
-                        Also on {name}
-                      </Chip>
-                    ))}
+                <label
+                  key={view.copy.id}
+                  className={`press-scale relative flex min-h-14 cursor-pointer items-center gap-3 rounded-xl px-3.5 py-2.5 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent ${on ? 'bg-accent-soft ring-2 ring-accent' : 'bg-surface ring-1 ring-line-2'}`}
+                >
+                  <input type="checkbox" className="sr-only" checked={on} onChange={(e) => toggle(view.copy.id, e.target.checked)} />
+                  <span aria-hidden="true" className={`grid size-7 shrink-0 place-items-center rounded-full ${on ? 'bg-accent text-accent-ink' : 'bg-surface ring-1 ring-line-2 ring-inset'}`}>
+                    {on ? <IconCheck size={18} /> : null}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex flex-wrap items-baseline gap-x-2">
+                      <span className="text-headline">{view.storage ?? 'No storage set'}</span>
+                      <span className="text-sm text-ink-2">{view.copy.code ?? 'Copy'}</span>
+                    </span>
+                    {view.copy.flaw || view.copy.box_condition || onThis || elsewhere.length > 0 ? (
+                      <span className="mt-1 flex flex-wrap items-center gap-1.5">
+                        {view.copy.flaw ? <Chip tone="bad">Flaw</Chip> : null}
+                        {view.copy.box_condition ? <Chip>Box: {view.copy.box_condition}</Chip> : null}
+                        {onThis ? <Chip tone="good">The copy on this listing</Chip> : null}
+                        {elsewhere.map((name) => (
+                          <Chip key={name} tone="warn">
+                            Also on {name}
+                          </Chip>
+                        ))}
+                      </span>
+                    ) : null}
+                    {view.copy.condition_note ? <span className="mt-1 block text-sm text-ink-2">{view.copy.condition_note}</span> : null}
                   </span>
                 </label>
               )
@@ -341,7 +380,7 @@ function SaleDetails({ listing, figureIds }: { listing: ListingView | null; figu
 
       {plan.listingAfter || plan.takeDowns.length > 0 || plan.warnings.length > 0 ? (
         <Card className="space-y-2">
-          <h2 className="font-semibold">What this does</h2>
+          <h2 className="text-headline">What this does</h2>
           {plan.listingAfter && listing ? (
             <p className="text-sm text-ink-2">
               {listing.listing.status !== 'live'
@@ -365,10 +404,10 @@ function SaleDetails({ listing, figureIds }: { listing: ListingView | null; figu
       ) : null}
 
       <Card className="space-y-3">
-        <h2 className="font-semibold">Details</h2>
+        <h2 className="text-headline">Details</h2>
         <label className="block">
           <span className="mb-1 block text-sm font-medium text-ink-2">Date sold</span>
-          <input type="date" className={BOX} value={soldOn} onChange={(e) => setSoldOn(e.target.value)} />
+          <input type="date" className={inputClass} value={soldOn} onChange={(e) => setSoldOn(e.target.value)} />
         </label>
         <SelectBox
           label="Where is it up to?"
@@ -386,10 +425,29 @@ function SaleDetails({ listing, figureIds }: { listing: ListingView | null; figu
         <TextBox label="Note" value={note} onChange={setNote} placeholder="Optional" />
       </Card>
 
-      {error ? <Notice tone="bad">{error}</Notice> : null}
-      <Button busy={busy} onClick={save} className="w-full">
-        Mark sold
-      </Button>
+      {/* What he keeps and the main action stay in thumb reach; a problem shows right above them, so it is never off screen. */}
+      <StickyBar>
+        {error ? (
+          <div className="mb-2">
+            <Notice tone="bad">{error}</Notice>
+          </div>
+        ) : null}
+        <div className="flex items-center gap-3">
+          <p className="min-w-0 flex-1" role="status">
+            {net === null ? (
+              <span className="block text-sm font-semibold">You keep: fill in the price</span>
+            ) : (
+              <>
+                <span className="block text-headline tabular-nums">You keep {formatCents(net)}</span>
+                <span className="block text-sm tabular-nums text-ink-2">{profit === null ? 'cost unknown' : `profit ${formatCents(profit)}`}</span>
+              </>
+            )}
+          </p>
+          <Button busy={busy} onClick={save} className="shrink-0 px-6!">
+            Mark sold
+          </Button>
+        </div>
+      </StickyBar>
       <p className="text-sm text-ink-3">
         The sale goes in your Sales log. If it turns out to be a mistake, open it there and refund it: the copy goes back in stock. A listing this closes stays closed, so you
         would then set that listing back to Live.

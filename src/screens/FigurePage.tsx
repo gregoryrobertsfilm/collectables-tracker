@@ -4,8 +4,11 @@ import { Chip, ListedBadges, TagLink, VariantChip } from '../components/catalogu
 import { CopyCard, CopyGroup } from '../components/CopyCard'
 import { groupIdentical } from '../lib/catalogue/copies'
 import { TagEditor, TextBox } from '../components/forms'
+import { IconChevronLeft, IconChevronRight, IconExternal, IconPlus } from '../components/icons'
+import { FigurePhoto } from '../components/Photo'
+import { PhotosCard } from '../components/PhotosCard'
 import { moneyText, readMoney, todayIso } from '../lib/form-values'
-import { Button, Card, Notice } from '../components/ui'
+import { Button, buttonClass, Card, CountBadge, LinkButton, Notice, SectionHeader } from '../components/ui'
 import { useData } from '../data/store'
 import { BUCKET_SHORT, BUCKETS, type Figure, type Release } from '../data/types'
 import type { Entry, Partner } from '../lib/catalogue/build'
@@ -25,11 +28,11 @@ export function FigurePage() {
   if (!entry) {
     return (
       <Card>
-        <h1 className="text-xl font-bold">Not found</h1>
+        <h1 className="text-title">Not found</h1>
         <p className="mt-1 text-ink-2">That figure isn’t in your catalogue. It may have been a sealed box that has since been revealed.</p>
-        <Link to="/catalogue" className="mt-2 inline-flex min-h-11 items-center font-semibold text-accent">
+        <LinkButton to="/catalogue" variant="secondary" className="mt-3">
           Back to the catalogue
-        </Link>
+        </LinkButton>
       </Card>
     )
   }
@@ -37,38 +40,48 @@ export function FigurePage() {
   const { release, figure } = entry
   const figures = db.figures.filter((f) => f.release_id === release.id).sort((a, b) => a.variant.localeCompare(b.variant))
   const groups = groupIdentical(entry.copies)
+  const here = `/figure/${encodeURIComponent(entry.key)}`
 
   return (
     // The key makes every figure start with fresh forms: nothing typed on one page can be saved onto another.
     <div className="space-y-4" key={entry.key}>
-      <div>
-        <Link to={back} className="inline-flex min-h-11 items-center text-sm font-semibold text-accent">
-          ‹ {back.startsWith('/collections') ? 'Collections' : back.startsWith('/not-listed') ? 'Not listed' : back.startsWith('/listing') ? 'Listings' : 'Catalogue'}
+      <div className="space-y-1">
+        <Link to={back} className="-ml-1.5 inline-flex min-h-11 items-center gap-0.5 pr-2 text-sm font-semibold text-accent active:opacity-70">
+          <IconChevronLeft size={20} />
+          {back.startsWith('/collections') ? 'Collections' : back.startsWith('/not-listed') ? 'Not listed' : back.startsWith('/listing') ? 'Listings' : 'Catalogue'}
         </Link>
-        <h1 className="text-2xl font-bold tracking-tight">
-          {entry.kind === 'sealed' ? 'Sealed blind box' : entry.title} {entry.kind === 'sealed' ? null : <VariantChip variant={entry.variant} />}
-        </h1>
-        <p className="mt-0.5 text-ink-2">{release.name}</p>
-        <div className="mt-2 flex flex-wrap gap-1.5">
-          {entry.brand ? <TagLink group="brand" value={entry.brand} /> : null}
-          {release.license ? <TagLink group="license" value={release.license} /> : null}
-          {entry.variant === 'Standard' ? null : <TagLink group="variant" value={entry.variant ?? 'Sealed'} />}
-          {release.exclusive ? <TagLink group="exclusive" value={release.exclusive} /> : null}
-          {entry.tags.map((tag) => (
-            <TagLink key={tag} group="tag" value={tag} tone="accent" />
-          ))}
-        </div>
+
+        {/* The picture, the name, and the numbers at a glance. From 640px the picture sits on the left. */}
+        <Card className="overflow-hidden p-0! sm:flex">
+          <div className="bg-photo sm:flex sm:w-[280px] sm:shrink-0 sm:items-center">
+            <FigurePhoto entry={entry} size="hero" large className="max-h-60 rounded-none! sm:max-h-none" />
+          </div>
+          <div className="flex min-w-0 flex-1 flex-col">
+            <div className="flex-1 p-4">
+              <h1 className="text-display break-words">
+                {entry.kind === 'sealed' ? 'Sealed blind box' : entry.title}{' '}
+                {entry.kind === 'sealed' ? null : (
+                  <span className="inline-flex -translate-y-0.5 align-middle">
+                    <VariantChip variant={entry.variant} />
+                  </span>
+                )}
+              </h1>
+              <p className="mt-1 text-ink-2">{release.name}</p>
+              <div className="mt-4 flex flex-wrap gap-x-1.5 gap-y-3">
+                {entry.brand ? <TagLink group="brand" value={entry.brand} /> : null}
+                {release.license ? <TagLink group="license" value={release.license} /> : null}
+                {entry.variant === 'Standard' ? null : <TagLink group="variant" value={entry.variant ?? 'Sealed'} />}
+                {release.exclusive ? <TagLink group="exclusive" value={release.exclusive} /> : null}
+                {entry.tags.map((tag) => (
+                  <TagLink key={tag} group="tag" value={tag} tone="accent" />
+                ))}
+              </div>
+            </div>
+            <StatStrip entry={entry} />
+          </div>
+        </Card>
       </div>
 
-      {/* At a glance */}
-      <div className="grid grid-cols-3 gap-2">
-        <Tile label="You own" value={entry.counts.owned} />
-        {BUCKETS.map((bucket) => (
-          <Tile key={bucket} label={BUCKET_SHORT[bucket]} value={entry.counts[bucket]} />
-        ))}
-        <Tile label="Units listed" value={entry.listedUnits} />
-        <Tile label="To list" value={entry.notListed} tone={entry.notListed > 0 ? 'warn' : undefined} />
-      </div>
       {entry.overListed ? (
         <Notice tone="bad">
           Live listings offer more of this figure than you have sound for-sale copies for. End or reduce a listing, or attach a flawed copy to the
@@ -76,42 +89,34 @@ export function FigurePage() {
         </Notice>
       ) : null}
 
-      <DetailsCard release={release} figure={figure} />
-
-      {entry.partners.length > 0 ? (
-        <Card>
-          <h2 className="font-semibold">{entry.kind === 'sealed' ? 'What could be inside' : 'Its partner in this release'}</h2>
-          <ul className="mt-2 divide-y divide-line">
-            {entry.partners.map((partner) => (
-              <PartnerRow key={partner.figure.id} partner={partner} />
-            ))}
-          </ul>
-        </Card>
-      ) : null}
-
-      <section className="space-y-2">
-        <div className="flex items-center justify-between">
-          <h2 className="text-lg font-bold">
-            Copies you own <span className="font-normal text-ink-2">({entry.copies.length})</span>
-          </h2>
-          <Link
-            to={`/add?release=${encodeURIComponent(release.id)}${figure ? `&figure=${encodeURIComponent(figure.id)}` : '&sealed=1'}`}
-            className="inline-flex min-h-11 items-center rounded-xl border border-line bg-surface px-3 font-semibold"
-          >
-            Add copies
-          </Link>
-          {entry.kind === 'sealed' && entry.counts.for_sale > 0 ? (
-            <Link to={`/sell?figure=${encodeURIComponent(entry.key)}`} className="inline-flex min-h-11 items-center rounded-xl border border-line bg-surface px-3 font-semibold">
-              Sold one sealed
-            </Link>
-          ) : null}
-        </div>
+      <section className="space-y-3 pt-2">
+        <SectionHeader
+          title={
+            <>
+              Copies you own <CountBadge>{entry.copies.length}</CountBadge>
+            </>
+          }
+          right={
+            <LinkButton
+              to={`/add?release=${encodeURIComponent(release.id)}${figure ? `&figure=${encodeURIComponent(figure.id)}` : '&sealed=1'}`}
+              variant="secondary"
+              className="min-h-11! px-3.5! text-sm!"
+            >
+              <IconPlus size={18} /> Add copies
+            </LinkButton>
+          }
+        />
+        {entry.kind === 'sealed' && entry.counts.for_sale > 0 ? (
+          <LinkButton to={`/sell?figure=${encodeURIComponent(entry.key)}`} variant="secondary" className="w-full">
+            Sold one sealed
+          </LinkButton>
+        ) : null}
         {entry.copies.length === 0 ? (
           <Card>
             <p className="text-ink-2">You don’t own any copies of this right now.</p>
           </Card>
         ) : (
-          <ul className="space-y-2">
+          <ul className="space-y-3">
             {groups.map((views) =>
               views.length === 1 ? (
                 <CopyCard key={views[0].copy.id} entry={entry} view={views[0]} figures={figures} />
@@ -125,45 +130,51 @@ export function FigurePage() {
 
       {entry.kind === 'figure' ? (
         <Card>
-          <h2 className="font-semibold">Live listings</h2>
+          <h2 className="text-headline">Live listings</h2>
           {entry.live.length === 0 ? (
             <p className="mt-1 text-ink-2">Not listed anywhere right now.</p>
           ) : (
-            <ul className="mt-2 divide-y divide-line">
+            <ul className="-mx-4 mt-3 divide-y divide-line border-y border-line">
               {entry.live.map((view) => (
                 <li key={view.listing.id}>
-                  <Link to={`/listing/${encodeURIComponent(view.listing.id)}`} state={{ back: `/figure/${encodeURIComponent(entry.key)}` }} className="block py-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Chip tone="good">{view.platform}</Chip>
-                      {view.isSet ? <Chip>Set</Chip> : null}
-                      {view.listing.quantity > 1 ? <Chip>Quantity {view.listing.quantity}</Chip> : null}
-                      {view.listing.needs_review ? <Chip tone="warn">Unconfirmed</Chip> : null}
-                      <span className="font-semibold tabular-nums">{formatCentsOrUnknown(view.listing.price_cents, 'No price')}</span>
-                    </div>
-                    {view.listing.title ? <p className="mt-0.5 text-sm text-ink-2">{view.listing.title}</p> : null}
-                    <p className="text-sm text-ink-2">
-                      {ageLabel(view.listing.listed_on)}
-                      {view.listing.external_id ? ` · ${view.platform} number ${view.listing.external_id}` : ''}
-                    </p>
+                  <Link to={`/listing/${encodeURIComponent(view.listing.id)}`} state={{ back: here }} className="press flex min-h-14 items-center gap-3 px-4 py-3">
+                    <span className="min-w-0 flex-1">
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        <Chip tone="good">{view.platform}</Chip>
+                        {view.isSet ? <Chip>Set</Chip> : null}
+                        {view.listing.quantity > 1 ? <Chip>Quantity {view.listing.quantity}</Chip> : null}
+                        {view.listing.needs_review ? <Chip tone="warn">Unconfirmed</Chip> : null}
+                      </span>
+                      {view.listing.title ? <span className="mt-1 block text-sm text-ink-2">{view.listing.title}</span> : null}
+                      <span className="mt-0.5 block text-sm text-ink-2">
+                        {ageLabel(view.listing.listed_on)}
+                        {view.listing.external_id ? ` · ${view.platform} number ${view.listing.external_id}` : ''}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-headline tabular-nums">{formatCentsOrUnknown(view.listing.price_cents, 'No price')}</span>
+                    <IconChevronRight size={18} className="text-ink-3" />
                   </Link>
                 </li>
               ))}
             </ul>
           )}
-          <Link
-            to={`/listing/new?figure=${encodeURIComponent(entry.key)}`}
-            state={{ back: `/figure/${encodeURIComponent(entry.key)}` }}
-            className="mt-2 inline-flex min-h-11 items-center rounded-xl border border-line bg-surface px-3 font-semibold"
-          >
-            Create a listing for this figure
-          </Link>
-          {entry.counts.for_sale > 0 ? (
-            <Link to={`/sell?figure=${encodeURIComponent(entry.key)}`} className="ml-2 mt-2 inline-flex min-h-11 items-center rounded-xl border border-line bg-surface px-3 font-semibold">
-              Sold one without a listing
-            </Link>
-          ) : null}
+          <div className="mt-3 grid gap-2 sm:flex sm:flex-wrap">
+            {/* The main thing to do here when a for-sale copy is not listed yet; otherwise just one of the options. */}
+            <LinkButton to={`/listing/new?figure=${encodeURIComponent(entry.key)}`} state={{ back: here }} variant={entry.notListed > 0 ? 'primary' : 'secondary'}>
+              Create a listing for this figure
+            </LinkButton>
+            {entry.counts.for_sale > 0 ? (
+              <LinkButton to={`/sell?figure=${encodeURIComponent(entry.key)}`} variant="secondary">
+                Sold one without a listing
+              </LinkButton>
+            ) : null}
+          </div>
         </Card>
       ) : null}
+
+      {entry.kind === 'figure' ? <PhotosCard entry={entry} /> : null}
+
+      <DetailsCard release={release} figure={figure} />
 
       {figure ? <ValueCard figure={figure} /> : null}
 
@@ -174,16 +185,16 @@ export function FigurePage() {
       ) : null}
 
       {entry.kind === 'figure' ? (
-        <Card>
-          <h2 className="font-semibold">Sale history</h2>
+        <Card className="overflow-hidden">
+          <h2 className="text-headline">Sale history</h2>
           {entry.sales.length === 0 ? (
             <p className="mt-1 text-ink-2">No sales recorded.</p>
           ) : (
-            <ul className="mt-2 divide-y divide-line">
+            <ul className="-mx-4 -mb-4 mt-3 divide-y divide-line border-t border-line">
               {entry.sales.map((view) => (
                 <li key={view.sale.id}>
-                  <Link to={`/sale/${encodeURIComponent(view.sale.id)}`} state={{ back: `/figure/${encodeURIComponent(entry.key)}` }} className="flex items-baseline justify-between gap-3 py-2">
-                    <span>
+                  <Link to={`/sale/${encodeURIComponent(view.sale.id)}`} state={{ back: here }} className="press flex min-h-14 items-center gap-3 px-4 py-3">
+                    <span className="min-w-0 flex-1">
                       <span className="block font-medium">
                         {view.sale.sold_on ?? 'Date not recorded'} · {view.platform}
                         {view.units > 1 ? ` · ${view.units} copies` : ''}
@@ -193,10 +204,11 @@ export function FigurePage() {
                         {view.sale.status === 'refunded' ? ' · refunded' : view.sale.status === 'to_ship' ? ' · waiting to ship' : ''}
                       </span>
                     </span>
-                    <span className="text-right">
-                      <span className={`font-semibold tabular-nums ${view.sale.status === 'refunded' ? 'text-ink-3 line-through' : ''}`}>{formatCents(view.net)}</span>
+                    <span className="shrink-0 text-right">
+                      <span className={`block text-headline tabular-nums ${view.sale.status === 'refunded' ? 'text-ink-3 line-through' : ''}`}>{formatCents(view.net)}</span>
                       <span className="block text-xs text-ink-3">net</span>
                     </span>
+                    <IconChevronRight size={18} className="text-ink-3" />
                   </Link>
                 </li>
               ))}
@@ -205,59 +217,72 @@ export function FigurePage() {
         </Card>
       ) : null}
 
-      {figures.length < 2 && !release.standalone ? (
-        <Card>
-          <h2 className="font-semibold">{figures.length === 0 ? 'No figures in this release yet' : 'Only one figure of this release is in your catalogue'}</h2>
-          <p className="mt-1 text-ink-2">Got the {figures[0]?.variant === 'Hero' ? 'Chase' : 'other one'} too? Add it, then add your copies.</p>
-          <Link
-            to={`/add?release=${encodeURIComponent(release.id)}&newfigure=1`}
-            className="mt-2 inline-flex min-h-11 items-center rounded-xl border border-line bg-surface px-3 font-semibold"
-          >
-            Add the other figure
-          </Link>
+      {entry.partners.length > 0 ? (
+        <Card className="overflow-hidden">
+          <h2 className="text-headline">{entry.kind === 'sealed' ? 'What could be inside' : 'Its partner in this release'}</h2>
+          <ul className="-mx-4 -mb-4 mt-3 divide-y divide-line border-t border-line">
+            {entry.partners.map((partner) => (
+              <PartnerRow key={partner.figure.id} partner={partner} picture={catalogue.byKey.get(partner.figure.id)} />
+            ))}
+          </ul>
         </Card>
       ) : null}
 
-      <Card>
-        <h2 className="font-semibold">Photos</h2>
-        <p className="mt-1 text-ink-2">Photos arrive in a later stage. There will be room for them here and on each copy.</p>
-      </Card>
-
+      {figures.length < 2 && !release.standalone ? (
+        <Card>
+          <h2 className="text-headline">{figures.length === 0 ? 'No figures in this release yet' : 'Only one figure of this release is in your catalogue'}</h2>
+          <p className="mt-1 text-ink-2">Got the {figures[0]?.variant === 'Hero' ? 'Chase' : 'other one'} too? Add it, then add your copies.</p>
+          <LinkButton to={`/add?release=${encodeURIComponent(release.id)}&newfigure=1`} variant="secondary" className="mt-3">
+            Add the other figure
+          </LinkButton>
+        </Card>
+      ) : null}
     </div>
   )
 }
 
-function Tile({ label, value, tone }: { label: string; value: number; tone?: 'warn' }) {
+/** The numbers at a glance, as one strip along the bottom of the header card. */
+function StatStrip({ entry }: { entry: Entry }) {
+  const stats: Array<{ label: string; value: number; warn?: boolean }> = [
+    { label: 'You own', value: entry.counts.owned },
+    ...BUCKETS.map((bucket) => ({ label: BUCKET_SHORT[bucket], value: entry.counts[bucket] })),
+    { label: 'Units listed', value: entry.listedUnits },
+    { label: 'To list', value: entry.notListed, warn: entry.notListed > 0 },
+  ]
   return (
-    <div className={`rounded-xl border border-line p-3 ${tone === 'warn' ? 'bg-warn-soft' : 'bg-surface'}`}>
-      <p className={`text-2xl font-bold tabular-nums ${tone === 'warn' ? 'text-warn' : ''}`}>{value}</p>
-      <p className={`text-xs ${tone === 'warn' ? 'text-warn' : 'text-ink-2'}`}>{label}</p>
-    </div>
+    <dl className="grid grid-cols-6 divide-x divide-line border-t border-line">
+      {stats.map((stat) => (
+        // The label comes first for a screen reader; on screen the number sits above it.
+        <div key={stat.label} className={`flex flex-col-reverse justify-end px-0.5 py-2.5 text-center ${stat.warn ? 'bg-warn-soft text-warn' : ''}`}>
+          <dt className={`text-xs font-medium ${stat.warn ? '' : 'text-ink-2'}`}>{stat.label}</dt>
+          <dd className="text-xl font-bold tabular-nums">{stat.value}</dd>
+        </div>
+      ))}
+    </dl>
   )
 }
 
 function Detail({ label, value }: { label: string; value: string }) {
   return (
-    <div>
-      <dt className="text-ink-3">{label}</dt>
-      <dd className="break-words text-base">{value}</dd>
+    <div className="grid grid-cols-[7.5rem_1fr] gap-3 py-2.5">
+      <dt className="text-sm text-ink-2">{label}</dt>
+      <dd className="min-w-0 break-words">{value}</dd>
     </div>
   )
 }
 
-function PartnerRow({ partner }: { partner: Partner }) {
+function PartnerRow({ partner, picture }: { partner: Partner; picture: Entry | undefined }) {
   const words = { for_sale: 'for sale', greg: 'Greg’s', kaitlyn: 'Kaitlyn’s' }
   const held = BUCKETS.filter((bucket) => partner.byBucket[bucket] > 0).map((bucket) => `${partner.byBucket[bucket]} ${words[bucket]}`)
   return (
     <li>
-      <Link to={`/figure/${encodeURIComponent(partner.figure.id)}`} className="flex min-h-12 items-center justify-between gap-3 py-2">
-        <span>
-          <span className="font-medium">{partner.figure.name}</span> <VariantChip variant={partner.figure.variant} />
+      <Link to={`/figure/${encodeURIComponent(partner.figure.id)}`} className="press flex min-h-14 items-center gap-3 px-4 py-3">
+        <FigurePhoto entry={picture} size="sm" />
+        <span className="min-w-0 flex-1">
+          <span className="text-headline">{partner.figure.name}</span> <VariantChip variant={partner.figure.variant} />
           <span className="block text-sm text-ink-2">{partner.owned === 0 ? 'You don’t hold this one' : `You hold ${partner.owned}: ${held.join(', ')}`}</span>
         </span>
-        <span aria-hidden="true" className="text-ink-3">
-          ›
-        </span>
+        <IconChevronRight size={18} className="text-ink-3" />
       </Link>
     </li>
   )
@@ -313,16 +338,16 @@ function ValueCard({ figure }: { figure: Figure }) {
 
   return (
     <Card>
-      <div className="flex items-center justify-between">
-        <h2 className="font-semibold">Value and prices</h2>
+      <div className="-my-1.5 flex min-h-12 items-center justify-between">
+        <h2 className="text-headline">Value and prices</h2>
         {editing ? null : (
-          <Button variant="quiet" onClick={open}>
+          <Button variant="quiet" className="-mr-3 px-3!" onClick={open}>
             Edit
           </Button>
         )}
       </div>
       {editing ? (
-        <div className="mt-2 space-y-3">
+        <div className="mt-3 space-y-4">
           <TextBox label="Your estimated market value" value={value} onChange={setValue} inputMode="decimal" placeholder="Leave blank if not checked" />
           <TextBox label="Target list price" value={target} onChange={setTarget} inputMode="decimal" />
           <TextBox label="Floor price (lowest you’d take)" value={floor} onChange={setFloor} inputMode="decimal" />
@@ -337,25 +362,26 @@ function ValueCard({ figure }: { figure: Figure }) {
           </div>
         </div>
       ) : (
-        <dl className="mt-2 grid grid-cols-3 gap-2 text-sm">
-          <div>
-            <dt className="text-ink-3">Est. value</dt>
-            <dd className="text-base font-semibold tabular-nums">{formatCentsOrUnknown(figure.est_value_cents, 'Not set')}</dd>
+        <dl className="mt-3 grid grid-cols-3 divide-x divide-line">
+          <div className="pr-3">
+            <dt className="text-sm text-ink-2">Est. value</dt>
+            <dd className="text-headline tabular-nums">{formatCentsOrUnknown(figure.est_value_cents, 'Not set')}</dd>
             {figure.est_value_checked_on ? <dd className="text-xs text-ink-3">checked {figure.est_value_checked_on}</dd> : null}
           </div>
-          <div>
-            <dt className="text-ink-3">Target price</dt>
-            <dd className="text-base font-semibold tabular-nums">{formatCentsOrUnknown(figure.target_price_cents, 'Not set')}</dd>
+          <div className="px-3">
+            <dt className="text-sm text-ink-2">Target price</dt>
+            <dd className="text-headline tabular-nums">{formatCentsOrUnknown(figure.target_price_cents, 'Not set')}</dd>
           </div>
-          <div>
-            <dt className="text-ink-3">Floor price</dt>
-            <dd className="text-base font-semibold tabular-nums">{formatCentsOrUnknown(figure.floor_price_cents, 'Not set')}</dd>
+          <div className="pl-3">
+            <dt className="text-sm text-ink-2">Floor price</dt>
+            <dd className="text-headline tabular-nums">{formatCentsOrUnknown(figure.floor_price_cents, 'Not set')}</dd>
           </div>
         </dl>
       )}
       {!editing && figure.est_value_cents !== null && figure.est_value_checked_on !== todayIso() ? (
         <Button
           variant="quiet"
+          className="-mb-2 -ml-3 mt-2 px-3! text-left"
           busy={busy}
           onClick={async () => {
             setBusy(true)
@@ -372,7 +398,11 @@ function ValueCard({ figure }: { figure: Figure }) {
           I checked the value today, it’s still right
         </Button>
       ) : null}
-      {!editing && error ? <Notice tone="bad">{error}</Notice> : null}
+      {!editing && error ? (
+        <div className="mt-3">
+          <Notice tone="bad">{error}</Notice>
+        </div>
+      ) : null}
     </Card>
   )
 }
@@ -435,16 +465,16 @@ function DetailsCard({ release, figure }: { release: Release; figure: Figure | n
 
   return (
     <Card>
-      <div className="flex items-center justify-between">
-        <h2 className="font-semibold">Details</h2>
+      <div className="-my-1.5 flex min-h-12 items-center justify-between">
+        <h2 className="text-headline">Details</h2>
         {editing ? null : (
-          <Button variant="quiet" onClick={open}>
+          <Button variant="quiet" className="-mr-3 px-3!" onClick={open}>
             Edit
           </Button>
         )}
       </div>
       {editing ? (
-        <div className="mt-2 space-y-3">
+        <div className="mt-3 space-y-4">
           {figure ? (
             <>
               <TextBox label="Other names you use for it" value={form.other} onChange={set('other')} hint="Search finds the figure by these too." />
@@ -471,7 +501,7 @@ function DetailsCard({ release, figure }: { release: Release; figure: Figure | n
         </div>
       ) : (
         <>
-          <dl className="mt-2 space-y-2 text-sm">
+          <dl className="mt-2 divide-y divide-line">
             {figure?.box_number ? <Detail label="Box number" value={`#${figure.box_number}`} /> : null}
             {figure?.pop_line ? <Detail label="Line" value={figure.pop_line} /> : null}
             {figure?.product_type ? <Detail label="Type" value={figure.product_type} /> : null}
@@ -486,8 +516,8 @@ function DetailsCard({ release, figure }: { release: Release; figure: Figure | n
             <Detail label="IDs" value={[figure?.code, release.code].filter(Boolean).join(' · ') || 'None'} />
           </dl>
           {release.url ? (
-            <a href={release.url} target="_blank" rel="noreferrer noopener" className="mt-2 inline-flex min-h-11 items-center font-semibold text-accent">
-              Open the maker’s page ↗
+            <a href={release.url} target="_blank" rel="noreferrer noopener" className={`${buttonClass('quiet')} -mb-2 -ml-3 mt-1 px-3!`}>
+              Open the maker’s page <IconExternal size={18} />
             </a>
           ) : null}
         </>
@@ -500,11 +530,11 @@ function FigureTags({ entry, figure }: { entry: Entry; figure: Figure }) {
   const { actions } = useData()
   return (
     <>
-      <h2 className="font-semibold">Tags</h2>
-      <p className="mb-2 text-sm text-ink-2">
+      <h2 className="text-headline">Tags</h2>
+      <p className="mb-3 mt-0.5 text-sm text-ink-2">
         Automatic tags (license, variant, owner, storage, where listed) come from your data. Add your own here; they apply to every copy of this figure.
       </p>
-      <div className="mb-3 flex flex-wrap gap-1.5">
+      <div className="mb-4 flex flex-wrap gap-1.5 empty:hidden">
         <ListedBadges entry={entry} />
         {entry.notListed > 0 ? <Chip tone="warn">{entry.notListed} to list</Chip> : null}
         {entry.copies.some((c) => c.copy.flaw) ? <Chip tone="bad">Has a flawed copy</Chip> : null}

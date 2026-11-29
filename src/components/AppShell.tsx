@@ -1,6 +1,7 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { useData } from '../data/store'
+import { IconClose, IconHome, IconList, IconMore, IconPlusCircle, IconSearch, IconTag } from './icons'
 import { Logo } from './ui'
 import { UpdateBanner } from './update'
 
@@ -9,19 +10,19 @@ import { UpdateBanner } from './update'
  * the main navigation. On a phone the navigation sits at the bottom within thumb reach; on
  * a computer it moves to the top. New sections are added to NAV as each stage is built.
  */
-type NavItem = { to: string; label: string; icon: () => ReactNode; end: boolean; match?: string[] }
+type NavItem = { to: string; label: string; icon: (props: { size?: number; className?: string }) => ReactNode; end: boolean; match?: string[] }
 // "match" lists every address that belongs under a tab, so the tab stays lit on those screens.
 const NAV: NavItem[] = [
-  { to: '/', label: 'Home', icon: HomeIcon, end: true },
-  { to: '/catalogue', label: 'Catalogue', icon: ListIcon, end: false, match: ['/catalogue', '/figure'] },
-  { to: '/listings', label: 'Listings', icon: TagIcon, end: false, match: ['/listing', '/not-listed'] },
-  { to: '/quick', label: 'Quick', icon: PlusIcon, end: false, match: ['/quick', '/add', '/sell'] },
-  { to: '/more', label: 'More', icon: MoreIcon, end: false, match: ['/more', '/collections', '/settings', '/import', '/check', '/sale'] },
+  { to: '/', label: 'Home', icon: IconHome, end: true },
+  { to: '/catalogue', label: 'Catalogue', icon: IconList, end: false, match: ['/catalogue', '/figure'] },
+  { to: '/listings', label: 'Listings', icon: IconTag, end: false, match: ['/listing', '/not-listed'] },
+  { to: '/quick', label: 'Quick', icon: IconPlusCircle, end: false, match: ['/quick', '/add', '/sell'] },
+  { to: '/more', label: 'More', icon: IconMore, end: false, match: ['/more', '/collections', '/settings', '/import', '/check', '/sale'] },
 ]
 
 export function AppShell() {
   const { pathname, search } = useLocation()
-  const { behind, refreshing, reload } = useData()
+  const { behind, refreshing, reload, db, status } = useData()
   const isActive = (item: NavItem) => (item.end ? pathname === item.to : (item.match ?? [item.to]).some((prefix) => pathname.startsWith(prefix)))
 
   // A new screen always opens at its top. (Changing only the search or filters keeps your place.)
@@ -30,12 +31,20 @@ export function AppShell() {
   useEffect(() => {
     window.scrollTo(0, 0)
   }, [screen])
+
+  // The number on the Home tab: listings to take down, plus sales waiting to be shipped.
+  const toDo = status === 'ready' ? db.tasks.filter((task) => task.done_at === null).length + db.sales.filter((sale) => sale.status === 'to_ship').length : 0
+
+  // The picture-led screens get a wider page on a computer; forms and lists stay narrow so they are easy to read.
+  const wide = pathname === '/' || pathname === '/catalogue' || pathname.startsWith('/collections')
+  const width = wide ? 'max-w-5xl' : 'max-w-3xl'
+
   return (
     <div className="flex flex-1 flex-col">
       <header className="pt-safe sticky top-0 z-10 border-b border-line bg-page/90 backdrop-blur">
-        <UpdateBanner />
-        <div className="px-safe mx-auto flex h-14 w-full max-w-3xl items-center gap-3">
-          <NavLink to="/" aria-label="Home" className="shrink-0">
+        <UpdateBanner wide={wide} />
+        <div className={`px-safe mx-auto flex h-14 w-full ${width} items-center gap-2`}>
+          <NavLink to="/" aria-label="Home" className="press-scale -ml-2 grid size-11 shrink-0 place-items-center rounded-xl">
             <Logo size={28} />
           </NavLink>
           <SearchBox />
@@ -46,16 +55,18 @@ export function AppShell() {
                 to={item.to}
                 end={item.end}
                 aria-current={isActive(item) ? 'page' : undefined}
-                className={`inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold ${isActive(item) ? 'bg-accent-soft text-accent' : 'text-ink-2 hover:bg-surface-2'}`}
+                className={`press-scale inline-flex min-h-11 items-center gap-1.5 rounded-lg px-3 text-sm font-semibold ${isActive(item) ? 'bg-accent-soft text-accent' : 'text-ink-2 active:bg-surface-2'}`}
               >
                 {item.label}
+                {item.to === '/' ? <ToDoBadge count={toDo} /> : null}
+                {item.to === '/' && toDo > 0 ? <span className="sr-only">, {toDo} to do</span> : null}
               </NavLink>
             ))}
           </nav>
         </div>
       </header>
 
-      <main className="px-safe mx-auto w-full max-w-3xl flex-1 py-5">
+      <main className={`px-safe mx-auto w-full ${width} flex-1 py-5`}>
         {behind ? (
           <div className="mb-4 rounded-xl bg-warn-soft px-3.5 py-3 text-sm font-medium text-warn" role="status">
             Your last change was saved, but the app could not refresh afterwards, so this screen may be out of date.{' '}
@@ -64,27 +75,50 @@ export function AppShell() {
             </button>
           </div>
         ) : null}
-        <Outlet />
+        <div key={screen} className="animate-screen-in">
+          <Outlet />
+        </div>
       </main>
 
       <nav aria-label="Main" className="pb-safe sticky bottom-0 z-10 border-t border-line bg-surface sm:hidden">
         <ul className="mx-auto flex max-w-3xl">
-          {NAV.map((item) => (
-            <li key={item.to} className="flex-1">
-              <NavLink
-                to={item.to}
-                end={item.end}
-                aria-current={isActive(item) ? 'page' : undefined}
-                className={`flex min-h-14 flex-col items-center justify-center gap-0.5 text-xs font-semibold ${isActive(item) ? 'text-accent' : 'text-ink-3'}`}
-              >
-                <item.icon />
-                {item.label}
-              </NavLink>
-            </li>
-          ))}
+          {NAV.map((item) => {
+            const active = isActive(item)
+            return (
+              <li key={item.to} className="flex-1">
+                <NavLink
+                  to={item.to}
+                  end={item.end}
+                  aria-current={active ? 'page' : undefined}
+                  className={`press-scale flex min-h-14 flex-col items-center justify-center gap-0.5 text-xs font-semibold ${active ? 'text-accent' : 'text-ink-3'}`}
+                >
+                  <span className={`relative flex h-7 w-14 items-center justify-center rounded-full transition-colors ${active ? 'bg-accent-soft' : ''}`}>
+                    <item.icon size={22} />
+                    {item.to === '/' ? (
+                      <span className="absolute -top-1 right-0.5 flex">
+                        <ToDoBadge count={toDo} ring />
+                      </span>
+                    ) : null}
+                  </span>
+                  {item.label}
+                  {item.to === '/' && toDo > 0 ? <span className="sr-only">, {toDo} to do</span> : null}
+                </NavLink>
+              </li>
+            )
+          })}
         </ul>
       </nav>
     </div>
+  )
+}
+
+/** The small number on the Home tab. Nothing is drawn when there is nothing to do. (The words for screen readers sit beside the tab's label.) */
+function ToDoBadge({ count, ring = false }: { count: number; ring?: boolean }) {
+  if (count <= 0) return null
+  return (
+    <span aria-hidden="true" className={`inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-accent px-1 text-[11px] leading-none font-bold text-accent-ink tabular-nums ${ring ? 'ring-2 ring-surface' : ''}`}>
+      {count > 99 ? '99+' : count}
+    </span>
   )
 }
 
@@ -96,6 +130,7 @@ function SearchBox() {
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const [params] = useSearchParams()
+  const input = useRef<HTMLInputElement>(null)
   const onCatalogue = pathname === '/catalogue'
   const current = onCatalogue ? (params.get('q') ?? '') : ''
   const [text, setText] = useState(current)
@@ -120,9 +155,19 @@ function SearchBox() {
     ;(document.activeElement as HTMLElement | null)?.blur()
   }
 
+  // The same as deleting every letter by hand: on the catalogue the list widens again at
+  // once; elsewhere only the box empties and the screen stays put.
+  function clear() {
+    setText('')
+    if (onCatalogue) go('')
+    input.current?.focus()
+  }
+
   return (
-    <form role="search" onSubmit={submit} className="min-w-0 flex-1">
+    <form role="search" onSubmit={submit} className="relative min-w-0 flex-1">
+      <IconSearch size={20} className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-ink-3" />
       <input
+        ref={input}
         type="search"
         value={text}
         onChange={(e) => {
@@ -137,60 +182,15 @@ function SearchBox() {
         autoCapitalize="none"
         autoCorrect="off"
         spellCheck={false}
-        className="block h-10 w-full rounded-full border border-line bg-surface px-4 text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/30"
+        className={`block h-11 w-full appearance-none rounded-full border border-line-2 bg-surface pl-11 text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/30 [&::-webkit-search-cancel-button]:hidden ${text ? 'pr-11' : 'pr-4'}`}
       />
+      {text ? (
+        <button type="button" onClick={clear} aria-label="Clear search" className="press-scale absolute top-0 right-0 grid size-11 place-items-center rounded-full text-ink-2">
+          <span className="grid size-6 place-items-center rounded-full bg-surface-2">
+            <IconClose size={14} />
+          </span>
+        </button>
+      ) : null}
     </form>
-  )
-}
-
-function Icon({ children }: { children: ReactNode }) {
-  return (
-    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {children}
-    </svg>
-  )
-}
-
-function HomeIcon() {
-  return (
-    <Icon>
-      <path d="M3 10.5 12 3l9 7.5" />
-      <path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5" />
-    </Icon>
-  )
-}
-
-function ListIcon() {
-  return (
-    <Icon>
-      <path d="M8 6h13M8 12h13M8 18h13" />
-      <path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01" />
-    </Icon>
-  )
-}
-
-function TagIcon() {
-  return (
-    <Icon>
-      <path d="M20.6 13.4 13.400 20.600a2 2 0 0 1-2.800 0L3 13V4h9l8.600 8.600a.600.600 0 0 1 0 .800Z" />
-      <path d="M7.500 8h.010" />
-    </Icon>
-  )
-}
-
-function MoreIcon() {
-  return (
-    <Icon>
-      <path d="M5 12h.010M12 12h.010M19 12h.010" />
-    </Icon>
-  )
-}
-
-function PlusIcon() {
-  return (
-    <Icon>
-      <circle cx="12" cy="12" r="9" />
-      <path d="M12 8v8M8 12h8" />
-    </Icon>
   )
 }

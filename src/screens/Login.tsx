@@ -52,7 +52,7 @@ export function Login() {
     <FullScreenMessage>
       <div className="mb-8 flex flex-col items-center text-center">
         <Logo size={56} />
-        <h1 className="mt-4 text-2xl font-bold tracking-tight">Collectables Tracker</h1>
+        <h1 className="mt-4 text-display">Collectables Tracker</h1>
         <p className="mt-1 text-ink-2">{mode === 'signIn' ? 'Sign in to continue.' : 'Reset your password.'}</p>
       </div>
 

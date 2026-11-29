@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
-import { EntryRow } from '../components/catalogue-ui'
-import { Button, Card, Notice } from '../components/ui'
+import { EntryCard, EntryRow } from '../components/catalogue-ui'
+import { IconCheck, IconChevronRight, IconClose, IconFilter, IconGrid, IconList, IconSearch } from '../components/icons'
+import { Button, Card, CountBadge, EmptyState, inputClass, Notice, PageHeader, Segmented } from '../components/ui'
 import { useData } from '../data/store'
 import type { Facets } from '../lib/catalogue/build'
 import {
@@ -24,6 +25,22 @@ import {
   type Sort,
 } from '../lib/catalogue/filter'
 
+/** How the figures are laid out: rows with every detail, or a grid of pictures. */
+type View = 'list' | 'grid'
+const VIEW_KEY = 'catalogue-view'
+
+/** The layout chosen last time on this device. A phone in private mode has no storage: use the list. */
+function readView(): View {
+  try {
+    return window.localStorage.getItem(VIEW_KEY) === 'grid' ? 'grid' : 'list'
+  } catch {
+    return 'list'
+  }
+}
+
+/** A quiet text button sized for a row of chips: smaller type, still 44px tall. */
+const smallQuiet = 'min-h-11! px-3! text-sm!'
+
 /**
  * The catalogue: every figure, with counts and listed badges, narrowed by search and tags.
  * The filter lives in the address bar, so a filtered view can be saved, reloaded and
@@ -39,13 +56,28 @@ export function Catalogue() {
   const [busy, setBusy] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [view, setView] = useState<View>(readView)
+  const [barRef, stuck] = useStuck()
 
   const matches = useMemo(() => applyFilter(catalogue.entries, filter), [catalogue, filter])
   const tally = useMemo(() => tallyCopies(matches), [matches])
   const copyLevel = isCopyLevel(filter)
 
   const setFilter = (next: Filter) => setParams(toQuery(next), { replace: true })
+  const clearAll = () => setParams('', { replace: true })
   const query = toQuery(filter)
+  const chosen = chosenCount(filter)
+  const filtered = !isEmptyFilter(filter)
+  const search = filter.q.trim()
+
+  function chooseView(next: View) {
+    setView(next)
+    try {
+      window.localStorage.setItem(VIEW_KEY, next)
+    } catch {
+      // No storage on this device: the choice simply lasts until the app is closed.
+    }
+  }
 
   async function save() {
     if (busy) return
@@ -79,85 +111,92 @@ export function Catalogue() {
   // Where a figure page's "back" link should return to: this list, exactly as it is now.
   const here = `/catalogue${query ? `?${query}` : ''}`
 
+  const countText = `${matches.length} ${matches.length === 1 ? 'figure' : 'figures'} · ${tally.total} ${
+    filter.chosen.listed.length === 1 && filter.chosen.listed[0] === 'no' ? 'to list' : tally.total === 1 ? 'copy' : 'copies'
+  }`
+
   return (
-    <div className="space-y-3">
-      <div className="flex items-end justify-between gap-3">
-        <h1 className="text-2xl font-bold tracking-tight">Catalogue</h1>
-        <p className="text-sm text-ink-2" role="status">
-          {matches.length} {matches.length === 1 ? 'figure' : 'figures'} · {tally.total}{' '}
-          {filter.chosen.listed.length === 1 && filter.chosen.listed[0] === 'no' ? 'to list' : tally.total === 1 ? 'copy' : 'copies'}
-        </p>
-      </div>
-
-      {filter.q.trim() ? (
-        <p className="text-sm text-ink-2">
-          Searching for “{filter.q.trim()}”{filter.sort === 'name' ? ', best matches first' : ''}.{' '}
-          <button type="button" className="font-semibold text-accent underline" onClick={() => setFilter({ ...filter, q: '' })}>
-            Clear search
-          </button>
-        </p>
-      ) : null}
-
-      <div className="flex flex-wrap items-center gap-2">
-        <Button variant="secondary" onClick={() => setPanelOpen((open) => !open)} aria-expanded={panelOpen}>
-          Filters{chosenCount(filter) > 0 ? ` (${chosenCount(filter)})` : ''}
-        </Button>
-        <label className="flex items-center gap-2 text-sm text-ink-2">
-          <span>Sort</span>
-          <select
-            className="min-h-12 rounded-xl border border-line bg-surface px-3 text-ink"
-            value={filter.sort}
-            onChange={(e) => setFilter({ ...filter, sort: e.target.value as Sort })}
-          >
-            {SORTS.map((sort) => (
-              <option key={sort} value={sort}>
-                {SORT_LABEL[sort]}
-              </option>
-            ))}
-          </select>
-        </label>
-        {!isEmptyFilter(filter) ? (
-          <Button variant="quiet" onClick={() => setParams('', { replace: true })}>
-            Clear all
-          </Button>
+    <div className="flex flex-col gap-3">
+      <PageHeader title="Catalogue" right={<p role="status">{countText}</p>}>
+        {search ? (
+          <div className="flex items-center justify-between gap-2">
+            <p className="min-w-0 text-sm">
+              Searching for “{search}”{filter.sort === 'name' ? ', best matches first' : ''}.
+            </p>
+            <Button variant="quiet" className={`${smallQuiet} -mr-3 shrink-0`} onClick={() => setFilter({ ...filter, q: '' })}>
+              Clear search
+            </Button>
+          </div>
         ) : null}
-        {!isEmptyFilter(filter) && !saving && !db.savedFilters.some((s) => s.query === query) ? (
-          <Button variant="quiet" onClick={() => setSaving(true)}>
-            Save this filter
+      </PageHeader>
+
+      {/* The toolbar stays under the app's header while the list scrolls beneath it. */}
+      <div ref={barRef} className="sticky top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-5 -mx-4 -my-1 bg-page px-4 py-2">
+        <div className="flex items-center gap-2">
+          <Button variant="secondary" className="relative shrink-0 px-3!" onClick={() => setPanelOpen((open) => !open)} aria-expanded={panelOpen}>
+            <IconFilter size={20} />
+            Filters
+            {chosen > 0 ? (
+              <span className="absolute -right-1.5 -top-1.5">
+                <CountBadge tone="accent">{chosen}</CountBadge>
+              </span>
+            ) : null}
           </Button>
-        ) : null}
+          <label className="flex min-w-0 flex-1 items-center gap-2 sm:flex-none">
+            <span className="sr-only text-sm text-ink-2 sm:not-sr-only">Sort</span>
+            <select className={`${inputClass} truncate px-2.5! sm:w-48`} value={filter.sort} onChange={(e) => setFilter({ ...filter, sort: e.target.value as Sort })}>
+              {SORTS.map((sort) => (
+                <option key={sort} value={sort}>
+                  {SORT_LABEL[sort]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="shrink-0 sm:ml-auto">
+            <ViewSwitch view={view} onSelect={chooseView} />
+          </div>
+        </div>
+        {/* Once the title has scrolled away, the count hangs under the toolbar so it is never lost. */}
+        <p
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-x-0 top-full border-b border-line bg-page px-4 pb-1.5 text-sm text-ink-2 transition-opacity duration-150 ${stuck ? 'opacity-100' : 'opacity-0'}`}
+        >
+          {countText}
+        </p>
       </div>
 
       {/* What is chosen now: tap a chip to remove it. */}
-      {chosenCount(filter) > 0 || filter.includeUnowned ? (
-        <ul className="flex flex-wrap gap-1.5" aria-label="Chosen filters">
-          {GROUPS.flatMap((group) =>
-            filter.chosen[group].map((value) => (
-              <li key={`${group}:${value}`}>
-                <button
-                  type="button"
-                  onClick={() => setFilter(toggle(filter, group, value))}
-                  className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-accent px-3 text-sm font-semibold text-accent-ink"
-                  aria-label={`Remove filter ${valueLabel(group, value)}`}
-                >
-                  {valueLabel(group, value)} <span aria-hidden="true">×</span>
-                </button>
-              </li>
-            )),
-          )}
-          {filter.includeUnowned ? (
-            <li>
-              <button
-                type="button"
-                onClick={() => setFilter({ ...filter, includeUnowned: false })}
-                className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-accent px-3 text-sm font-semibold text-accent-ink"
-                aria-label="Stop including figures I no longer own"
-              >
-                Including none owned <span aria-hidden="true">×</span>
-              </button>
-            </li>
+      {filtered ? (
+        <div className="flex flex-wrap items-center gap-x-1.5">
+          {chosen > 0 || filter.includeUnowned ? (
+            <ul className="flex flex-wrap items-center gap-x-1.5" aria-label="Chosen filters">
+              {GROUPS.flatMap((group) =>
+                filter.chosen[group].map((value) => (
+                  <li key={`${group}:${value}`}>
+                    <RemoveChip label={`Remove filter ${valueLabel(group, value)}`} onRemove={() => setFilter(toggle(filter, group, value))}>
+                      {valueLabel(group, value)}
+                    </RemoveChip>
+                  </li>
+                )),
+              )}
+              {filter.includeUnowned ? (
+                <li>
+                  <RemoveChip label="Stop including figures I no longer own" onRemove={() => setFilter({ ...filter, includeUnowned: false })}>
+                    Including none owned
+                  </RemoveChip>
+                </li>
+              ) : null}
+            </ul>
           ) : null}
-        </ul>
+          <Button variant="quiet" className={smallQuiet} onClick={clearAll}>
+            Clear all
+          </Button>
+          {!saving && !db.savedFilters.some((s) => s.query === query) ? (
+            <Button variant="quiet" className={smallQuiet} onClick={() => setSaving(true)}>
+              Save this filter
+            </Button>
+          ) : null}
+        </div>
       ) : null}
 
       {panelOpen ? <FilterPanel filter={filter} facets={catalogue.facets} onChange={setFilter} onClose={() => setPanelOpen(false)} /> : null}
@@ -166,17 +205,27 @@ export function Catalogue() {
       {db.savedFilters.length > 0 ? (
         <ul className="flex flex-wrap items-center gap-2" aria-label="Saved filters">
           {db.savedFilters.map((saved) => (
-            <li key={saved.id} className="inline-flex items-center rounded-full border border-line bg-surface">
-              <Link to={`/catalogue?${saved.query}`} className="inline-flex min-h-11 items-center pl-4 pr-2 text-sm font-semibold text-accent">
+            <li key={saved.id} className="inline-flex items-center rounded-full bg-surface shadow-card">
+              <Link to={`/catalogue?${saved.query}`} className="press inline-flex min-h-11 items-center rounded-l-full pl-4 pr-2 text-sm font-semibold text-accent">
                 {saved.name}
               </Link>
               {confirmDelete === saved.id ? (
-                <button type="button" disabled={busy} onClick={() => removeSaved(saved.id)} className="mr-1 inline-flex min-h-9 items-center rounded-full bg-bad-soft px-3 text-sm font-bold text-bad">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => removeSaved(saved.id)}
+                  className="press-scale inline-flex min-h-11 items-center rounded-full bg-bad-soft px-3.5 text-sm font-bold text-bad disabled:opacity-60"
+                >
                   Delete?
                 </button>
               ) : (
-                <button type="button" onClick={() => setConfirmDelete(saved.id)} aria-label={`Delete saved filter ${saved.name}`} className="grid size-11 place-items-center text-lg text-ink-2">
-                  ×
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(saved.id)}
+                  aria-label={`Delete saved filter ${saved.name}`}
+                  className="press grid size-11 place-items-center rounded-full text-ink-2"
+                >
+                  <IconClose size={18} />
                 </button>
               )}
             </li>
@@ -192,7 +241,7 @@ export function Catalogue() {
           }}
         >
           <input
-            className="block min-h-12 w-full rounded-xl border border-line bg-surface px-3"
+            className={`${inputClass} min-w-0`}
             value={saveName}
             onChange={(e) => setSaveName(e.target.value)}
             placeholder="Name it, such as Chases to list"
@@ -211,14 +260,30 @@ export function Catalogue() {
       {error ? <Notice tone="bad">{error}</Notice> : null}
 
       {matches.length === 0 ? (
-        <Card>
-          <h2 className="font-semibold">Nothing matches</h2>
-          <p className="mt-1 text-ink-2">
-            {catalogue.entries.length === 0 ? 'Your catalogue is empty. Import your spreadsheet or add a figure.' : 'Try fewer filters, or check the spelling of your search.'}
-          </p>
-        </Card>
+        <EmptyState
+          icon={<IconSearch />}
+          title="Nothing matches"
+          action={
+            filtered ? (
+              <Button variant="secondary" onClick={clearAll}>
+                Clear all
+              </Button>
+            ) : undefined
+          }
+        >
+          {catalogue.entries.length === 0 ? 'Your catalogue is empty. Import your spreadsheet or add a figure.' : 'Try fewer filters, or check the spelling of your search.'}
+        </EmptyState>
+      ) : view === 'grid' ? (
+        <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+          {matches.map((match) => (
+            // The inner one-column grid stretches each card to the height of its row.
+            <li key={match.entry.key} className="grid grid-cols-1">
+              <EntryCard entry={match.entry} shown={copyLevel ? match.copies.length : undefined} back={here} />
+            </li>
+          ))}
+        </ul>
       ) : (
-        <Card className="p-0!">
+        <Card className="overflow-hidden p-0!">
           <ul className="divide-y divide-line">
             {matches.map((match) => (
               <li key={match.entry.key}>
@@ -229,6 +294,73 @@ export function Catalogue() {
         </Card>
       )}
     </div>
+  )
+}
+
+/**
+ * Tells the toolbar when it has stopped scrolling and is pinned under the app's header.
+ * It watches the bar against a window that starts one pixel below the bar's resting place,
+ * so the bar counts as "cut off" exactly while it is pinned.
+ */
+function useStuck() {
+  const ref = useRef<HTMLDivElement>(null)
+  const [stuck, setStuck] = useState(false)
+  useEffect(() => {
+    const bar = ref.current
+    if (!bar || typeof IntersectionObserver === 'undefined') return
+    // The bar's own "top" is the header's height including the iPhone's notch area.
+    const top = Number.parseFloat(getComputedStyle(bar).top) || 56
+    const observer = new IntersectionObserver(([entry]) => setStuck(entry !== undefined && entry.intersectionRatio < 1), {
+      // The side allowance stops the bar's edge-to-edge width from counting as cut off.
+      rootMargin: `${-Math.ceil(top + 1)}px 32px 0px 32px`,
+      threshold: 1,
+    })
+    observer.observe(bar)
+    return () => observer.disconnect()
+  }, [])
+  return [ref, stuck] as const
+}
+
+/** The List / Grid switch. The pictures are icons, so each has its name for a screen reader. */
+function ViewSwitch({ view, onSelect }: { view: View; onSelect: (next: View) => void }) {
+  return (
+    <Segmented<View>
+      label="Show as"
+      value={view}
+      onSelect={onSelect}
+      options={[
+        {
+          value: 'list',
+          label: (
+            <span className="grid w-7 place-items-center">
+              <IconList size={20} />
+              <span className="sr-only">List</span>
+            </span>
+          ),
+        },
+        {
+          value: 'grid',
+          label: (
+            <span className="grid w-7 place-items-center">
+              <IconGrid size={20} />
+              <span className="sr-only">Grid</span>
+            </span>
+          ),
+        },
+      ]}
+    />
+  )
+}
+
+/** A chosen filter. The pill is drawn 36px tall; the button around it answers a tap at 44px. */
+function RemoveChip({ label, onRemove, children }: { label: string; onRemove: () => void; children: string }) {
+  return (
+    <button type="button" onClick={onRemove} aria-label={label} className="group inline-flex min-h-11 items-center">
+      <span className="inline-flex min-h-9 items-center gap-1 rounded-full bg-accent-soft pl-3 pr-2 text-sm font-semibold text-accent transition-opacity group-active:opacity-70">
+        {children}
+        <IconClose size={16} />
+      </span>
+    </button>
   )
 }
 
@@ -249,13 +381,13 @@ function FilterPanel({ filter, facets, onChange, onClose }: { filter: Filter; fa
   }
   return (
     <Card>
-      <div className="flex items-center justify-between">
-        <h2 className="font-semibold">Filters</h2>
-        <Button variant="quiet" onClick={onClose}>
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-title">Filters</h2>
+        <Button variant="quiet" className="-my-1 -mr-2" onClick={onClose}>
           Done
         </Button>
       </div>
-      <p className="text-sm text-ink-2">Choices in different sections must all be true. Choices in the same section mean “either”.</p>
+      <p className="mt-1 text-sm text-ink-2">Choices in different sections must all be true. Choices in the same section mean “either”.</p>
       <div className="mt-2 divide-y divide-line">
         {GROUPS.map((group) => {
           const values = valuesOf(group)
@@ -267,14 +399,15 @@ function FilterPanel({ filter, facets, onChange, onClose }: { filter: Filter; fa
                 type="button"
                 aria-expanded={open.has(group)}
                 onClick={() => toggleOpen(group)}
-                className="flex min-h-11 w-full items-center justify-between text-left font-medium"
+                className="press -mx-2 flex min-h-11 w-[calc(100%+1rem)] items-center justify-between gap-3 rounded-lg px-2 text-left font-semibold"
               >
-                <span>
+                <span className="flex min-w-0 items-center gap-2">
                   {GROUP_LABEL[group]}
-                  {chosen.length > 0 ? ` (${chosen.length} chosen)` : ''}
+                  {chosen.length > 0 ? <span className="rounded-full bg-accent-soft px-2 py-0.5 text-xs font-bold text-accent">{chosen.length} chosen</span> : null}
                 </span>
-                <span className="text-sm text-ink-2" aria-hidden="true">
-                  {values.length} {open.has(group) ? '▾' : '▸'}
+                <span className="flex shrink-0 items-center gap-1 text-sm font-normal text-ink-2 tabular-nums" aria-hidden="true">
+                  {values.length}
+                  <IconChevronRight size={18} className={`transition-transform ${open.has(group) ? 'rotate-90' : ''}`} />
                 </span>
               </button>
               {open.has(group) ? (
@@ -287,10 +420,11 @@ function FilterPanel({ filter, facets, onChange, onClose }: { filter: Filter; fa
                         type="button"
                         aria-pressed={on}
                         onClick={() => onChange(toggle(filter, group, value))}
-                        className={`inline-flex min-h-11 items-center gap-1 rounded-full px-3 text-sm font-medium ${on ? 'bg-accent text-accent-ink' : 'bg-surface-2 text-ink-2'}`}
+                        className={`press-scale inline-flex min-h-11 items-center gap-1.5 rounded-full px-3.5 text-sm font-semibold ${on ? 'bg-accent-soft text-accent' : 'bg-surface-2 text-ink-2'}`}
                       >
+                        {on ? <IconCheck size={16} /> : null}
                         {label}
-                        {count !== null ? <span>{count}</span> : null}
+                        {count !== null ? <span className="font-normal tabular-nums">{count}</span> : null}
                       </button>
                     )
                   })}

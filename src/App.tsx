@@ -3,7 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
 import { useAuth } from './auth/auth-context'
 import { AuthProvider } from './auth/AuthProvider'
 import { AppShell } from './components/AppShell'
-import { Button, FullScreenMessage, Logo, Notice, Spinner } from './components/ui'
+import { Button, FullScreenMessage, Logo, Notice, SkeletonList, Spinner } from './components/ui'
 import { UpdateBanner, UpdateProvider } from './components/update'
 import { configProblem } from './lib/supabase'
 import { DataProvider, useData } from './data/store'
@@ -98,7 +98,7 @@ function AuthGate() {
         <FullScreenMessage>
           <div className="mb-6 flex flex-col items-center text-center">
             <Logo size={56} />
-            <h1 className="mt-4 text-2xl font-bold tracking-tight">Can’t reach the database</h1>
+            <h1 className="mt-4 text-display">Can’t reach the database</h1>
           </div>
           <Notice tone="warn">
             Check your internet connection. You have not been signed out; the app just could not confirm your
@@ -141,11 +141,8 @@ function Opening() {
 function Loaded({ children }: { children: ReactNode }) {
   const { status, error, reload } = useData()
   if (status === 'loading') {
-    return (
-      <div className="flex items-center gap-2 text-ink-2" role="status">
-        <Spinner /> Loading your collection…
-      </div>
-    )
+    // Grey placeholder rows in the shape of the list that is about to appear.
+    return <SkeletonList />
   }
   if (status === 'error') {
     return (

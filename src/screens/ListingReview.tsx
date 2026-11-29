@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { Chip } from '../components/catalogue-ui'
-import { Button, Card, Notice } from '../components/ui'
+import { IconCheck, IconChevronLeft, IconExternal } from '../components/icons'
+import { PhotoStack } from '../components/Photo'
+import { Button, EmptyState, LinkButton, Notice, PageHeader } from '../components/ui'
 import { useData } from '../data/store'
 import type { ListingView } from '../lib/catalogue/build'
 import { todayIso } from '../lib/form-values'
@@ -23,28 +25,34 @@ export function ListingReview() {
   )
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       <div>
-        <Link to="/listings" className="inline-flex min-h-11 items-center text-sm font-semibold text-accent">
-          ‹ Listings
+        <Link to="/listings" className="-ml-1 inline-flex min-h-11 items-center gap-0.5 text-sm font-semibold text-accent">
+          <IconChevronLeft size={18} />
+          Listings
         </Link>
-        <h1 className="text-2xl font-bold tracking-tight">Unconfirmed listings</h1>
-        <p className="mt-1 text-ink-2">
-          These come from old screenshots, so they may have sold or changed. Until you confirm or remove one, the app counts it as listed, to keep you
-          from double-listing. Check each on the site and tap what’s true.
-        </p>
+        <PageHeader title="Unconfirmed listings">
+          <p>
+            These come from old screenshots, so they may have sold or changed. Until you confirm or remove one, the app counts it as listed, to keep
+            you from double-listing. Check each on the site and tap what’s true.
+          </p>
+        </PageHeader>
       </div>
-      <p className="text-sm font-semibold" role="status">
+      <p className="text-sm font-semibold text-ink-2" role="status">
         {waiting.length === 0 ? 'All confirmed.' : `${waiting.length} left to confirm or remove`}
       </p>
       {waiting.length === 0 ? (
-        <Card>
-          <h2 className="font-semibold">Nothing left to review</h2>
-          <p className="mt-1 text-ink-2">Every listing has been checked.</p>
-          <Link to="/listings" className="mt-2 inline-flex min-h-11 items-center font-semibold text-accent">
-            Back to listings
-          </Link>
-        </Card>
+        <EmptyState
+          icon={<IconCheck />}
+          title="Nothing left to review"
+          action={
+            <LinkButton variant="secondary" to="/listings">
+              Back to listings
+            </LinkButton>
+          }
+        >
+          Every listing has been checked.
+        </EmptyState>
       ) : (
         <ul className="space-y-3">
           {waiting.map((view) => (
@@ -88,19 +96,25 @@ function ReviewCard({ view }: { view: ListingView }) {
   }
 
   return (
-    <li className="rounded-2xl border border-line bg-surface p-4">
-      <div className="flex items-start justify-between gap-3">
-        <p className="min-w-0 font-semibold">{listingName(catalogue, view)}</p>
-        <p className="shrink-0 font-semibold tabular-nums">{formatCentsOrUnknown(l.price_cents, 'No price')}</p>
-      </div>
-      <div className="mt-1 flex flex-wrap items-center gap-1.5">
-        <Chip tone="good">{view.platform}</Chip>
-        {view.isSet ? <Chip>Set</Chip> : null}
-        {l.quantity > 1 ? <Chip>Quantity {l.quantity}</Chip> : null}
+    <li className="rounded-2xl bg-surface p-4 shadow-card">
+      <div className="flex items-center gap-3">
+        <PhotoStack entries={view.figureIds.map((id) => catalogue.byKey.get(id))} size="sm" />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-start justify-between gap-3">
+            <p className="min-w-0 text-headline">{listingName(catalogue, view)}</p>
+            <p className="shrink-0 text-headline tabular-nums">{formatCentsOrUnknown(l.price_cents, 'No price')}</p>
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            <Chip tone="good">{view.platform}</Chip>
+            {view.isSet ? <Chip>Set</Chip> : null}
+            {l.quantity > 1 ? <Chip>Quantity {l.quantity}</Chip> : null}
+          </div>
+        </div>
       </div>
       {listingLink(view) ? (
-        <a href={listingLink(view) ?? undefined} target="_blank" rel="noreferrer noopener" className="mt-1 inline-flex min-h-11 items-center font-semibold text-accent underline">
-          Open it on {view.platform} ↗
+        <a href={listingLink(view) ?? undefined} target="_blank" rel="noreferrer noopener" className="mt-1 inline-flex min-h-11 items-center gap-1.5 font-semibold text-accent active:opacity-70">
+          Open it on {view.platform}
+          <IconExternal size={18} />
         </a>
       ) : null}
       {error ? (
@@ -115,6 +129,7 @@ function ReviewCard({ view }: { view: ListingView }) {
         {twin && shared ? (
           <Button
             variant="secondary"
+            className="py-2 text-center"
             disabled={busy}
             onClick={() =>
               run(async () => {
@@ -128,13 +143,9 @@ function ReviewCard({ view }: { view: ListingView }) {
             Right, and {view.isSet ? 'they’re the same copies' : 'it’s the same copy'} as my {twin.platform} listing
           </Button>
         ) : null}
-        <Link
-          to={`/listing/${encodeURIComponent(l.id)}`}
-          state={{ back: '/listings/review' }}
-          className="inline-flex min-h-12 items-center justify-center rounded-xl border border-line bg-surface px-4 text-base font-semibold"
-        >
+        <LinkButton variant="secondary" to={`/listing/${encodeURIComponent(l.id)}`} state={{ back: '/listings/review' }} className="text-center">
           Something changed (edit it)
-        </Link>
+        </LinkButton>
         <Button
           variant="quiet"
           disabled={busy}

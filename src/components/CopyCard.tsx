@@ -10,7 +10,7 @@ import { reserveFigure } from '../lib/inventory/stats'
 import { formatCents } from '../lib/money'
 import { Chip, TagLink } from './catalogue-ui'
 import { SelectBox, StoragePicker, TagEditor, TextBox, TriBox, type StorageChoice } from './forms'
-import { Button, Notice } from './ui'
+import { Button, Notice, Segmented } from './ui'
 
 const SEALED = '__sealed__'
 
@@ -76,8 +76,14 @@ export function CopyChips({ view }: { view: CopyView }) {
   )
 }
 
-/** One physical copy: its details, a one-tap owner switch, and an editor. */
-export function CopyCard({ entry, view, figures }: { entry: Entry; view: CopyView; figures: Figure[] }) {
+/** The look of a copy's card: white, lifted off the page by a soft shadow. */
+const CARD = 'rounded-2xl bg-surface p-4 shadow-card'
+
+/**
+ * One physical copy: its details, a one-tap owner switch, and an editor.
+ * `nested` draws it as a plain row inside a group's card (a card inside a card would be clutter).
+ */
+export function CopyCard({ entry, view, figures, nested = false }: { entry: Entry; view: CopyView; figures: Figure[]; nested?: boolean }) {
   const { actions } = useData()
   const navigate = useNavigate()
   const { copy } = view
@@ -112,31 +118,28 @@ export function CopyCard({ entry, view, figures }: { entry: Entry; view: CopyVie
   const warning = pendingBucket ? leavingSaleWarning(entry, view) : null
 
   return (
-    <li className="rounded-2xl border border-line bg-surface p-4">
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="mr-1 font-semibold">{copy.code ?? 'Copy'}</span>
+    <li className={nested ? 'py-4 last:pb-0' : CARD}>
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-3">
+        <span className="mr-1 text-headline tabular-nums">{copy.code ?? 'Copy'}</span>
         <CopyChips view={view} />
       </div>
-      <p className="mt-1.5 text-sm text-ink-2">{conditionLine(view)}</p>
-      {copy.condition_note ? <p className="mt-0.5 text-sm text-ink-2">Note: {copy.condition_note}</p> : null}
-      {copy.protector_note ? <p className="mt-0.5 text-sm text-ink-2">Case: {copy.protector_note}</p> : null}
-      {copy.check_note ? <p className="mt-0.5 text-sm text-warn">To check: {copy.check_note}</p> : null}
-      <p className="mt-0.5 text-sm text-ink-2">Cost: {copy.cost_cents === null ? 'unknown' : formatCents(copy.cost_cents)}</p>
+      <div className="mt-2.5 space-y-0.5 text-sm text-ink-2">
+        <p>{conditionLine(view)}</p>
+        {copy.condition_note ? <p>Note: {copy.condition_note}</p> : null}
+        {copy.protector_note ? <p>Case: {copy.protector_note}</p> : null}
+        {copy.check_note ? <p className="font-medium text-warn">To check: {copy.check_note}</p> : null}
+        <p>Cost: {copy.cost_cents === null ? 'unknown' : formatCents(copy.cost_cents)}</p>
+      </div>
 
       {/* Owner: one tap. */}
-      <div className="mt-3 grid grid-cols-3 gap-1 rounded-xl bg-surface-2 p-1" role="group" aria-label={`Owner of ${copy.code ?? 'this copy'}`}>
-        {BUCKETS.map((bucket) => (
-          <button
-            key={bucket}
-            type="button"
-            disabled={busy}
-            aria-pressed={copy.bucket === bucket}
-            onClick={() => chooseBucket(bucket)}
-            className={`min-h-11 rounded-lg px-1 text-sm font-semibold ${copy.bucket === bucket ? 'bg-accent text-accent-ink' : 'text-ink-2'}`}
-          >
-            {BUCKET_SHORT[bucket]}
-          </button>
-        ))}
+      <div className="mt-3">
+        <Segmented
+          label={`Owner of ${copy.code ?? 'this copy'}`}
+          value={copy.bucket}
+          busy={busy}
+          onSelect={chooseBucket}
+          options={BUCKETS.map((bucket) => ({ value: bucket, label: BUCKET_SHORT[bucket] }))}
+        />
       </div>
 
       {pendingBucket && warning ? (
@@ -169,9 +172,9 @@ export function CopyCard({ entry, view, figures }: { entry: Entry; view: CopyVie
       ) : null}
 
       {entry.kind === 'sealed' && figures.length > 0 ? (
-        <div className="mt-3">
+        <div className="mt-4">
           <p className="text-sm font-medium text-ink-2">Opened it? Say what was inside:</p>
-          <div className="mt-1 flex flex-wrap gap-2">
+          <div className="mt-2 flex flex-wrap gap-2">
             {figures.map((figure) => (
               <Button
                 key={figure.id}
@@ -189,12 +192,12 @@ export function CopyCard({ entry, view, figures }: { entry: Entry; view: CopyVie
               </Button>
             ))}
           </div>
-          <p className="mt-1 text-sm text-ink-3">Tapped the wrong one? Open the copy on that figure’s page, choose “Edit this copy”, and change “Which figure”.</p>
+          <p className="mt-2 text-sm text-ink-3">Tapped the wrong one? Open the copy on that figure’s page, choose “Edit this copy”, and change “Which figure”.</p>
         </div>
       ) : null}
 
-      <div className="mt-2">
-        <Button variant="quiet" onClick={() => setEditing((open) => !open)} aria-expanded={editing}>
+      <div className="-mb-2 mt-1">
+        <Button variant="quiet" className="-ml-3 px-3!" onClick={() => setEditing((open) => !open)} aria-expanded={editing}>
           {editing ? 'Close' : 'Edit this copy'}
         </Button>
       </div>
@@ -277,7 +280,7 @@ export function CopyEditor({ views, figures, onDone }: { views: CopyView[]; figu
   }
 
   return (
-    <div className="mt-3 space-y-3 border-t border-line pt-3">
+    <div className="mt-4 space-y-4 border-t border-line pt-4">
       {many ? (
         <>
           <p className="text-sm text-ink-2">
@@ -349,9 +352,9 @@ export function CopyEditor({ views, figures, onDone }: { views: CopyView[]; figu
         </Button>
       </div>
       {!many ? (
-        <div className="border-t border-line pt-3">
+        <div className="border-t border-line pt-2">
           {confirmRemove ? (
-            <div className="space-y-2">
+            <div className="space-y-2 pt-1">
               <Notice tone="warn">
                 Remove {first.code ?? 'this copy'} for good? Use this only for a copy added by mistake. For a copy you sold, wait for “Mark sold”.
               </Notice>
@@ -365,7 +368,7 @@ export function CopyEditor({ views, figures, onDone }: { views: CopyView[]; figu
               </div>
             </div>
           ) : (
-            <Button variant="quiet" disabled={busy} onClick={() => setConfirmRemove(true)}>
+            <Button variant="quiet" className="-ml-3 px-3! text-left" disabled={busy} onClick={() => setConfirmRemove(true)}>
               Added by mistake? Remove this copy
             </Button>
           )}
@@ -382,19 +385,21 @@ export function CopyGroup({ entry, views, figures }: { entry: Entry; views: Copy
   const first = views[0]
   const codes = views.map((v) => v.copy.code).filter(Boolean)
   return (
-    <li className="rounded-2xl border border-line bg-surface p-4">
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="mr-1 text-lg font-bold tabular-nums">{views.length} identical copies</span>
+    <li className={CARD}>
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-3">
+        <span className="mr-1 text-headline tabular-nums">{views.length} identical copies</span>
         <Chip>{BUCKET_SHORT[first.copy.bucket]}</Chip>
         <CopyChips view={first} />
       </div>
-      <p className="mt-1.5 text-sm text-ink-2">{conditionLine(first)}</p>
-      {first.copy.condition_note ? <p className="mt-0.5 text-sm text-ink-2">Note: {first.copy.condition_note}</p> : null}
-      {first.copy.protector_note ? <p className="mt-0.5 text-sm text-ink-2">Case: {first.copy.protector_note}</p> : null}
-      {first.copy.check_note ? <p className="mt-0.5 text-sm text-warn">To check: {first.copy.check_note}</p> : null}
-      <p className="mt-0.5 text-sm text-ink-2">Cost: {first.copy.cost_cents === null ? 'unknown' : `${formatCents(first.copy.cost_cents)} each`}</p>
-      {codes.length > 0 ? <p className="mt-0.5 text-sm text-ink-3">{codes.join(', ')}</p> : null}
-      <div className="mt-2 flex flex-wrap gap-2">
+      <div className="mt-2.5 space-y-0.5 text-sm text-ink-2">
+        <p>{conditionLine(first)}</p>
+        {first.copy.condition_note ? <p>Note: {first.copy.condition_note}</p> : null}
+        {first.copy.protector_note ? <p>Case: {first.copy.protector_note}</p> : null}
+        {first.copy.check_note ? <p className="font-medium text-warn">To check: {first.copy.check_note}</p> : null}
+        <p>Cost: {first.copy.cost_cents === null ? 'unknown' : `${formatCents(first.copy.cost_cents)} each`}</p>
+        {codes.length > 0 ? <p className="tabular-nums text-ink-3">{codes.join(', ')}</p> : null}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">
         <Button
           variant="secondary"
           aria-expanded={showEach}
@@ -413,9 +418,9 @@ export function CopyGroup({ entry, views, figures }: { entry: Entry; views: Copy
       </div>
       {editing && !showEach ? <CopyEditor views={views} figures={figures} onDone={() => setEditing(false)} /> : null}
       {showEach ? (
-        <ul className="mt-3 space-y-2">
+        <ul className="mt-4 divide-y divide-line border-t border-line">
           {views.map((view) => (
-            <CopyCard key={view.copy.id} entry={entry} view={view} figures={figures} />
+            <CopyCard key={view.copy.id} entry={entry} view={view} figures={figures} nested />
           ))}
         </ul>
       ) : null}

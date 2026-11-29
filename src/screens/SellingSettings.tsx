@@ -17,11 +17,11 @@ export function SellingSettings() {
   return (
     <>
       <Card className="space-y-3">
-        <h2 className="font-semibold">Selling fees</h2>
+        <h2 className="text-headline">Selling fees</h2>
         <p className="text-sm text-ink-2">Used to fill in the fee when you mark something sold. You can always type the real fee on a sale.</p>
         <ul className="divide-y divide-line">
           {platforms.map((platform) => (
-            <li key={platform.id} className="py-3">
+            <li key={platform.id} className="py-4 first:pt-1 last:pb-1">
               <FeeRow platform={platform} />
             </li>
           ))}
@@ -65,7 +65,7 @@ function FeeRow({ platform }: { platform: Platform }) {
 
   return (
     <div className="space-y-2">
-      <h3 className="font-semibold">{platform.name}</h3>
+      <h3 className="eyebrow">{platform.name}</h3>
       <div className="grid grid-cols-2 gap-3">
         <TextBox label="Percentage (%)" value={percent} onChange={setPercent} inputMode="decimal" placeholder="0" />
         <TextBox label="Plus per order ($)" value={fixed} onChange={setFixed} inputMode="decimal" placeholder="0.00" />
@@ -116,7 +116,7 @@ function General() {
 
   return (
     <Card className="space-y-3">
-      <h2 className="font-semibold">Estimates and reminders</h2>
+      <h2 className="text-headline">Estimates and reminders</h2>
       <TextBox
         label="Default sales tax rate (%)"
         value={tax}
