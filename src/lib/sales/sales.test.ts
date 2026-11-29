@@ -1,0 +1,279 @@
+import { existsSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import readXlsxFile from 'read-excel-file/node'
+import { beforeAll, describe, expect, it } from 'vitest'
+import type { Db } from '../../data/types'
+import { buildCatalogue, entryLabel, type Catalogue } from '../catalogue/build'
+import { dbFromImport } from '../catalogue/from-import'
+import type { SheetRows } from '../import/model'
+import { parseWorkbook } from '../import/parse'
+import { planSale, saleChoices } from './plan'
+import { homeReminders, monthFigures, saleRows } from './summary'
+
+const FILE = fileURLToPath(new URL('../../../Thrilljoy Starting Data for Claude Code - Greg.xlsx', import.meta.url))
+const present = existsSync(FILE)
+if (!present) console.warn(`\nSKIPPED: starting spreadsheet not found at ${FILE}. The sale checks against real data did not run.\n`)
+
+describe.skipIf(!present)("marking things sold, on Greg's real data", () => {
+  let db: Db
+  let catalogue: Catalogue
+  beforeAll(async () => {
+    const sheets: Record<string, SheetRows> = {}
+    for (const sheet of await readXlsxFile(FILE)) sheets[sheet.sheet] = sheet.data as SheetRows
+    const result = parseWorkbook(sheets)
+    if (!result.ok) throw new Error('spreadsheet did not parse')
+    db = dbFromImport(result.data)
+    catalogue = buildCatalogue(db)
+  })
+
+  const figure = (label: string, from: Catalogue = catalogue) => from.entries.find((e) => entryLabel(e) === label)!
+  const liveOn = (label: string, platform: string, from: Catalogue = catalogue) => figure(label, from).live.find((l) => l.platform === platform)!
+  /** The real data plus one more live listing, to set up a situation that does not exist today. */
+  const withListing = (id: string, platform: string, figureIds: string[], copyIds: string[] = [], quantity = 1): Catalogue =>
+    buildCatalogue({
+      ...db,
+      listings: [...db.listings, { ...db.listings[0], id, code: id, platform_id: db.platforms.find((p) => p.name === platform)!.id, quantity, status: 'live' }],
+      listingFigures: [...db.listingFigures, ...figureIds.map((figure_id, i) => ({ listing_id: id, figure_id, position: i + 1 }))],
+      listingCopies: [...db.listingCopies, ...copyIds.map((copy_id) => ({ listing_id: id, copy_id }))],
+    })
+
+  it('offers the for-sale copies with their bags, sound ones first, and never picks a flawed one for him', () => {
+    const ebay = liveOn('Draco Malfoy (Chase)', 'eBay')
+    const [choice] = saleChoices(catalogue, ebay.figureIds, ebay)
+    expect(choice.copies).toHaveLength(5)
+    expect(choice.copies.map((c) => c.copy.flaw)).toEqual([false, false, false, false, true])
+    expect(choice.copies.every((c) => c.copy.bucket === 'for_sale')).toBe(true)
+    expect(choice.preselected).toBeNull()
+  })
+
+  it('starts on the copy the listing names, even a flawed one, and on the only copy when there is just one', () => {
+    const flash = liveOn('The Flash (Chase)', 'eBay')
+    const [named] = saleChoices(catalogue, flash.figureIds, flash)
+    expect(named.copies[0].copy.code).toBe('C-0123')
+    expect(named.preselected).toBe(named.copies[0].copy.id)
+
+    const kubo = liveOn('Kubo (Hero)', 'eBay')
+    const [only] = saleChoices(catalogue, kubo.figureIds, kubo)
+    expect(only.copies.map((c) => c.copy.code)).toEqual(['C-0044'])
+    expect(only.preselected).toBe(only.copies[0].copy.id)
+  })
+
+  it('offers a copy of each figure for a set', () => {
+    const set = catalogue.listings.find((l) => l.isSet)!
+    expect(saleChoices(catalogue, set.figureIds, set).map((c) => c.entry.key)).toEqual(set.figureIds)
+  })
+
+  it('a sale from a quantity-1 listing closes it; nothing else needs to come down when copies remain', () => {
+    const ebay = liveOn('Draco Malfoy (Chase)', 'eBay')
+    const copy = figure('Draco Malfoy (Chase)').copies.find((c) => c.copy.bucket === 'for_sale' && !c.copy.flaw)!
+    const plan = planSale(catalogue, ebay, [copy.copy.id])
+    expect(plan.listingAfter).toEqual({ unitsSold: 1, quantityLeft: 0, closes: true })
+    expect(plan.takeDowns).toEqual([])
+    expect(plan.warnings).toEqual([])
+  })
+
+  it('a sale from a multi-quantity listing takes one off it', () => {
+    const zak = liveOn('Zak Bagans (Hero)', 'eBay')
+    expect(zak.listing.quantity).toBe(4)
+    const copy = figure('Zak Bagans (Hero)').copies.find((c) => c.copy.bucket === 'for_sale')!
+    const plan = planSale(catalogue, zak, [copy.copy.id])
+    expect(plan.listingAfter).toEqual({ unitsSold: 1, quantityLeft: 3, closes: false })
+    expect(plan.takeDowns).toEqual([])
+  })
+
+  it('selling the last copy of a figure that is also on another site asks for that listing to come down', () => {
+    // Kubo (Hero): one for-sale copy, on eBay. Put it on Vinted too, without saying which copy.
+    const kubo = figure('Kubo (Hero)')
+    const both = withListing('L-TEST', 'Vinted', [kubo.key])
+    const plan = planSale(both, liveOn('Kubo (Hero)', 'eBay', both), [kubo.copies.find((c) => c.copy.code === 'C-0044')!.copy.id])
+    expect(plan.takeDowns.map((t) => [t.listing.listing.id, t.reason])).toEqual([['L-TEST', 'no_copy_left']])
+    expect(plan.takeDowns[0].line).toBe(
+      'That was your last for-sale copy of Kubo (Hero). Your Vinted listing (Kubo (Hero)) has nothing behind it: take it down.',
+    )
+  })
+
+  it('selling the very same copy that is on two sites asks for the other listing to come down', () => {
+    const kubo = figure('Kubo (Hero)')
+    const copyId = kubo.copies.find((c) => c.copy.code === 'C-0044')!.copy.id
+    const both = withListing('L-TEST', 'Vinted', [kubo.key], [copyId])
+    const plan = planSale(both, liveOn('Kubo (Hero)', 'eBay', both), [copyId])
+    expect(plan.takeDowns.map((t) => [t.listing.listing.id, t.reason])).toEqual([['L-TEST', 'same_copy']])
+    expect(plan.takeDowns[0].line).toBe('C-0044 is also on your Vinted listing (Kubo (Hero)). Take that listing down.')
+  })
+
+  it('does not ask for a take-down when the other listing still has a copy behind it', () => {
+    // Aang with Momo (Hero) has more for-sale copies than its one eBay listing needs.
+    const aang = figure('Aang with Momo (Hero)')
+    const both = withListing('L-TEST', 'Vinted', [aang.key])
+    const copy = aang.copies.find((c) => c.copy.bucket === 'for_sale' && !c.copy.flaw)!
+    expect(planSale(both, liveOn('Aang with Momo (Hero)', 'eBay', both), [copy.copy.id]).takeDowns).toEqual([])
+  })
+
+  it('warns when a figure that a set listing is counting on is sold on its own', () => {
+    // Jon Snow (Chase): one for-sale copy, and it is half of the Vinted set.
+    const chase = figure('Jon Snow (Chase)')
+    const set = chase.live.find((l) => l.isSet)!
+    const copy = chase.copies.find((c) => c.copy.bucket === 'for_sale')!
+    const plan = planSale(catalogue, null, [copy.copy.id])
+    expect(plan.listingAfter).toBeNull()
+    expect(plan.takeDowns.map((t) => t.listing.listing.id)).toEqual([set.listing.id])
+    expect(plan.warnings).toEqual([
+      'Jon Snow (Chase) is part of a set listed on Vinted (Jon Snow (Hero) + Jon Snow (Chase)). Selling it separately breaks up that set.',
+    ])
+  })
+
+  it('a set sells one copy of each figure and closes; selling only half of it warns', () => {
+    const set = figure('Jon Snow (Chase)').live.find((l) => l.isSet)!
+    const picks = saleChoices(catalogue, set.figureIds, set).map((choice) => choice.copies.find((c) => !c.copy.flaw)!.copy.id)
+    const whole = planSale(catalogue, set, picks)
+    expect(whole.listingAfter).toEqual({ unitsSold: 1, quantityLeft: 0, closes: true })
+    expect(whole.warnings).toEqual([])
+    const half = planSale(catalogue, set, [picks[0]])
+    expect(half.warnings).toHaveLength(1)
+    expect(half.warnings[0]).toMatch(/^This listing is a set, but no copy of Jon Snow \(Chase\) is chosen\./)
+  })
+
+  it('lets a sealed blind box be sold still sealed, with no listing', () => {
+    const sealed = catalogue.entries.find((e) => e.kind === 'sealed' && e.counts.for_sale > 0)!
+    expect(sealed).toBeDefined()
+    const [choice] = saleChoices(catalogue, [sealed.key], null)
+    expect(choice.copies.length).toBe(sealed.counts.for_sale)
+    expect(choice.copies.every((c) => c.copy.figure_id === null)).toBe(true)
+    const plan = planSale(catalogue, null, [choice.copies[0].copy.id])
+    expect(plan).toEqual({ listingAfter: null, takeDowns: [], warnings: [] })
+  })
+
+  it('selling two at once from a multi-quantity listing counts two units', () => {
+    const zak = liveOn('Zak Bagans (Hero)', 'eBay')
+    const two = figure('Zak Bagans (Hero)').copies.filter((c) => c.copy.bucket === 'for_sale').slice(0, 2).map((c) => c.copy.id)
+    expect(planSale(catalogue, zak, two).listingAfter).toEqual({ unitsSold: 2, quantityLeft: 2, closes: false })
+  })
+
+  it('counts only copies without a flaw when it says how many are left behind a listing', () => {
+    // Faye Valentine (Chase): sound copies plus a flawed one, on two set listings. Sell a sound one on its own.
+    const faye = figure('Faye Valentine (Chase)')
+    const forSale = faye.copies.filter((c) => c.copy.bucket === 'for_sale')
+    const sound = forSale.filter((c) => !c.copy.flaw)
+    const flawed = forSale.length - sound.length
+    expect(flawed).toBeGreaterThan(0)
+    const plan = planSale(catalogue, null, [sound[0].copy.id])
+    const soundLeft = sound.length - 1
+    for (const item of plan.takeDowns) {
+      expect(item.line).toContain(`After this sale you have ${soundLeft} for-sale ${soundLeft === 1 ? 'copy' : 'copies'} of Faye Valentine (Chase) without a flaw (plus ${flawed} with a flaw`)
+    }
+  })
+
+  it('does not flag a second listing for no reason when a set sale shares an exact copy', () => {
+    // X = Bellatrix Lestrange (Hero), Y = Draco Malfoy (Chase). A set listing S2 names one Draco copy;
+    // Bellatrix also has her own listing L2. Sell a Bellatrix copy and THAT Draco copy together, with no listing.
+    const x = figure('Bellatrix Lestrange (Hero)')
+    const y = figure('Draco Malfoy (Chase)')
+    const y2 = y.copies.find((c) => c.copy.bucket === 'for_sale' && !c.copy.flaw)!.copy.id
+    const x0 = x.copies.find((c) => c.copy.bucket === 'for_sale' && !c.copy.flaw)!.copy.id
+    const base: Db = {
+      ...db,
+      listings: [
+        ...db.listings,
+        { ...db.listings[0], id: 'S2', code: 'S2', quantity: 1, status: 'live' },
+        { ...db.listings[0], id: 'L2', code: 'L2', quantity: 1, status: 'live' },
+      ],
+      listingFigures: [
+        ...db.listingFigures,
+        { listing_id: 'S2', figure_id: x.key, position: 1 },
+        { listing_id: 'S2', figure_id: y.key, position: 2 },
+        { listing_id: 'L2', figure_id: x.key, position: 1 },
+      ],
+      listingCopies: [...db.listingCopies, { listing_id: 'S2', copy_id: y2 }],
+    }
+    const plan = planSale(buildCatalogue(base), null, [x0, y2])
+    // S2 comes down because its exact Draco copy sold. Bellatrix has plenty of copies, so L2 is left alone.
+    expect(plan.takeDowns.filter((t) => t.listing.listing.id === 'S2').map((t) => t.reason)).toEqual(['same_copy'])
+    expect(plan.takeDowns.some((t) => t.listing.listing.id === 'L2')).toBe(false)
+  })
+
+  it('warns when a listing names its exact copies and a different one is pulled', () => {
+    const zak = figure('Zak Bagans (Hero)')
+    const copies = zak.copies.filter((c) => c.copy.bucket === 'for_sale' && !c.copy.flaw).map((c) => c.copy.id)
+    expect(copies.length).toBeGreaterThanOrEqual(3)
+    const named: Db = {
+      ...db,
+      listings: [...db.listings, { ...db.listings[0], id: 'N1', code: 'N1', quantity: 2, status: 'live' }],
+      listingFigures: [...db.listingFigures, { listing_id: 'N1', figure_id: zak.key, position: 1 }],
+      listingCopies: [...db.listingCopies, { listing_id: 'N1', copy_id: copies[0] }, { listing_id: 'N1', copy_id: copies[1] }],
+    }
+    const cat = buildCatalogue(named)
+    const n1 = cat.listings.find((l) => l.listing.id === 'N1')!
+    expect(planSale(cat, n1, [copies[2]]).warnings.some((w) => w.startsWith('This listing names its exact copies of Zak Bagans (Hero)'))).toBe(true)
+    expect(planSale(cat, n1, [copies[0]]).warnings).toEqual([])
+  })
+
+  it('lists every sale with its net, and keeps unknown costs out of profit', () => {
+    const rows = saleRows(db, catalogue)
+    expect(rows).toHaveLength(17)
+    expect(rows.reduce((sum, row) => sum + row.net, 0)).toBe(50151)
+    // Nothing has a cost yet, so every sale is "cost unknown".
+    expect(rows.every((row) => row.profit === null)).toBe(true)
+    // Newest first; the four undated Vinted sales last.
+    expect(rows.slice(0, 13).every((row) => row.sale.sold_on !== null)).toBe(true)
+    expect(rows.slice(13).every((row) => row.sale.sold_on === null && row.platform === 'Vinted')).toBe(true)
+    expect(rows[0].sale.sold_on! >= rows[12].sale.sold_on!).toBe(true)
+    // Two of the same figure on one sale.
+    expect(rows.find((row) => row.sale.code === 'S-003')!.name).toBe('Zak Bagans (Hero) ×2')
+  })
+
+  it('works out a month: net for everything, profit only where the cost is known', () => {
+    const rows = saleRows(db, catalogue)
+    const november = monthFigures(rows, '2026-11')
+    // The 13 dated eBay sales. The four undated Vinted sales ($120.00) are in no month.
+    expect(november).toEqual({ sales: 13, net: 38151, profitKnown: 0, salesWithCost: 0, proceedsUnknown: 38151, salesWithoutCost: 13 })
+    expect(monthFigures(rows, '2026-10').sales).toBe(0)
+
+    // Give the copy on S-001 a cost of $5.00: that sale becomes profit, the rest stay proceeds.
+    const s001 = rows.find((row) => row.sale.code === 'S-001')!
+    const costed: Db = { ...db, copies: db.copies.map((copy) => (copy.id === s001.copies[0].id ? { ...copy, cost_cents: 500 } : copy)) }
+    const after = monthFigures(saleRows(costed, buildCatalogue(costed)), '2026-11')
+    expect(after.net).toBe(38151)
+    expect(after.salesWithCost).toBe(1)
+    expect(after.profitKnown).toBe(s001.net - 500)
+    expect(after.proceedsUnknown).toBe(38151 - s001.net)
+
+    // A refunded sale counts for nothing.
+    const refunded: Db = { ...db, sales: db.sales.map((sale) => (sale.code === 'S-001' ? { ...sale, status: 'refunded' } : sale)) }
+    expect(monthFigures(saleRows(refunded, buildCatalogue(refunded)), '2026-11').net).toBe(38151 - s001.net)
+  })
+
+  it('finds what the home screen should remind him of', () => {
+    const rows = saleRows(db, catalogue)
+    const now = new Date(2026, 10, 27, 9, 0)
+    const home = homeReminders(db, catalogue, rows, '2026-11-27', now)
+    expect(home.tasks).toEqual([])
+    expect(home.toShip).toEqual([])
+    // Nothing has been up more than 30 days yet.
+    expect(home.stale).toEqual([])
+    expect(home.reminders).toEqual([])
+    expect(home.salesToReview).toBe(4)
+
+    // With the threshold at 10 days: the five eBay listings up 13 to 19 days, longest first.
+    const strict = homeReminders({ ...db, settings: { ...db.settings, stale_listing_days: 10 } }, catalogue, rows, '2026-11-27', now)
+    expect(strict.stale.map((s) => s.days)).toEqual([19, 19, 17, 15, 13])
+
+    // A reminder that has come due, a sale waiting to ship, and an open task.
+    const listing = db.listings[0]
+    const busy: Db = {
+      ...db,
+      listings: db.listings.map((l, i) => (i === 0 ? { ...l, reminder_on: '2026-11-27', reminder_note: 'drop the price' } : i === 1 ? { ...l, reminder_on: '2026-12-25' } : l)),
+      sales: db.sales.map((sale) => (sale.code === 'S-013' ? { ...sale, status: 'to_ship' } : sale)),
+      tasks: [
+        { id: 't1', kind: 'take_down', listing_id: listing.id, sale_id: db.sales[0].id, copy_id: null, note: null, created_at: '2026-11-27T10:00:00Z', done_at: null, done_how: null },
+        { id: 't2', kind: 'take_down', listing_id: listing.id, sale_id: null, copy_id: null, note: null, created_at: '2026-11-26T10:00:00Z', done_at: '2026-11-26T11:00:00Z', done_how: 'ended' },
+      ],
+    }
+    const busyCatalogue = buildCatalogue(busy)
+    const busyHome = homeReminders(busy, busyCatalogue, saleRows(busy, busyCatalogue), '2026-11-27', now)
+    expect(busyHome.reminders.map((r) => r.listing.id)).toEqual([listing.id])
+    expect(busyHome.toShip.map((r) => r.sale.code)).toEqual(['S-013'])
+    expect(busyHome.tasks.map((t) => t.task.id)).toEqual(['t1'])
+    expect(busyHome.tasks[0].listing?.listing.id).toBe(listing.id)
+    expect(busyHome.tasks[0].sale?.sale.id).toBe(db.sales[0].id)
+  })
+})

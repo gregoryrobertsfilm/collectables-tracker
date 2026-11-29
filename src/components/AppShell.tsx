@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router'
+import { useData } from '../data/store'
 import { Logo } from './ui'
 import { UpdateBanner } from './update'
 
@@ -14,18 +15,21 @@ const NAV: NavItem[] = [
   { to: '/', label: 'Home', icon: HomeIcon, end: true },
   { to: '/catalogue', label: 'Catalogue', icon: ListIcon, end: false, match: ['/catalogue', '/figure'] },
   { to: '/listings', label: 'Listings', icon: TagIcon, end: false, match: ['/listing', '/not-listed'] },
-  { to: '/add', label: 'Add', icon: PlusIcon, end: false },
-  { to: '/more', label: 'More', icon: MoreIcon, end: false, match: ['/more', '/collections', '/settings', '/import', '/check'] },
+  { to: '/quick', label: 'Quick', icon: PlusIcon, end: false, match: ['/quick', '/add', '/sell'] },
+  { to: '/more', label: 'More', icon: MoreIcon, end: false, match: ['/more', '/collections', '/settings', '/import', '/check', '/sale'] },
 ]
 
 export function AppShell() {
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
+  const { behind, refreshing, reload } = useData()
   const isActive = (item: NavItem) => (item.end ? pathname === item.to : (item.match ?? [item.to]).some((prefix) => pathname.startsWith(prefix)))
 
   // A new screen always opens at its top. (Changing only the search or filters keeps your place.)
+  // Mark sold's steps share one address and differ only after the "?", so each step counts as a screen.
+  const screen = pathname === '/sell' ? pathname + search : pathname
   useEffect(() => {
     window.scrollTo(0, 0)
-  }, [pathname])
+  }, [screen])
   return (
     <div className="flex flex-1 flex-col">
       <header className="pt-safe sticky top-0 z-10 border-b border-line bg-page/90 backdrop-blur">
@@ -52,6 +56,14 @@ export function AppShell() {
       </header>
 
       <main className="px-safe mx-auto w-full max-w-3xl flex-1 py-5">
+        {behind ? (
+          <div className="mb-4 rounded-xl bg-warn-soft px-3.5 py-3 text-sm font-medium text-warn" role="status">
+            Your last change was saved, but the app could not refresh afterwards, so this screen may be out of date.{' '}
+            <button type="button" onClick={() => void reload()} disabled={refreshing} className="min-h-11 font-bold underline">
+              {refreshing ? 'Refreshing…' : 'Refresh now'}
+            </button>
+          </div>
+        ) : null}
         <Outlet />
       </main>
 

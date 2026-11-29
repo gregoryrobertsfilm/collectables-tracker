@@ -4,8 +4,9 @@ import { useAuth } from '../auth/auth-context'
 import { friendlyAuthError } from '../auth/messages'
 import { Button, Card, Notice } from '../components/ui'
 import { supabase } from '../lib/supabase'
+import { SellingSettings } from './SellingSettings'
 
-/** Settings. Only "My account" exists so far; the other settings arrive with the features they control. */
+/** Settings: my account, selling fees and reminders, and the data tools. More settings arrive with the features they control. */
 export function Settings() {
   const { email } = useAuth()
   const [busy, setBusy] = useState<'here' | 'everywhere' | null>(null)
@@ -53,6 +54,8 @@ export function Settings() {
           password with “Forgot password?” on the sign-in screen.
         </p>
       </Card>
+
+      <SellingSettings />
 
       <Card>
         <h2 className="font-semibold">Your data</h2>

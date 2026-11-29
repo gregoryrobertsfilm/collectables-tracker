@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest'
  * touched. Add to this whenever a migration adds a function.
  */
 const MIGRATIONS = fileURLToPath(new URL('../../supabase/migrations/', import.meta.url))
-const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql']
+const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql']
 const U1 = '11111111-1111-1111-1111-111111111111'
 const U2 = '22222222-2222-2222-2222-222222222222'
 
@@ -32,7 +32,12 @@ describe('the database changes, rehearsed on a throwaway database', () => {
       grant usage on schema public to anon, authenticated;
       insert into auth.users values ('${U1}'), ('${U2}');
     `)
-    for (const file of FILES) await db.exec(readFileSync(MIGRATIONS + file, 'utf8'))
+    for (const file of FILES) {
+      // Sites that already exist when 0005 runs (as in the real database) must get their fee presets.
+      if (file.startsWith('0005')) await db.exec(`insert into public.platforms (owner_id, name) values ('${U2}', 'eBay'), ('${U2}', 'Vinted')`)
+      await db.exec(readFileSync(MIGRATIONS + file, 'utf8'))
+    }
+    const presets = (await db.query(`select name, fee_bp, fee_fixed_cents, fee_on_tax from public.platforms order by name`)).rows as Row[]
 
     const failures: string[] = []
     const ok = (name: string, cond: boolean, extra = '') => {
@@ -197,6 +202,180 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     ok('migration recorded', mig.some((r) => r.version === '0004_listing_saving'))
     const acl = await q(`select p.proname, has_function_privilege('anon', p.oid, 'execute') anon, has_function_privilege('authenticated', p.oid, 'execute') auth, p.prosecdef from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('save_listing','delete_draft_listing')`)
     ok('function grants', acl.length === 2 && acl.every((r) => r.anon === false && r.auth === true && r.prosecdef === false), JSON.stringify(acl))
+
+    // ===================================================================================
+    // Stage 6: sales, refunds, take-down tasks (0005)
+    // ===================================================================================
+    await as(U1)
+    const sell = async (payload: Row): Promise<string> => (await q('select public.record_sale($1::jsonb) as id', [JSON.stringify(payload)]))[0].id
+    const change = async (payload: Row): Promise<string> => (await q('select public.update_sale($1::jsonb) as id', [JSON.stringify(payload)]))[0].id
+    const sale = async (sid: string): Promise<Row> => (await q('select * from public.sales where id = $1', [sid]))[0]
+    const copyStatus = async (cid: string): Promise<string> => (await q('select status from public.copies where id = $1', [cid]))[0].status
+    const openTasks = async () => q('select * from public.tasks where done_at is null order by created_at, id')
+
+    const presetOf = (name: string) => presets.find((row) => row.name === name)!
+    ok('eBay got its fee preset', presetOf('eBay').fee_bp === 1360 && presetOf('eBay').fee_fixed_cents === 40 && presetOf('eBay').fee_on_tax === true, JSON.stringify(presets))
+    ok('Vinted has no fee', presetOf('Vinted').fee_bp === 0 && presetOf('Vinted').fee_fixed_cents === 0 && presetOf('Vinted').fee_on_tax === false)
+    ok('a site added later starts with no fee', (await q(`select fee_bp from public.platforms where id = $1`, [ebay]))[0].fee_bp === 0)
+    await q(`insert into public.settings (tax_rate_bp) values (750)`)
+    ok('settings row', (await q('select * from public.settings'))[0].stale_listing_days === 30)
+    await q(`update public.settings set stale_listing_days = 45`)
+    await raises('settings cannot be deleted', () => q('delete from public.settings'), /permission denied/)
+
+    // A fresh figure with four copies; an eBay listing for 3 and a Vinted listing sharing one exact copy.
+    const fig = await one(`insert into public.figures (release_id, name, variant) values ($1, 'Kubo', 'Hero') returning id`, [rel])
+    const k1 = await copy(fig), k2 = await copy(fig), k3 = await copy(fig), k4 = await copy(fig)
+    const LE = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+    const LV = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+    const LO = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+    await save({ ...base, new_id: LE, code: 'L-100', platform_id: ebay, quantity: 3, figure_ids: [fig], copy_ids: [k1], external_id: '999', needs_review: false })
+    await save({ ...base, new_id: LV, code: 'L-101', platform_id: vinted, quantity: 1, figure_ids: [fig], copy_ids: [k1], needs_review: false })
+    await save({ ...base, new_id: LO, code: 'L-102', platform_id: vinted, quantity: 1, figure_ids: [fig], copy_ids: [], needs_review: false })
+
+    const S1 = '10000000-0000-4000-8000-000000000001'
+    const sale1 = { new_id: S1, code: 'S-018', platform_id: ebay, listing_id: LE, sold_on: '2026-11-27', today: '2026-11-27', sale_price_cents: 2500, shipping_charged_cents: 600,
+      platform_fee_cents: 494, label_cost_cents: 600, other_cost_cents: null, buyer: 'someone', order_number: '12-345', status: 'to_ship', note: null, copy_ids: [k1], take_down_listing_ids: [LO] }
+    ok('record_sale returns the id', (await sell(sale1)) === S1)
+    let s1 = await sale(S1)
+    ok('sale stored', s1.sale_price_cents === 2500 && s1.platform_fee_cents === 494 && s1.status === 'to_ship' && s1.listing_id === LE && s1.code === 'S-018' && s1.other_cost_cents === null)
+    ok('sale takes the listing number from the listing', s1.external_id === '999')
+    ok('copy marked sold', (await copyStatus(k1)) === 'sold')
+    ok('listing quantity reduced by one', (await listing(LE)).quantity === 2 && (await listing(LE)).status === 'live')
+    ok('sold copy came off the listing it sold from', (await cps(LE)).length === 0)
+    let tasks = await openTasks()
+    ok('take-down task for the listing sharing the exact copy', tasks.some((t) => t.listing_id === LV && t.copy_id === k1 && t.sale_id === S1))
+    ok('take-down task for the listing the app named', tasks.some((t) => t.listing_id === LO && t.copy_id === null))
+    ok('exactly two tasks', tasks.length === 2, String(tasks.length))
+
+    // A retry with the same new_id records nothing twice, and keeps a correction.
+    ok('retry returns the same sale', (await sell({ ...sale1, sale_price_cents: 2600, code: 'S-019' })) === S1)
+    s1 = await sale(S1)
+    ok('retry kept the correction, no second sale', s1.sale_price_cents === 2600 && s1.code === 'S-018' && (await q('select count(*)::int n from public.sales'))[0].n === 1)
+    ok('retry did not reduce the listing again', (await listing(LE)).quantity === 2)
+    ok('retry made no more tasks', (await openTasks()).length === 2)
+    await raises('retry with other copies is refused', () => sell({ ...sale1, copy_ids: [k2] }), /already saved with different copies/)
+
+    await raises('a sold copy cannot be sold again', () => sell({ ...sale1, new_id: '10000000-0000-4000-8000-000000000002', code: 'S-019' }), /no longer in stock/)
+    await raises('a sale needs a copy', () => sell({ ...sale1, new_id: '10000000-0000-4000-8000-000000000002', code: 'S-019', copy_ids: [] }), /Choose the copy/)
+    await raises('a sale needs a price', () => sell({ ...sale1, new_id: '10000000-0000-4000-8000-000000000002', code: 'S-019', copy_ids: [k2], sale_price_cents: null }), /needs a sale price/)
+    await raises('a sale needs a site', () => sell({ ...sale1, new_id: '10000000-0000-4000-8000-000000000002', code: 'S-019', copy_ids: [k2], platform_id: null }), /which site/)
+    await raises('copy must belong to the listing', () => sell({ ...sale1, new_id: '10000000-0000-4000-8000-000000000002', code: 'S-019', copy_ids: [h1] }), /not a copy of a figure on that listing/)
+    await raises('cannot record a refunded sale directly', () => sell({ ...sale1, new_id: '10000000-0000-4000-8000-000000000002', code: 'S-019', copy_ids: [k2], status: 'refunded' }), /unknown status/)
+    ok('refused sales changed nothing', (await copyStatus(k2)) === 'in_hand' && (await listing(LE)).quantity === 2 && (await q('select count(*)::int n from public.sales'))[0].n === 1)
+
+    // Editing: only what is sent changes; shipping it moves the copy on.
+    await change({ id: S1, label_cost_cents: 650 })
+    s1 = await sale(S1)
+    ok('update_sale changes one field only', s1.label_cost_cents === 650 && s1.sale_price_cents === 2600 && s1.buyer === 'someone')
+    await change({ id: S1, status: 'shipped' })
+    ok('shipped sale, shipped copy', (await sale(S1)).status === 'shipped' && (await copyStatus(k1)) === 'shipped')
+    await change({ id: S1, status: 'to_ship' })
+    ok('back to waiting to ship', (await copyStatus(k1)) === 'sold')
+    await raises('refund is not a plain status change', () => change({ id: S1, status: 'refunded' }), /Refund button/)
+    await raises('a sale keeps a price', () => change({ id: S1, sale_price_cents: null }), /needs a sale price/)
+    await raises('negative fee refused', () => change({ id: S1, platform_fee_cents: -1 }), /check|platform_fee/)
+    await change({ id: S1, platform_fee_cents: null })
+    ok('a fee can be cleared to unknown', (await sale(S1)).platform_fee_cents === null)
+
+    // Tasks: "I took it down" ends the listing; "it stays up for another copy" removes the sold copy.
+    tasks = await openTasks()
+    const tv = tasks.find((t) => t.listing_id === LV)!
+    const to = tasks.find((t) => t.listing_id === LO)!
+    await q('select public.finish_task($1, $2, $3)', [tv.id, 'kept', '2026-11-28'])
+    ok('kept: listing still live, sold copy off it', (await listing(LV)).status === 'live' && (await cps(LV)).length === 0)
+    await q('select public.finish_task($1, $2, $3)', [to.id, 'ended', '2026-11-28'])
+    ok('ended: listing ended with the date', (await listing(LO)).status === 'ended' && String((await listing(LO)).ended_on).includes('2026') )
+    await q('select public.finish_task($1, $2, $3)', [to.id, 'kept', '2026-11-29'])
+    ok('finishing twice changes nothing', (await q('select done_how from public.tasks where id = $1', [to.id]))[0].done_how === 'ended')
+    ok('no open tasks left', (await openTasks()).length === 0)
+    await raises('unknown way to finish', () => q('select public.finish_task($1, $2, $3)', [tv.id, 'deleted', null]), /expected shape/)
+    await raises('tasks cannot be deleted', () => q('delete from public.tasks'), /permission denied/)
+
+    // Selling the rest closes the listing; a sale with no listing works too.
+    const S2 = '10000000-0000-4000-8000-000000000002'
+    await sell({ ...sale1, new_id: S2, code: 'S-019', copy_ids: [k2, k3], take_down_listing_ids: [], status: 'shipped', sold_on: null })
+    ok('two units sold at once close a quantity-2 listing', (await listing(LE)).status === 'sold' && (await listing(LE)).quantity === 2)
+    ok('closed listing dated from "today" when the sale has no date', String((await listing(LE)).ended_on).includes('2026'))
+    ok('copies sold as shipped', (await copyStatus(k2)) === 'shipped' && (await copyStatus(k3)) === 'shipped')
+    ok('still one open task at most per listing: LV not asked again without reason', (await openTasks()).length === 0)
+    const S3 = '10000000-0000-4000-8000-000000000003'
+    await sell({ new_id: S3, code: 'S-020', platform_id: vinted, listing_id: null, sold_on: '2026-11-27', sale_price_cents: 1000, status: 'complete', copy_ids: [k4] })
+    ok('sale without a listing', (await sale(S3)).listing_id === null && (await copyStatus(k4)) === 'shipped' && (await sale(S3)).platform_fee_cents === null)
+
+    // A listing that names its exact copies: pulling a different copy is refused, nothing changes.
+    const n1 = await copy(fig), n2 = await copy(fig), n3 = await copy(fig)
+    const LN = 'cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd'
+    await save({ ...base, new_id: LN, code: 'L-104', platform_id: ebay, quantity: 2, figure_ids: [fig], copy_ids: [n1, n2], needs_review: false })
+    await raises('pulling an un-named copy from a listing that names all its copies', () => sell({ ...sale1, new_id: '10000000-0000-4000-8000-00000000000a', code: 'S-030', listing_id: LN, copy_ids: [n3], take_down_listing_ids: [] }), /names its exact copies/)
+    ok('refused sale left the copy, listing and its copies alone', (await copyStatus(n3)) === 'in_hand' && (await listing(LN)).quantity === 2 && (await cps(LN)).length === 2)
+    const SN = '10000000-0000-4000-8000-00000000000b'
+    await sell({ ...sale1, new_id: SN, code: 'S-030', listing_id: LN, copy_ids: [n1], take_down_listing_ids: [LV] })
+    ok('selling a named copy is fine', (await listing(LN)).quantity === 1 && JSON.stringify(await cps(LN)) === JSON.stringify([n2]))
+    ok('it made a take-down task for the listing the app named', (await openTasks()).some((t) => t.listing_id === LV && t.sale_id === SN))
+    // Refunding that sale ticks its task off: the copy is back, so nothing needs to come down.
+    await q('select public.refund_sale($1)', [SN])
+    ok('refund closes the tasks the sale caused', (await openTasks()).length === 0 && (await listing(LV)).status === 'live')
+    ok('refund does not reopen the listing it sold from', (await listing(LN)).quantity === 1 && (await copyStatus(n1)) === 'in_hand')
+
+    // "It stays up" on a task whose listing has since closed leaves that listing's copies as history.
+    await save({ id: LV, copy_ids: [n2] })
+    const SK = '10000000-0000-4000-8000-00000000000c'
+    await sell({ ...sale1, new_id: SK, code: 'S-031', listing_id: LN, copy_ids: [n2], take_down_listing_ids: [] })
+    const tk = (await openTasks()).find((t) => t.listing_id === LV)!
+    ok('same copy on another listing made a task', tk !== undefined && tk.copy_id === n2)
+    await save({ id: LV, status: 'ended', ended_on: '2026-11-28' })
+    await q('select public.finish_task($1, $2, $3)', [tk.id, 'kept', '2026-11-28'])
+    ok('kept on a closed listing keeps its copy as history', JSON.stringify(await cps(LV)) === JSON.stringify([n2]) && (await openTasks()).length === 0)
+
+    // Refund: the copy comes back, the sale stays as history, and the copy can be sold again.
+    await q('select public.refund_sale($1)', [S3])
+    ok('refund puts the copy back', (await sale(S3)).status === 'refunded' && (await copyStatus(k4)) === 'in_hand')
+    await q('select public.refund_sale($1)', [S3])
+    ok('refunding twice is harmless', (await sale(S3)).status === 'refunded')
+    await raises('a refunded sale stays refunded', () => change({ id: S3, status: 'complete' }), /stays refunded/)
+    await change({ id: S3, note: 'buyer changed their mind' })
+    ok('a refunded sale can still take a note', (await sale(S3)).note === 'buyer changed their mind')
+    const S4 = '10000000-0000-4000-8000-000000000004'
+    await sell({ new_id: S4, code: 'S-021', platform_id: vinted, listing_id: null, sale_price_cents: 1200, copy_ids: [k4] })
+    ok('a refunded copy can be sold again', (await copyStatus(k4)) === 'sold')
+    await q('select public.refund_sale($1)', [S3])
+    ok('the old refund does not pull back a copy sold again', (await copyStatus(k4)) === 'sold')
+    await raises('sales cannot be deleted', () => q('delete from public.sales where id = $1', [S4]), /permission denied/)
+
+    // A set: one sale of one copy of each figure takes one unit off the set listing.
+    const LS = 'abababab-abab-4bab-8bab-abababababab'
+    await save({ ...base, new_id: LS, code: 'L-103', platform_id: ebay, quantity: 2, figure_ids: [hero, chase], copy_ids: [], needs_review: false })
+    const S5 = '10000000-0000-4000-8000-000000000005'
+    await sell({ new_id: S5, code: 'S-022', platform_id: ebay, listing_id: LS, sale_price_cents: 9000, copy_ids: [h1, c2] })
+    ok('a set sale takes one unit', (await listing(LS)).quantity === 1 && (await listing(LS)).status === 'live')
+
+    // Another signed-in user, and a visitor.
+    await as(U2)
+    ok('other user sees no sales, tasks or settings', (await q('select (select count(*) from public.sales) + (select count(*) from public.tasks) + (select count(*) from public.settings) as n'))[0].n == 0)
+    await raises('other user cannot change my sale', () => change({ id: S1, sale_price_cents: 1 }), /no longer exists/)
+    await raises('other user cannot refund my sale', () => q('select public.refund_sale($1)', [S1]), /no longer exists/)
+    await raises('other user cannot sell my copy', () => sell({ new_id: '10000000-0000-4000-8000-000000000009', code: 'S-900', platform_id: ebay, sale_price_cents: 1, copy_ids: [h2] }), /no longer in stock/)
+    await raises('other user cannot finish my task', () => q('select public.finish_task($1, $2, $3)', [tv.id, 'done', null]), /no longer exists/)
+    await as('', 'anon')
+    for (const [name, call] of [
+      ['record_sale', `select public.record_sale('{}'::jsonb)`],
+      ['update_sale', `select public.update_sale('{}'::jsonb)`],
+      ['refund_sale', `select public.refund_sale('${S1}')`],
+      ['finish_task', `select public.finish_task('${tv.id}', 'done', null)`],
+      ['tasks', 'select * from public.tasks'],
+      ['settings', 'select * from public.settings'],
+    ]) {
+      await raises(`anon cannot use ${name}`, () => q(call), /permission denied/)
+    }
+    await as(U1)
+    ok('my first sale is as I left it', (await sale(S1)).sale_price_cents === 2600 && (await sale(S1)).status === 'to_ship')
+    await db.exec('reset role')
+    const locks = await q(`select c.relname, c.relrowsecurity as rls, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies,
+      has_table_privilege('anon', c.oid, 'select') as anon_read, has_table_privilege('authenticated', c.oid, 'delete') as auth_delete, has_table_privilege('authenticated', c.oid, 'truncate') as auth_truncate
+      from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relname in ('tasks', 'settings')`)
+    ok('new tables are locked', locks.length === 2 && locks.every((r) => r.rls === true && r.policies === 1 && r.anon_read === false && r.auth_delete === false && r.auth_truncate === false), JSON.stringify(locks))
+    const acl5 = await q(`select p.proname, has_function_privilege('anon', p.oid, 'execute') anon, has_function_privilege('authenticated', p.oid, 'execute') auth, p.prosecdef from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('record_sale','update_sale','refund_sale','finish_task')`)
+    ok('new function grants', acl5.length === 4 && acl5.every((r) => r.anon === false && r.auth === true && r.prosecdef === false), JSON.stringify(acl5))
 
     expect(failures).toEqual([])
     await db.close()

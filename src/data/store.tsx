@@ -4,9 +4,10 @@ import { buildCatalogue, type Catalogue } from '../lib/catalogue/build'
 import { nextCodes } from '../lib/codes'
 import { computeStats, type Stats } from '../lib/inventory/stats'
 import { supabase } from '../lib/supabase'
-import { DataError, friendlyDataError, LISTING_COLUMNS, loadAll, snapshotFromDb } from './inventory'
+import { DataError, friendlyDataError, LISTING_COLUMNS, loadAll, PLATFORM_COLUMNS, SALE_COLUMNS, snapshotFromDb } from './inventory'
 import {
   EMPTY_DB,
+  type AppSettings,
   type Bucket,
   type Copy,
   type CopyStatus,
@@ -18,6 +19,8 @@ import {
   type ListingStatus,
   type Platform,
   type Release,
+  type Sale,
+  type SaleStatus,
   type SavedFilter,
   type StorageLocation,
   type Tag,
@@ -106,7 +109,53 @@ export type NewListing = ListingFields & { new_id: string }
 /** A change to a listing: only the fields given are written. add_copy_ids attaches more copies without touching the others. */
 export type ListingPatch = Partial<ListingFields> & { add_copy_ids?: string[] }
 
+/** Everything about a sale that can be changed after it is recorded. Amounts are whole cents; null = not known. */
+export type SaleFields = {
+  platform_id: string
+  sold_on: string | null
+  sale_price_cents: number
+  shipping_charged_cents: number | null
+  platform_fee_cents: number | null
+  label_cost_cents: number | null
+  other_cost_cents: number | null
+  buyer: string | null
+  order_number: string | null
+  status: SaleStatus
+  note: string | null
+  needs_review: boolean
+}
+
+/**
+ * A new sale. new_id is made up once by the form, so saving twice (a retry on a weak
+ * signal) records the sale only once.
+ */
+export type NewSale = Omit<SaleFields, 'needs_review' | 'status'> & {
+  new_id: string
+  status: Exclude<SaleStatus, 'refunded'>
+  /** The listing it sold from, or null for a sale with no listing. */
+  listing_id: string | null
+  /** The exact copies that were sold. */
+  copy_ids: string[]
+  /** Other live listings that are left with no copy behind them: each gets a "Take this down" task. */
+  take_down_listing_ids: string[]
+  /** Today's date here (YYYY-MM-DD), used to date a listing that this sale closes when the sale has no date. */
+  today: string
+}
+
+export type SalePatch = Partial<SaleFields>
+
 export type Actions = {
+  /** Marks copies sold: the sale, the copies, the listing's quantity and any take-down tasks, in one step. */
+  recordSale: (input: NewSale) => Promise<string>
+  /** Changes a sale. Only the fields given are written. */
+  updateSale: (id: string, patch: SalePatch) => Promise<void>
+  /** Reverses a sale: it stays in the log as refunded and its copies go back in stock. */
+  refundSale: (id: string) => Promise<void>
+  /** Ticks a take-down task off: 'ended' = the listing was taken down, 'kept' = it stays up for another copy. */
+  finishTask: (id: string, how: 'ended' | 'kept' | 'done', onDate: string) => Promise<void>
+  saveSettings: (patch: Partial<AppSettings>) => Promise<void>
+  /** Changes a selling site's fee preset. */
+  updatePlatformFees: (id: string, fees: Pick<Platform, 'fee_bp' | 'fee_fixed_cents' | 'fee_on_tax'>) => Promise<void>
   /** Creates or changes a listing with its figures and attached copies, all or nothing. Returns its id. */
   createListing: (input: NewListing) => Promise<string>
   /** Changes a listing. Only the fields given are written, so older data on this device cannot undo a change made elsewhere. */
@@ -139,6 +188,8 @@ export type DataState = {
   error: string | null
   /** True while the data is being read again in the background. */
   refreshing: boolean
+  /** True when a change was saved but the app could not re-read afterwards, so what is on screen may be older than the database. */
+  behind: boolean
   db: Db
   catalogue: Catalogue
   stats: Stats
@@ -193,13 +244,21 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [error, setError] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
+  const [behind, setBehind] = useState(false)
+  // Each read is numbered, so a slow older read can never overwrite a newer one.
+  const started = useRef(0)
+  const applied = useRef(0)
 
   /** Reads everything from the database into memory. Throws if it cannot. */
   const refresh = useCallback(async () => {
+    const turn = ++started.current
     const loaded = await loadAll(client())
+    if (turn < applied.current) return
+    applied.current = turn
     loadedAt.current = Date.now()
     setDb(loaded)
     setError(null)
+    setBehind(false)
     setStatus('ready')
   }, [setDb])
 
@@ -322,7 +381,27 @@ export function DataProvider({ children }: { children: ReactNode }) {
         await pullListing(id)
       } catch {
         loadedAt.current = 1
-        await refresh().catch(() => {})
+        await refresh().catch(() => setBehind(true))
+      }
+    }
+
+    /**
+     * After a change that touches many tables at once (a sale moves copies, a listing and
+     * tasks): read everything again. If that read fails the change still happened, so it
+     * is not reported as a failure; memory is marked as behind and catches up later.
+     */
+    async function reloadAfterWrite() {
+      try {
+        await refresh()
+      } catch {
+        // A dropped signal often comes straight back: wait a moment and try once more.
+        await new Promise((resolve) => setTimeout(resolve, 1500))
+        try {
+          await refresh()
+        } catch {
+          loadedAt.current = 1
+          setBehind(true)
+        }
       }
     }
 
@@ -332,6 +411,70 @@ export function DataProvider({ children }: { children: ReactNode }) {
     }
 
     return {
+      async recordSale(input) {
+        if (input.copy_ids.length === 0) throw new DataError('Choose the copy that was sold.', null)
+        if (!input.platform_id) throw new DataError('Choose which site the sale was on.', null)
+        if (!Number.isInteger(input.sale_price_cents) || input.sale_price_cents < 0) throw new DataError('Type the sale price.', null)
+        const id = await withFreshCodes<string>(() => {
+          const code = nextCodes(
+            'S',
+            3,
+            latest.current.sales.map((sale) => sale.code),
+            1,
+          )[0]
+          return client().rpc('record_sale', { payload: { ...input, code } })
+        })
+        await reloadAfterWrite()
+        return id
+      },
+
+      async updateSale(id, patch) {
+        if (Object.keys(patch).length === 0) return
+        const { error: problem } = await client().rpc('update_sale', { payload: { ...patch, id } })
+        if (problem) fail(problem)
+        if (patch.status !== undefined) {
+          // The copies' status follows the sale's, so read those too.
+          await reloadAfterWrite()
+          return
+        }
+        try {
+          const { data, error: readProblem } = await client().from('sales').select(SALE_COLUMNS).eq('id', id).maybeSingle()
+          if (readProblem || !data) throw new Error('read failed')
+          const row = data as unknown as Sale
+          setDb((current) => ({ ...current, sales: current.sales.map((sale) => (sale.id === id ? row : sale)) }))
+        } catch {
+          await reloadAfterWrite()
+        }
+      },
+
+      async refundSale(id) {
+        const { error: problem } = await client().rpc('refund_sale', { sale: id })
+        if (problem) fail(problem)
+        await reloadAfterWrite()
+      },
+
+      async finishTask(id, how, onDate) {
+        const { error: problem } = await client().rpc('finish_task', { task: id, how, on_date: onDate })
+        if (problem) fail(problem)
+        await reloadAfterWrite()
+      },
+
+      async saveSettings(patch) {
+        if (Object.keys(patch).length === 0) return
+        const next = { ...latest.current.settings, ...patch }
+        // One row per account: made the first time a setting is changed, changed in place after that.
+        const { error: problem } = await client().from('settings').upsert({ tax_rate_bp: next.tax_rate_bp, stale_listing_days: next.stale_listing_days })
+        if (problem) fail(problem)
+        setDb((current) => ({ ...current, settings: next }))
+      },
+
+      async updatePlatformFees(id, fees) {
+        const { data, error: problem } = await client().from('platforms').update(fees).eq('id', id).select(PLATFORM_COLUMNS).single()
+        if (problem) fail(problem)
+        const saved = data as unknown as Platform
+        setDb((current) => ({ ...current, platforms: current.platforms.map((p) => (p.id === id ? saved : p)) }))
+      },
+
       async createListing(input) {
         if (input.figure_ids.length === 0) throw new DataError('Choose at least one figure for the listing.', null)
         if (!Number.isInteger(input.quantity) || input.quantity < 1) throw new DataError('Quantity should be a whole number, 1 or more.', null)
@@ -378,7 +521,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         const existing = find()
         if (existing) return existing
         const nextOrder = latest.current.platforms.reduce((max, p) => Math.max(max, p.sort_order), 0) + 1
-        const { data, error: problem } = await client().from('platforms').insert({ name, sort_order: nextOrder }).select('id, name, sort_order').single()
+        const { data, error: problem } = await client().from('platforms').insert({ name, sort_order: nextOrder }).select(PLATFORM_COLUMNS).single()
         if (problem) {
           if (problem.code === '23505') {
             await refresh()
@@ -387,7 +530,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
           }
           fail(problem)
         }
-        const saved = data as Platform
+        const saved = data as unknown as Platform
         setDb((current) => ({ ...current, platforms: [...current.platforms, saved] }))
         return saved
       },
@@ -611,6 +754,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       status,
       error,
       refreshing,
+      behind,
       db,
       catalogue,
       stats,
@@ -618,7 +762,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       reload,
       actions,
     }),
-    [status, error, refreshing, db, catalogue, stats, reload, actions],
+    [status, error, refreshing, behind, db, catalogue, stats, reload, actions],
   )
 
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>

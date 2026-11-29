@@ -144,6 +144,71 @@ export function percentOf(amount: Cents, rateHundredthsOfPercent: number): Cents
   return withSign(sign, Math.floor((numerator + 5000) / 10000))
 }
 
+/** A price times a whole number of units: two at $22.99 is $45.98. */
+export function timesCents(amount: Cents, units: number): Cents {
+  assertCents(amount)
+  if (!Number.isInteger(units) || units < 0) throw new Error('Units must be a whole number')
+  const total = amount * units
+  if (!Number.isSafeInteger(total)) throw new Error('Amount is too large')
+  return total
+}
+
+/** A selling site's fee preset (brief, section 9). Editable in Settings. */
+export type FeePreset = {
+  /** The percentage, in hundredths of a percent: 13.6% -> 1360. */
+  feeBp: number
+  /** A fixed amount per order, in cents: eBay's $0.40 -> 40. */
+  fixedCents: Cents
+  /** True when the percentage is charged on the buyer's sales tax too (eBay). */
+  onTax: boolean
+}
+
+/**
+ * The estimated fee for one order.
+ *
+ * eBay: 13.6% of the buyer's total (item + shipping + sales tax) + $0.40. The tax is not
+ * usually known, so it is estimated from the default tax rate (hundredths of a percent:
+ * 7.5% -> 750). Vinted: nothing. Other sites: the percentage Greg sets, on item + shipping.
+ * This is only ever a starting figure: the real fee can be typed on any sale.
+ */
+export function estimateFee(order: { itemCents: Cents; shippingCents?: Cents | null }, preset: FeePreset, taxRateBp: number): Cents {
+  assertCents(order.itemCents)
+  assertCents(preset.fixedCents)
+  if (order.itemCents < 0 || preset.fixedCents < 0) throw new Error('Amounts cannot be negative')
+  if (preset.feeBp === 0 && preset.fixedCents === 0) return 0
+  const base = order.itemCents + sumCents([order.shippingCents])
+  const tax = preset.onTax ? percentOf(base, taxRateBp) : 0
+  return percentOf(base + tax, preset.feeBp) + preset.fixedCents
+}
+
+/**
+ * Profit on a sale of one or more copies = net - the cost of every copy, but ONLY when
+ * every copy's cost is known. One unknown cost makes the whole sale "cost unknown", so
+ * a missing cost can never make the profit look bigger than it is.
+ */
+export function saleProfit(net: Cents, costs: Array<Cents | null | undefined>): Cents | null {
+  assertCents(net)
+  if (costs.length === 0 || costs.some((cost) => cost === null || cost === undefined)) return null
+  return net - sumCents(costs)
+}
+
+/** Reads a percentage typed by a person ("13.6", "7.5%", "0") as hundredths of a percent, or null if it is not one. */
+export function percentToBp(input: string): number | null {
+  const text = input.trim().replace(/%$/, '').trim()
+  const match = /^(\d{1,3})(?:\.(\d{1,2}))?$/.exec(text)
+  if (!match) return null
+  const bp = Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0'))
+  return bp <= 10000 ? bp : null
+}
+
+/** Shows hundredths of a percent the way a person writes it: 1360 -> "13.6", 750 -> "7.5", 0 -> "0". */
+export function bpToPercentText(bp: number): string {
+  if (!Number.isInteger(bp) || bp < 0) throw new Error('Rate must be a whole number of hundredths of a percent')
+  const whole = Math.floor(bp / 100)
+  const rest = String(bp % 100).padStart(2, '0').replace(/0+$/, '')
+  return rest ? `${whole}.${rest}` : String(whole)
+}
+
 /** Applies a sign without ever producing "negative zero", which would print as -$0.00 in places. */
 function withSign(sign: number, magnitude: number): Cents {
   return magnitude === 0 ? 0 : sign * magnitude

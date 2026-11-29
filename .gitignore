@@ -16,9 +16,10 @@ dist-ssr
 .claude/settings.local.json
 .claude/launch.json
 
-# The starting spreadsheet holds real buyer usernames and order numbers.
+# The starting spreadsheets are Greg's real inventory (the Thrilljoy one holds buyer usernames and order numbers).
 # Kept off GitHub until Greg decides otherwise (see CLAUDE.md, "Still open with Greg").
 Thrilljoy Starting Data for Claude Code - Greg.xlsx
+Funko Starting Data for Claude Code - Greg.xlsx
 
 # Database backups taken on this Mac
 backups/

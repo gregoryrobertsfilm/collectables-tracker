@@ -19,7 +19,15 @@ export const BUCKET_SHORT: Record<Bucket, string> = { for_sale: 'For sale', greg
 export type Named = { id: string; name: string; sort_order: number }
 export type Brand = Named
 export type StorageLocation = Named
-export type Platform = Named
+/** A selling site, with its fee preset (see estimateFee in lib/money.ts). */
+export type Platform = Named & {
+  /** The fee percentage in hundredths of a percent: 13.6% is 1360. */
+  fee_bp: number
+  /** A fixed fee per order, in cents. */
+  fee_fixed_cents: number
+  /** True when the percentage is charged on the buyer's sales tax as well (eBay). */
+  fee_on_tax: boolean
+}
 
 export type Release = {
   id: string
@@ -113,6 +121,28 @@ export type Sale = {
 
 export type SaleCopy = { sale_id: string; copy_id: string }
 
+/** A "Take this down" reminder. done_at null = still to do. */
+export type Task = {
+  id: string
+  kind: 'take_down'
+  listing_id: string | null
+  sale_id: string | null
+  copy_id: string | null
+  note: string | null
+  created_at: string
+  done_at: string | null
+  done_how: 'ended' | 'kept' | 'done' | null
+}
+
+/** App settings Greg can change. Rates are hundredths of a percent: 7.5% is 750. */
+export type AppSettings = {
+  /** Sales tax assumed when estimating a fee that is charged on tax (eBay). */
+  tax_rate_bp: number
+  /** A live listing older than this many days shows on Home. */
+  stale_listing_days: number
+}
+export const DEFAULT_SETTINGS: AppSettings = { tax_rate_bp: 750, stale_listing_days: 30 }
+
 export type Tag = { id: string; name: string }
 export type FigureTag = { figure_id: string; tag_id: string }
 export type CopyTag = { copy_id: string; tag_id: string }
@@ -135,6 +165,8 @@ export type Db = {
   figureTags: FigureTag[]
   copyTags: CopyTag[]
   savedFilters: SavedFilter[]
+  tasks: Task[]
+  settings: AppSettings
 }
 
 export const EMPTY_DB: Db = {
@@ -153,4 +185,6 @@ export const EMPTY_DB: Db = {
   figureTags: [],
   copyTags: [],
   savedFilters: [],
+  tasks: [],
+  settings: DEFAULT_SETTINGS,
 }

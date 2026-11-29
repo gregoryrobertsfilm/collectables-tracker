@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { ImportData } from '../lib/import/model'
 import type { Snapshot } from '../lib/inventory/stats'
-import type { Db } from './types'
+import { DEFAULT_SETTINGS, type AppSettings, type Db } from './types'
 
 /**
  * Reading from and writing to the database. Screens never talk to Supabase directly;
@@ -11,6 +11,10 @@ import type { Db } from './types'
 
 const PAGE = 1000
 
+export const PLATFORM_COLUMNS = 'id, name, sort_order, fee_bp, fee_fixed_cents, fee_on_tax'
+export const SALE_COLUMNS =
+  'id, code, platform_id, listing_id, sold_on, sale_price_cents, shipping_charged_cents, platform_fee_cents, label_cost_cents, other_cost_cents, buyer, order_number, external_id, status, note, needs_review'
+export const TASK_COLUMNS = 'id, kind, listing_id, sale_id, copy_id, note, created_at, done_at, done_how'
 export const LISTING_COLUMNS =
   'id, code, platform_id, status, title, price_cents, floor_cents, quantity, external_id, url, listed_on, ended_on, reminder_on, reminder_note, note, needs_review'
 
@@ -54,10 +58,12 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     figureTags,
     copyTags,
     savedFilters,
+    tasks,
+    settingsRows,
   ] = await Promise.all([
     fetchAll<Db['brands'][number]>(client, 'brands', named, ['sort_order', 'id']),
     fetchAll<Db['storageLocations'][number]>(client, 'storage_locations', named, ['sort_order', 'id']),
-    fetchAll<Db['platforms'][number]>(client, 'platforms', named, ['sort_order', 'id']),
+    fetchAll<Db['platforms'][number]>(client, 'platforms', PLATFORM_COLUMNS, ['sort_order', 'id']),
     fetchAll<Db['releases'][number]>(
       client,
       'releases',
@@ -87,7 +93,7 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     fetchAll<Db['sales'][number]>(
       client,
       'sales',
-      'id, code, platform_id, listing_id, sold_on, sale_price_cents, shipping_charged_cents, platform_fee_cents, label_cost_cents, other_cost_cents, buyer, order_number, external_id, status, note, needs_review',
+      SALE_COLUMNS,
       ['id'],
     ),
     fetchAll<Db['saleCopies'][number]>(client, 'sale_copies', 'sale_id, copy_id', ['sale_id', 'copy_id']),
@@ -95,6 +101,9 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     fetchAll<Db['figureTags'][number]>(client, 'figure_tags', 'figure_id, tag_id', ['figure_id', 'tag_id'], { optional: true }),
     fetchAll<Db['copyTags'][number]>(client, 'copy_tags', 'copy_id, tag_id', ['copy_id', 'tag_id'], { optional: true }),
     fetchAll<Db['savedFilters'][number]>(client, 'saved_filters', 'id, name, query, sort_order', ['sort_order', 'id'], { optional: true }),
+    fetchAll<Db['tasks'][number]>(client, 'tasks', TASK_COLUMNS, ['created_at', 'id']),
+    // At most one row; none until a setting is first changed.
+    fetchAll<AppSettings>(client, 'settings', 'tax_rate_bp, stale_listing_days', ['owner_id']),
   ])
   return {
     brands,
@@ -112,6 +121,8 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     figureTags,
     copyTags,
     savedFilters,
+    tasks,
+    settings: settingsRows[0] ?? DEFAULT_SETTINGS,
   }
 }
 

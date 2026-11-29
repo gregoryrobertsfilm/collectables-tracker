@@ -62,8 +62,8 @@ function Results({ rows, onRecount }: { rows: ReturnType<typeof startingDataChec
       {wrong === 0 ? (
         <Notice tone="good">All {rows.length} checks match.</Notice>
       ) : (
-        <Notice tone="bad">
-          {wrong} of {rows.length} checks do not match. They are marked below.
+        <Notice tone="info">
+          {wrong} of {rows.length} numbers have moved on from your starting spreadsheet. That is normal once you add, list or sell things: nothing is wrong.
         </Notice>
       )}
       <Card className="p-0!">
@@ -73,9 +73,9 @@ function Results({ rows, onRecount }: { rows: ReturnType<typeof startingDataChec
               <div className="flex items-start justify-between gap-3">
                 <p className="font-medium">{row.label}</p>
                 <span
-                  className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-bold ${row.ok ? 'bg-good-soft text-good' : 'bg-bad-soft text-bad'}`}
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-bold ${row.ok ? 'bg-good-soft text-good' : 'bg-surface-2 text-ink-2'}`}
                 >
-                  {row.ok ? 'Match' : 'Different'}
+                  {row.ok ? 'Match' : 'Moved on'}
                 </span>
               </div>
               <dl className="mt-1 grid grid-cols-2 gap-x-4 text-sm">
@@ -85,7 +85,7 @@ function Results({ rows, onRecount }: { rows: ReturnType<typeof startingDataChec
                 </div>
                 <div>
                   <dt className="text-ink-3">In the app</dt>
-                  <dd className={`tabular-nums ${row.ok ? '' : 'font-bold text-bad'}`}>{row.actual}</dd>
+                  <dd className={`tabular-nums ${row.ok ? '' : 'font-bold'}`}>{row.actual}</dd>
                 </div>
               </dl>
             </li>
@@ -93,8 +93,8 @@ function Results({ rows, onRecount }: { rows: ReturnType<typeof startingDataChec
         </ul>
       </Card>
       <p className="text-sm text-ink-3">
-        These expected numbers describe your starting spreadsheet. Once you start adding, selling and listing, the app’s
-        numbers will move on and this page will no longer match. That is normal.
+        The expected numbers describe your starting spreadsheet as it was on the day it was loaded. This page was the proof that
+        the import worked; it is not a health check for today.
       </p>
       <Button variant="secondary" onClick={onRecount}>
         Count again

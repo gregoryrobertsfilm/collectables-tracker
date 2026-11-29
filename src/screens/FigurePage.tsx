@@ -100,6 +100,11 @@ export function FigurePage() {
           >
             Add copies
           </Link>
+          {entry.kind === 'sealed' && entry.counts.for_sale > 0 ? (
+            <Link to={`/sell?figure=${encodeURIComponent(entry.key)}`} className="inline-flex min-h-11 items-center rounded-xl border border-line bg-surface px-3 font-semibold">
+              Sold one sealed
+            </Link>
+          ) : null}
         </div>
         {entry.copies.length === 0 ? (
           <Card>
@@ -152,6 +157,11 @@ export function FigurePage() {
           >
             Create a listing for this figure
           </Link>
+          {entry.counts.for_sale > 0 ? (
+            <Link to={`/sell?figure=${encodeURIComponent(entry.key)}`} className="ml-2 mt-2 inline-flex min-h-11 items-center rounded-xl border border-line bg-surface px-3 font-semibold">
+              Sold one without a listing
+            </Link>
+          ) : null}
         </Card>
       ) : null}
 
@@ -171,21 +181,23 @@ export function FigurePage() {
           ) : (
             <ul className="mt-2 divide-y divide-line">
               {entry.sales.map((view) => (
-                <li key={view.sale.id} className="flex items-baseline justify-between gap-3 py-2">
-                  <div>
-                    <p className="font-medium">
-                      {view.sale.sold_on ?? 'Date not recorded'} · {view.platform}
-                      {view.units > 1 ? ` · ${view.units} copies` : ''}
-                    </p>
-                    <p className="text-sm text-ink-2">
-                      Sold for {formatCents(view.sale.sale_price_cents)}
-                      {view.sale.status === 'refunded' ? ' · refunded' : ''}
-                    </p>
-                  </div>
-                  <p className="text-right">
-                    <span className="font-semibold tabular-nums">{formatCents(view.net)}</span>
-                    <span className="block text-xs text-ink-3">net</span>
-                  </p>
+                <li key={view.sale.id}>
+                  <Link to={`/sale/${encodeURIComponent(view.sale.id)}`} state={{ back: `/figure/${encodeURIComponent(entry.key)}` }} className="flex items-baseline justify-between gap-3 py-2">
+                    <span>
+                      <span className="block font-medium">
+                        {view.sale.sold_on ?? 'Date not recorded'} · {view.platform}
+                        {view.units > 1 ? ` · ${view.units} copies` : ''}
+                      </span>
+                      <span className="block text-sm text-ink-2">
+                        Sold for {formatCents(view.sale.sale_price_cents)}
+                        {view.sale.status === 'refunded' ? ' · refunded' : view.sale.status === 'to_ship' ? ' · waiting to ship' : ''}
+                      </span>
+                    </span>
+                    <span className="text-right">
+                      <span className={`font-semibold tabular-nums ${view.sale.status === 'refunded' ? 'text-ink-3 line-through' : ''}`}>{formatCents(view.net)}</span>
+                      <span className="block text-xs text-ink-3">net</span>
+                    </span>
+                  </Link>
                 </li>
               ))}
             </ul>

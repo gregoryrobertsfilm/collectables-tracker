@@ -1,4 +1,4 @@
-import type { Db } from '../../data/types'
+import { DEFAULT_SETTINGS, type Db } from '../../data/types'
 import type { ImportData } from '../import/model'
 
 /**
@@ -11,7 +11,15 @@ export function dbFromImport(data: ImportData): Db {
   return {
     brands: data.brands.map((b, i) => ({ id: id('brand', b.name), name: b.name, sort_order: i + 1 })),
     storageLocations: data.storage_locations.map((s) => ({ id: id('storage', s.name), name: s.name, sort_order: s.sort_order })),
-    platforms: data.platforms.map((p) => ({ id: id('platform', p.name), name: p.name, sort_order: p.sort_order })),
+    // Fee presets as migration 0005 sets them: eBay 13.6% + $0.40 on the total with tax; the rest nothing.
+    platforms: data.platforms.map((p) => ({
+      id: id('platform', p.name),
+      name: p.name,
+      sort_order: p.sort_order,
+      fee_bp: p.name.toLowerCase() === 'ebay' ? 1360 : 0,
+      fee_fixed_cents: p.name.toLowerCase() === 'ebay' ? 40 : 0,
+      fee_on_tax: p.name.toLowerCase() === 'ebay',
+    })),
     releases: data.releases.map((r) => ({
       id: r.code,
       brand_id: id('brand', r.brand),
@@ -100,5 +108,7 @@ export function dbFromImport(data: ImportData): Db {
     figureTags: [],
     copyTags: [],
     savedFilters: [],
+    tasks: [],
+    settings: DEFAULT_SETTINGS,
   }
 }

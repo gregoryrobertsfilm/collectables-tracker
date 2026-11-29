@@ -7,14 +7,15 @@ import { useData } from '../data/store'
  * not be loaded, because it is the way to Settings (and so to signing out and in again).
  */
 export function More() {
-  const { stats, status } = useData()
+  const { stats, status, db } = useData()
   const ready = status === 'ready'
   const links: Array<[string, string, string]> = [
+    ['/sales', 'Sales', ready ? `${db.sales.length} recorded` : 'Everything sold, and refunds'],
     ['/collections/greg', 'Collections', ready ? `Greg’s ${stats.gregs} · Kaitlyn’s ${stats.kaitlyns}` : 'Greg’s and Kaitlyn’s'],
     ['/not-listed', 'Not listed', ready ? `${stats.forSaleNotListed} for-sale copies to list` : 'For-sale copies that aren’t on a listing'],
     ['/import', 'Import a spreadsheet', 'Load a batch in the same layout as your starting data'],
     ['/check', 'Starting data check', 'The section 10 numbers against your database'],
-    ['/settings', 'Settings and account', 'Sign out, app version'],
+    ['/settings', 'Settings and account', 'Selling fees, reminders, sign out'],
   ]
   return (
     <div className="space-y-3">

@@ -418,7 +418,7 @@ function Form({ existing }: { existing: ListingView | undefined }) {
 
       <Card className="space-y-3">
         <h2 className="font-semibold">Reminder</h2>
-        <p className="text-sm text-ink-2">Optional. From the next stage, reminders show on Home when their date arrives.</p>
+        <p className="text-sm text-ink-2">Optional. The reminder shows on Home when its date arrives.</p>
         <label className="block">
           <span className="mb-1 block text-sm font-medium text-ink-2">Remind me on</span>
           <input type="date" className={BOX} value={reminderOn} onChange={(e) => setReminderOn(e.target.value)} />
@@ -495,6 +495,11 @@ function Form({ existing }: { existing: ListingView | undefined }) {
         <Button busy={busy} onClick={() => save()}>
           {warnings.length > 0 ? 'Save anyway' : l ? 'Save changes' : status === 'draft' ? 'Save draft' : 'Save listing'}
         </Button>
+        {l && l.status === 'live' && status === 'live' ? (
+          <Link to={`/sell?listing=${encodeURIComponent(l.id)}`} className="inline-flex min-h-12 items-center justify-center rounded-xl border border-line bg-surface px-4 text-base font-semibold">
+            It sold: mark sold
+          </Link>
+        ) : null}
         {l && l.status === 'live' && status === 'live' ? (
           <Button variant="secondary" disabled={busy} onClick={() => save('ended')}>
             End this listing

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatCents, formatCentsOrUnknown, percentOf, profit, saleNet, splitEvenly, sumCents, toCents } from './money'
+import { bpToPercentText, estimateFee, formatCents, formatCentsOrUnknown, percentOf, percentToBp, profit, saleNet, saleProfit, splitEvenly, sumCents, timesCents, toCents, type FeePreset } from './money'
 
 describe('toCents: reading dollar amounts exactly', () => {
   it('reads ordinary amounts', () => {
@@ -201,5 +201,103 @@ describe('percentOf: fee percentages', () => {
   it('refuses a rate that is not a whole number of hundredths of a percent', () => {
     expect(() => percentOf(1000, 13.6)).toThrow()
     expect(() => percentOf(1000, -1)).toThrow()
+  })
+})
+
+describe('estimateFee: the fee presets (brief, section 9)', () => {
+  const ebay: FeePreset = { feeBp: 1360, fixedCents: 40, onTax: true }
+  const vinted: FeePreset = { feeBp: 0, fixedCents: 0, onTax: false }
+  const other: FeePreset = { feeBp: 1000, fixedCents: 0, onTax: false }
+
+  it('eBay: 13.6% of item + shipping + estimated tax, plus $0.40', () => {
+    // $19.99 + $8.13 shipping = $28.12; tax at 7.5% = $2.11; 13.6% of $30.23 = $4.11; + $0.40
+    expect(estimateFee({ itemCents: 1999, shippingCents: 813 }, ebay, 750)).toBe(451)
+    // With no tax assumed: 13.6% of $28.12 = $3.82; + $0.40
+    expect(estimateFee({ itemCents: 1999, shippingCents: 813 }, ebay, 0)).toBe(422)
+    // No shipping charged (or not known) counts as none.
+    expect(estimateFee({ itemCents: 10000 }, ebay, 0)).toBe(1400)
+    expect(estimateFee({ itemCents: 10000, shippingCents: null }, ebay, 0)).toBe(1400)
+  })
+
+  it('stays close to the real fees on Greg\u2019s past eBay sales at 7.5% tax', () => {
+    // [item, shipping, the fee eBay really charged]
+    const real: Array<[number, number, number]> = [
+      [1499, 683, 361],
+      [3800, 814, 707],
+      [5500, 1002, 977],
+      [7000, 1015, 1202],
+      [999, 604, 272],
+    ]
+    for (const [item, shipping, fee] of real) {
+      const estimate = estimateFee({ itemCents: item, shippingCents: shipping }, ebay, 750)
+      expect(Math.abs(estimate - fee)).toBeLessThanOrEqual(40)
+    }
+  })
+
+  it('Vinted charges the seller nothing', () => {
+    expect(estimateFee({ itemCents: 4500, shippingCents: 500 }, vinted, 750)).toBe(0)
+  })
+
+  it('another site: its percentage of item + shipping, no tax', () => {
+    expect(estimateFee({ itemCents: 2000, shippingCents: 500 }, other, 750)).toBe(250)
+    expect(estimateFee({ itemCents: 2000 }, { feeBp: 0, fixedCents: 30, onTax: false }, 750)).toBe(30)
+  })
+
+  it('refuses amounts that are not whole cents or are negative', () => {
+    expect(() => estimateFee({ itemCents: 19.99 }, ebay, 750)).toThrow()
+    expect(() => estimateFee({ itemCents: -100 }, ebay, 750)).toThrow()
+    expect(() => estimateFee({ itemCents: 100 }, ebay, 7.5)).toThrow()
+  })
+})
+
+describe('saleProfit: profit only when every cost is known', () => {
+  it('subtracts the cost of every copy', () => {
+    expect(saleProfit(3000, [1200])).toBe(1800)
+    expect(saleProfit(9000, [1200, 2500])).toBe(5300)
+    expect(saleProfit(1000, [1500])).toBe(-500)
+    expect(saleProfit(1000, [0])).toBe(1000)
+  })
+  it('is "cost unknown" when any copy has no cost, never treating blank as zero', () => {
+    expect(saleProfit(3000, [null])).toBeNull()
+    expect(saleProfit(9000, [1200, null])).toBeNull()
+    expect(saleProfit(9000, [undefined, 2500])).toBeNull()
+    expect(saleProfit(9000, [])).toBeNull()
+  })
+})
+
+describe('percentages typed by a person', () => {
+  it('reads them as hundredths of a percent', () => {
+    expect(percentToBp('13.6')).toBe(1360)
+    expect(percentToBp('7.5%')).toBe(750)
+    expect(percentToBp(' 0 ')).toBe(0)
+    expect(percentToBp('10')).toBe(1000)
+    expect(percentToBp('12.75')).toBe(1275)
+    expect(percentToBp('100')).toBe(10000)
+  })
+  it('refuses what is not a percentage', () => {
+    for (const bad of ['', 'abc', '-5', '13.678', '101', '1e2', '13,6']) expect(percentToBp(bad)).toBeNull()
+  })
+  it('shows them back the way they were typed', () => {
+    expect(bpToPercentText(1360)).toBe('13.6')
+    expect(bpToPercentText(750)).toBe('7.5')
+    expect(bpToPercentText(0)).toBe('0')
+    expect(bpToPercentText(1275)).toBe('12.75')
+    expect(bpToPercentText(1000)).toBe('10')
+    expect(bpToPercentText(5)).toBe('0.05')
+    for (const bp of [0, 5, 40, 750, 1000, 1275, 1360, 10000]) expect(percentToBp(bpToPercentText(bp))).toBe(bp)
+  })
+})
+
+describe('timesCents: a price for several units', () => {
+  it('multiplies exactly', () => {
+    expect(timesCents(2299, 2)).toBe(4598)
+    expect(timesCents(999, 3)).toBe(2997)
+    expect(timesCents(1000, 1)).toBe(1000)
+    expect(timesCents(1000, 0)).toBe(0)
+  })
+  it('refuses part of a unit or part of a cent', () => {
+    expect(() => timesCents(1000, 1.5)).toThrow()
+    expect(() => timesCents(10.5, 2)).toThrow()
+    expect(() => timesCents(1000, -1)).toThrow()
   })
 })
