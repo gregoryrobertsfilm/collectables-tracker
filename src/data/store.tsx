@@ -531,6 +531,10 @@ export function DataProvider({ children }: { children: ReactNode }) {
           return await send()
         } catch (again) {
           if (!noAnswer(again)) throw again
+          // It may have been saved: what is in memory can no longer be trusted, so say so
+          // (the "may be out of date" notice) and read again at the next chance.
+          loadedAt.current = 1
+          setBehind(true)
           throw new DataError('The connection dropped while saving, so the app cannot tell if this was saved.', (again as DataError).cause, { unsure: true })
         }
       }

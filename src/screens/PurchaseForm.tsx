@@ -125,7 +125,7 @@ export function PurchaseForm() {
 }
 
 function Form({ id }: { id: string | null }) {
-  const { db, catalogue, actions } = useData()
+  const { db, catalogue, actions, reload } = useData()
   const navigate = useNavigate()
   const location = useLocation()
   const [params] = useSearchParams()
@@ -163,6 +163,12 @@ function Form({ id }: { id: string | null }) {
    * the very same thing again, or leaving.
    */
   const [unsure, setUnsure] = useState(false)
+  // A problem removing the purchase is shown next to the remove buttons (the Save bar may not be on screen).
+  const [removeError, setRemoveError] = useState<string | null>(null)
+  const [leaving, setLeaving] = useState(false)
+  // When copies were last added from the panel: "Save purchase" then appears where "Add to purchase" was,
+  // so a double tap must not also save.
+  const addedAt = useRef(0)
 
   // A second tap while the first is still saving does nothing, even before the screen has redrawn.
   const working = useRef(false)
@@ -299,6 +305,7 @@ function Form({ id }: { id: string | null }) {
     setCopies((list) => addCopies(list, more))
     setPanel(null)
     setSearch('')
+    addedAt.current = Date.now()
   }
 
   /** A copy taken off a saved purchase goes back on as it was saved: at its saved cost, or with its cost still unknown. */
@@ -323,14 +330,28 @@ function Form({ id }: { id: string | null }) {
         setUnsure(true)
         setError(again ? 'That did not get through either. Check your signal, then try again.' : null)
       } else {
+        // A clear "no" from the database's own checks means nothing was saved by this try or the earlier
+        // one (a save is all or nothing), so the form can be changed again and the reason is shown.
+        if (again && problem instanceof DataError && (problem.cause as { code?: string } | null)?.code === 'P0001') setUnsure(false)
         setError(problem instanceof Error ? problem.message : 'The purchase could not be saved.')
       }
       setBusy(null)
     }
   }
 
+  /** "Leave" after a save with no answer: read the data again first, so the list he lands on is true. */
+  async function leave() {
+    if (leaving) return
+    setLeaving(true)
+    // Never throws. If it cannot read either, the "may be out of date" notice stays up with "Refresh now".
+    await reload()
+    if (mounted.current) navigate(PURCHASES, { replace: true })
+  }
+
   async function save() {
     if (working.current || unsure) return
+    // The second tap of a double tap on "Add to purchase" lands on this button: ignore it.
+    if (Date.now() - addedAt.current < 600) return
     setError(null)
     const typed: Typed = { boughtOn, source, total, note }
     const build = (list: FormCopy[]) => (original ? buildChange(original, typed, list) : buildNew(newId, typed, list))
@@ -398,13 +419,14 @@ function Form({ id }: { id: string | null }) {
     working.current = true
     setBusy('remove')
     setError(null)
+    setRemoveError(null)
     try {
       await actions.deletePurchase(id)
       if (mounted.current) navigate(PURCHASES, { replace: true })
     } catch (problem) {
       working.current = false
       if (!mounted.current) return
-      setError(problem instanceof Error ? problem.message : 'The purchase could not be removed.')
+      setRemoveError(problem instanceof Error ? problem.message : 'The purchase could not be removed.')
       setBusy(null)
     }
   }
@@ -611,12 +633,12 @@ function Form({ id }: { id: string | null }) {
           <div className="flex flex-col gap-2">
             <Notice tone="bad">The connection dropped while saving, so the app cannot tell if this was saved.</Notice>
             {error ? <Notice tone="warn">{error}</Notice> : null}
-            <p className="text-sm text-ink-2">“Try again” sends the same thing once more; nothing is saved twice. “Leave” opens your purchases, where you can see if it is there.</p>
+            <p className="text-sm text-ink-2">“Try again” sends the same thing once more; nothing is saved twice. “Leave” re-reads your data and opens your purchases, where you can see if it is there.</p>
             <div className="flex gap-2">
-              <Button busy={busy === 'save'} onClick={tryAgain} className="flex-1">
+              <Button busy={busy === 'save'} disabled={leaving} onClick={tryAgain} className="flex-1">
                 Try again
               </Button>
-              <Button variant="quiet" onClick={() => navigate(PURCHASES, { replace: true })}>
+              <Button variant="quiet" busy={leaving} disabled={busy !== null} onClick={() => void leave()}>
                 Leave
               </Button>
             </div>
@@ -629,10 +651,10 @@ function Form({ id }: { id: string | null }) {
           <div className="flex flex-col gap-2">
             <p className="text-center text-sm text-ink-2 tabular-nums">{addingSummary()}</p>
             <div className="flex gap-2">
-              <Button disabled={adding === 0} onClick={addFromPanel} className="flex-1">
+              <Button disabled={adding === 0 || busy !== null} onClick={addFromPanel} className="flex-1">
                 {adding === 0 ? 'Add to purchase' : `Add ${adding} to purchase`}
               </Button>
-              <Button variant="quiet" onClick={() => setPanel(null)}>
+              <Button variant="quiet" disabled={busy !== null} onClick={() => setPanel(null)}>
                 Cancel
               </Button>
             </div>
@@ -669,6 +691,7 @@ function Form({ id }: { id: string | null }) {
                 {original.copies.length > 0 ? 'The copies stay in the app. Their costs go back to unknown.' : 'It has no copies on it, so nothing else changes.'} This can’t be undone; if it was a mistake, log
                 it again.
               </p>
+              {removeError ? <Notice tone="bad">{removeError}</Notice> : null}
               <div className="flex flex-wrap gap-2">
                 <Button variant="secondary" busy={busy === 'remove'} disabled={locked} onClick={remove}>
                   Yes, remove it

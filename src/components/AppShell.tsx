@@ -72,7 +72,7 @@ export function AppShell() {
       <main className={`px-safe mx-auto w-full ${width} flex-1 py-5`}>
         {behind ? (
           <div className="mb-4 rounded-xl bg-warn-soft px-3.5 py-3 text-sm font-medium text-warn" role="status">
-            Your last change was saved, but the app could not refresh afterwards, so this screen may be out of date.{' '}
+            The app could not refresh after your last change, so this screen may be out of date.{' '}
             <button type="button" onClick={() => void reload()} disabled={refreshing} className="min-h-11 font-bold underline">
               {refreshing ? 'Refreshing…' : 'Refresh now'}
             </button>
