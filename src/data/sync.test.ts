@@ -24,7 +24,7 @@ const path = (name: string) => fileURLToPath(new URL(`../../${name}`, import.met
 const THRILLJOY = path('Thrilljoy Starting Data for Claude Code - Greg.xlsx')
 const FUNKO = path('Funko Starting Data for Claude Code - Greg.xlsx')
 const MIGRATIONS = path('supabase/migrations/')
-const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql']
+const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql']
 const present = existsSync(THRILLJOY) && existsSync(FUNKO)
 const U1 = '11111111-1111-1111-1111-111111111111'
 
@@ -175,12 +175,36 @@ describe.skipIf(!present)("syncing Greg's two real files, rehearsed on a throwaw
     expect(await n(`select count(*) n from public.copies`)).toBe(226 + 18 + 5 - 5 + 25 + 371)
     expect(await n(`select count(*) n from (select code from public.copies group by owner_id, code having count(*) > 1) d`)).toBe(0)
 
+    // What is typed in the app survives a later sync when the file's cell is blank: a condition note, a flaw, an edition size.
+    await q(`update public.copies set condition_note = 'small crease on lid', flaw = true where code = 'C-0234'`)
+    await q(`update public.releases set edition_size = 4321 where code = 'R-010'`)
+    // A copy the sync retired comes back when a later file lists it again (the Millie Greg is unsure about).
+    const sample = thrilljoy.data.copies.find((c) => c.code === 'C-0014')!
+    const withMillie = { ...thrilljoy.data, copies: [...thrilljoy.data.copies, { ...sample, code: 'C-0013' }] }
+    const revived = await sync(withMillie)
+    expect(await n(`select count(*) n from public.copies where code = 'C-0013' and status = 'in_hand'`)).toBe(1)
+    expect(revived.counts.copies_added).toBe(0)
+    expect(await n(`select count(*) n from public.copies where status = 'in_hand'`)).toBe(246 + 371 + 1)
+    expect((await q(`select condition_note, flaw from public.copies where code = 'C-0234'`))[0]).toEqual({ condition_note: 'small crease on lid', flaw: true })
+    expect(await n(`select edition_size n from public.releases where code = 'R-010'`)).toBe(4321)
+    // The copies sold through real sales stay sold, and the file without C-0013 retires it again.
+    expect(await n(`select count(*) n from public.copies where code like 'SOLD-%' and status = 'sold'`)).toBe(18)
+    await sync(thrilljoy.data)
+    expect(await n(`select count(*) n from public.copies where code = 'C-0013' and status = 'sold'`)).toBe(1)
+    await q(`update public.copies set condition_note = null, flaw = false where code = 'C-0234'`)
+    expect(await mismatches(thrilljoy)).toEqual([])
+
+    // A listing confirmed in the app straight after a sync (seconds later, not an hour) is respected by the next one.
+    await q(`update public.listings set needs_review = false where code = 'FKL-009'`)
+    await sync(funko.data)
+    expect((await q(`select needs_review from public.listings where code = 'FKL-009'`))[0].needs_review).toBe(false)
+
     // A listing changed in the app after a sync is left alone by the next one.
     await db.exec(`reset role; update public.listings set synced_at = synced_at - interval '1 hour', created_at = created_at - interval '1 hour' where code = 'FKL-002';`)
     await db.exec(`select set_config('request.jwt.claim.sub', '${U1}', false); set role authenticated;`)
     await q(`update public.listings set price_cents = 9999 where code = 'FKL-002'`)
     const third = await sync(funko.data)
-    expect(third.counts.listings_left_as_edited).toBe(1)
+    expect(third.counts.listings_left_as_edited).toBe(2)
     expect(await n(`select price_cents n from public.listings where code = 'FKL-002'`)).toBe(9999)
 
     // Someone who is not signed in cannot call it.

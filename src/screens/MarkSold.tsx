@@ -319,10 +319,12 @@ function SaleDetails({ listing, figureIds }: { listing: ListingView | null; figu
               return (
                 <label key={view.copy.id} className="flex min-h-12 items-center gap-3 py-1">
                   <input type="checkbox" className="size-6 shrink-0 accent-[var(--color-accent)]" checked={copyIds.includes(view.copy.id)} onChange={(e) => toggle(view.copy.id, e.target.checked)} />
-                  <span className="flex flex-wrap items-center gap-1.5">
+                  <span className="flex min-w-0 flex-wrap items-center gap-1.5">
                     <span className="font-semibold">{view.storage ?? 'No storage set'}</span>
                     <span className="text-ink-2">{view.copy.code ?? 'Copy'}</span>
-                    {view.copy.flaw ? <Chip tone="bad">Flaw{view.copy.condition_note ? `: ${view.copy.condition_note}` : ''}</Chip> : null}
+                    {view.copy.flaw ? <Chip tone="bad">Flaw</Chip> : null}
+                    {view.copy.box_condition ? <Chip>Box: {view.copy.box_condition}</Chip> : null}
+                    {view.copy.condition_note ? <span className="w-full text-sm text-ink-2">{view.copy.condition_note}</span> : null}
                     {onThis ? <Chip tone="good">The copy on this listing</Chip> : null}
                     {elsewhere.map((name) => (
                       <Chip key={name} tone="warn">

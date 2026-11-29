@@ -121,7 +121,8 @@ export function compareWithApp(checks: FileCheck[], db: Db, data: ImportData): C
     } else if (label.startsWith('net earnings')) actual = net
     else if (storageNames.has(label)) actual = inStorage(label)
     else if (storageNames.has(`thrilljoy selling ${label}`)) actual = inStorage(`thrilljoy selling ${label}`)
-    else if (label.startsWith('in ') && storageNames.has(label.slice(3))) actual = inStorage(label.slice(3))
+    // "In Greg's personal collection bags": a storage location that may not exist in the app yet (then nothing is in it).
+    else if (label.startsWith('in ') && /\bbags?$/.test(label)) actual = inStorage(label.slice(3))
     return { ...check, actual, ok: actual !== null && actual === check.expected, note: actual === null ? 'The app does not know how to count this one.' : note }
   })
 }

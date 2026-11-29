@@ -59,8 +59,6 @@ export function CopyChips({ view }: { view: CopyView }) {
         </TagLink>
       ) : null}
       {copy.box_condition ? <Chip>Box: {copy.box_condition}</Chip> : null}
-      {copy.protector_note ? <Chip>{copy.protector_note}</Chip> : null}
-      {copy.check_note ? <Chip tone="warn">To check: {copy.check_note}</Chip> : null}
       {copy.boxed !== false && copy.has_sleeve === false ? (
         <TagLink group="cond" value="no_sleeve">
           No sleeve
@@ -121,6 +119,8 @@ export function CopyCard({ entry, view, figures }: { entry: Entry; view: CopyVie
       </div>
       <p className="mt-1.5 text-sm text-ink-2">{conditionLine(view)}</p>
       {copy.condition_note ? <p className="mt-0.5 text-sm text-ink-2">Note: {copy.condition_note}</p> : null}
+      {copy.protector_note ? <p className="mt-0.5 text-sm text-ink-2">Case: {copy.protector_note}</p> : null}
+      {copy.check_note ? <p className="mt-0.5 text-sm text-warn">To check: {copy.check_note}</p> : null}
       <p className="mt-0.5 text-sm text-ink-2">Cost: {copy.cost_cents === null ? 'unknown' : formatCents(copy.cost_cents)}</p>
 
       {/* Owner: one tap. */}
@@ -390,6 +390,8 @@ export function CopyGroup({ entry, views, figures }: { entry: Entry; views: Copy
       </div>
       <p className="mt-1.5 text-sm text-ink-2">{conditionLine(first)}</p>
       {first.copy.condition_note ? <p className="mt-0.5 text-sm text-ink-2">Note: {first.copy.condition_note}</p> : null}
+      {first.copy.protector_note ? <p className="mt-0.5 text-sm text-ink-2">Case: {first.copy.protector_note}</p> : null}
+      {first.copy.check_note ? <p className="mt-0.5 text-sm text-warn">To check: {first.copy.check_note}</p> : null}
       <p className="mt-0.5 text-sm text-ink-2">Cost: {first.copy.cost_cents === null ? 'unknown' : `${formatCents(first.copy.cost_cents)} each`}</p>
       {codes.length > 0 ? <p className="mt-0.5 text-sm text-ink-3">{codes.join(', ')}</p> : null}
       <div className="mt-2 flex flex-wrap gap-2">
