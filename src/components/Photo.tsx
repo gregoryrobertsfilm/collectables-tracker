@@ -93,8 +93,13 @@ export function PhotoStack({ entries, size = 'sm' }: { entries: Array<Entry | un
   const tile = { xs: 'size-8! rounded-md! text-xs!', sm: 'size-10! rounded-lg! text-sm!', md: 'size-[52px]! rounded-lg! text-base!' }[size]
   return (
     <span className={`relative block shrink-0 ${box}`} aria-hidden="true">
-      <FigurePhoto entry={entries[0]} size="xs" className={`absolute left-0 top-0 ${tile}`} />
-      <FigurePhoto entry={entries[1]} size="xs" className={`absolute bottom-0 right-0 ring-2 ring-surface ${tile}`} />
+      {/* Each tile sits in its own positioned holder: the tile itself must stay "relative" for its picture. */}
+      <span className="absolute left-0 top-0">
+        <FigurePhoto entry={entries[0]} size="xs" className={tile} />
+      </span>
+      <span className="absolute bottom-0 right-0">
+        <FigurePhoto entry={entries[1]} size="xs" className={`ring-2 ring-surface ${tile}`} />
+      </span>
       {entries.length > 2 ? (
         <span className="absolute -right-1 -top-1 rounded-full bg-badge px-1.5 text-[0.6875rem] font-bold leading-5 text-badge-ink">+{entries.length - 2}</span>
       ) : null}

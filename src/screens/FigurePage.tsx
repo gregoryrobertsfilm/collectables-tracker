@@ -66,7 +66,8 @@ export function FigurePage() {
                   </span>
                 )}
               </h1>
-              <p className="mt-1 text-ink-2">{release.name}</p>
+              {/* A stand-alone figure's "release" is just itself, so show its line and license instead of the name again. */}
+              <p className="mt-1 text-ink-2">{release.standalone ? [figure?.pop_line, release.license].filter(Boolean).join(' · ') || entry.brand : release.name}</p>
               <div className="mt-4 flex flex-wrap gap-x-1.5 gap-y-3">
                 {entry.brand ? <TagLink group="brand" value={entry.brand} /> : null}
                 {release.license ? <TagLink group="license" value={release.license} /> : null}
@@ -513,7 +514,7 @@ function DetailsCard({ release, figure }: { release: Release; figure: Figure | n
             <Detail label="Edition size" value={release.edition_size ? release.edition_size.toLocaleString('en-US') : 'Not known'} />
             {release.barcode ? <Detail label="Barcode" value={release.barcode} /> : null}
             {release.notes ? <Detail label="Release notes" value={release.notes} /> : null}
-            <Detail label="IDs" value={[figure?.code, release.code].filter(Boolean).join(' · ') || 'None'} />
+            <Detail label={release.standalone ? 'ID' : 'IDs'} value={(release.standalone ? [figure?.code] : [figure?.code, release.code]).filter(Boolean).join(' · ') || 'None'} />
           </dl>
           {release.url ? (
             <a href={release.url} target="_blank" rel="noreferrer noopener" className={`${buttonClass('quiet')} -mb-2 -ml-3 mt-1 px-3!`}>

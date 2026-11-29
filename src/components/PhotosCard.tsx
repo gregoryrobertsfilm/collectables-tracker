@@ -58,7 +58,7 @@ export function PhotosCard({ entry }: { entry: Entry }) {
     setError(null)
     try {
       const picture = await pictureFromClipboard()
-      if (!picture) return setError('There is no picture on the clipboard. Copy a picture first (press and hold it, then Copy), then tap Paste picture.')
+      if (!picture) return setError('There is no picture on the clipboard. Copy a picture first (press and hold it, then Copy), then tap Paste.')
       await add(picture)
     } catch (problem) {
       setError(problem instanceof PictureError ? problem.message : 'The picture could not be pasted.')
@@ -142,21 +142,21 @@ export function PhotosCard({ entry }: { entry: Entry }) {
           ))}
         </ul>
       ) : (
-        <p className="rounded-xl bg-surface-2 px-3.5 py-3 text-sm text-ink-2">No picture yet. Find one, copy it, and paste it here; or choose one from your photos.</p>
+        <p className="rounded-xl bg-surface-2 px-3.5 py-3 text-sm text-ink-2">No picture yet. Search the web for one, copy it, and tap Paste; or tap Choose to pick one from your photos or take one.</p>
       )}
 
       {error ? <Notice tone="bad">{error}</Notice> : null}
 
       <input ref={input} type="file" accept="image/*" className="sr-only" onChange={chooseFile} aria-label="Choose a picture" tabIndex={-1} />
       <div className="grid grid-cols-2 gap-2">
-        <Button variant="secondary" busy={busy === 'add'} disabled={busy !== null} onClick={() => input.current?.click()}>
-          <IconImage size={20} /> Choose a picture
+        <Button variant="secondary" busy={busy === 'add'} disabled={busy !== null} onClick={() => input.current?.click()} aria-label="Choose a picture or take a photo">
+          <IconImage size={20} /> Choose
         </Button>
-        <Button variant="secondary" disabled={busy !== null} onClick={paste}>
-          <IconClipboard size={20} /> Paste picture
+        <Button variant="secondary" disabled={busy !== null} onClick={paste} aria-label="Paste a copied picture">
+          <IconClipboard size={20} /> Paste
         </Button>
         <a href={`https://www.google.com/search?udm=2&q=${query}`} target="_blank" rel="noreferrer noopener" className={linkButton}>
-          <IconSearch size={20} /> Find it on the web
+          <IconSearch size={20} /> Search web
         </a>
         {entry.release.url && /^https:\/\//i.test(entry.release.url) ? (
           <a href={entry.release.url} target="_blank" rel="noreferrer noopener" className={linkButton}>
@@ -164,7 +164,7 @@ export function PhotosCard({ entry }: { entry: Entry }) {
           </a>
         ) : null}
       </div>
-      <p className="text-sm text-ink-3">On the iPhone: press and hold a picture, tap Copy, come back and tap Paste picture. On a computer you can also press cmd+V on this page.</p>
+      <p className="text-sm text-ink-3">On the iPhone: press and hold a picture, tap Copy, come back and tap Paste. On a computer you can also press cmd+V on this page.</p>
     </Card>
   )
 }

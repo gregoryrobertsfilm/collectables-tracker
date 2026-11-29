@@ -84,13 +84,12 @@
       opacity: 0.45;
     }
   }
+  /* A small rise only, never a fade: if the phone pauses the animation, the screen is still fully readable. */
   @keyframes screen-in {
     from {
-      opacity: 0;
-      transform: translateY(4px);
+      transform: translateY(6px);
     }
     to {
-      opacity: 1;
       transform: none;
     }
   }
