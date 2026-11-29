@@ -14,7 +14,7 @@ import { searchScore } from './search'
  * not a figure with one for-sale copy somewhere and another copy in Bag 02.
  */
 
-export const GROUPS = ['bucket', 'variant', 'license', 'brand', 'exclusive', 'storage', 'listed', 'platform', 'cond', 'tag'] as const
+export const GROUPS = ['bucket', 'variant', 'license', 'brand', 'exclusive', 'storage', 'listed', 'platform', 'cond', 'photo', 'tag'] as const
 export type Group = (typeof GROUPS)[number]
 
 export const SORTS = ['name', 'license', 'most', 'tolist'] as const
@@ -38,6 +38,7 @@ export const GROUP_LABEL: Record<Group, string> = {
   listed: 'Listed or not',
   platform: 'Listed on',
   cond: 'Condition',
+  photo: 'Picture',
   tag: 'My tags',
 }
 
@@ -68,6 +69,10 @@ export const FIXED_VALUES: Partial<Record<Group, Array<[string, string]>>> = {
     ['no_cost', 'Cost unknown'],
   ],
   storage: [['none', 'No storage set']],
+  photo: [
+    ['no', 'No picture yet'],
+    ['yes', 'Has a picture'],
+  ],
 }
 
 const COPY_GROUPS: Group[] = ['bucket', 'storage', 'cond', 'listed', 'tag']
@@ -80,7 +85,7 @@ export function isCopyLevel(filter: Filter): boolean {
 export function emptyFilter(): Filter {
   return {
     q: '',
-    chosen: { bucket: [], variant: [], license: [], brand: [], exclusive: [], storage: [], listed: [], platform: [], cond: [], tag: [] },
+    chosen: { bucket: [], variant: [], license: [], brand: [], exclusive: [], storage: [], listed: [], platform: [], cond: [], photo: [], tag: [] },
     includeUnowned: false,
     sort: 'name',
   }
@@ -179,7 +184,9 @@ function copyMatches(entry: Entry, view: CopyView, filter: Filter): boolean {
 }
 
 function entryMatches(entry: Entry, filter: Filter): boolean {
-  const { variant, license, brand, exclusive, platform } = filter.chosen
+  const { variant, license, brand, exclusive, platform, photo } = filter.chosen
+  // Sealed blind boxes have no picture of their own, so they are in neither group.
+  if (photo.length > 0 && (entry.kind !== 'figure' || !photo.includes(entry.photos.length > 0 ? 'yes' : 'no'))) return false
   if (variant.length > 0 && !variant.includes(entry.kind === 'sealed' ? 'Sealed' : (entry.variant ?? ''))) return false
   if (license.length > 0 && !license.includes(entry.release.license ?? '')) return false
   if (brand.length > 0 && !brand.includes(entry.brand)) return false

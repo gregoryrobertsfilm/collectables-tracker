@@ -15,6 +15,7 @@ export const FIGURE_COLUMNS =
   'id, release_id, code, name, variant, how_to_tell, other_names, est_value_cents, est_value_checked_on, target_price_cents, floor_price_cents, notes, label, box_number, pop_line, product_type, special_feature, stickers, sticker_info'
 export const COPY_COLUMNS =
   'id, code, release_id, figure_id, bucket, storage_location_id, boxed, has_sleeve, has_coa, in_protector, flaw, condition_note, cost_cents, status, source_note, created_at, box_condition, protector_note, check_note'
+export const PHOTO_COLUMNS = 'id, figure_id, kind, path, thumb_path, width, height, is_main, sort_order, created_at'
 export const PLATFORM_COLUMNS = 'id, name, sort_order, fee_bp, fee_fixed_cents, fee_on_tax'
 export const SALE_COLUMNS =
   'id, code, platform_id, listing_id, sold_on, sale_price_cents, shipping_charged_cents, platform_fee_cents, label_cost_cents, other_cost_cents, buyer, order_number, external_id, status, note, needs_review'
@@ -64,6 +65,7 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     savedFilters,
     tasks,
     settingsRows,
+    photos,
   ] = await Promise.all([
     fetchAll<Db['brands'][number]>(client, 'brands', named, ['sort_order', 'id']),
     fetchAll<Db['storageLocations'][number]>(client, 'storage_locations', named, ['sort_order', 'id']),
@@ -108,6 +110,7 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     fetchAll<Db['tasks'][number]>(client, 'tasks', TASK_COLUMNS, ['created_at', 'id']),
     // At most one row; none until a setting is first changed.
     fetchAll<AppSettings>(client, 'settings', 'tax_rate_bp, stale_listing_days', ['owner_id']),
+    fetchAll<Db['photos'][number]>(client, 'photos', PHOTO_COLUMNS, ['figure_id', 'sort_order', 'id']),
   ])
   return {
     brands,
@@ -127,6 +130,7 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     savedFilters,
     tasks,
     settings: settingsRows[0] ?? DEFAULT_SETTINGS,
+    photos,
   }
 }
 

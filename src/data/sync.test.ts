@@ -24,7 +24,7 @@ const path = (name: string) => fileURLToPath(new URL(`../../${name}`, import.met
 const THRILLJOY = path('Thrilljoy Starting Data for Claude Code - Greg.xlsx')
 const FUNKO = path('Funko Starting Data for Claude Code - Greg.xlsx')
 const MIGRATIONS = path('supabase/migrations/')
-const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql']
+const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql', '0008_photos.sql']
 const present = existsSync(THRILLJOY) && existsSync(FUNKO)
 const U1 = '11111111-1111-1111-1111-111111111111'
 
@@ -82,6 +82,14 @@ describe.skipIf(!present)("syncing Greg's two real files, rehearsed on a throwaw
       create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
       grant usage on schema auth to anon, authenticated;
       grant usage on schema public to anon, authenticated;
+      -- A stand-in for Supabase's file storage, enough for the migrations' bucket and policy statements.
+      create schema storage;
+      create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]);
+      create table storage.objects (id uuid primary key default gen_random_uuid(), bucket_id text, name text, owner_id text);
+      alter table storage.objects enable row level security;
+      create function storage.foldername(name text) returns text[] language sql immutable as $f$ select (string_to_array(name, '/'))[1:array_length(string_to_array(name, '/'), 1) - 1] $f$;
+      grant usage on schema storage to authenticated;
+      grant select, insert, update, delete on storage.objects to authenticated;
       insert into auth.users values ('${U1}');
     `)
     const thrilljoy = await load(THRILLJOY, 'Thrilljoy.xlsx')

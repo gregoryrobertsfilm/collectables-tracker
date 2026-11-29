@@ -137,6 +137,24 @@ export type Sale = {
 
 export type SaleCopy = { sale_id: string; copy_id: string }
 
+/**
+ * A picture of a figure. The files are in the private "photos" storage bucket; `path` is
+ * the full picture and `thumb_path` a small one for lists. 'reference' = a stock or
+ * reference picture (not for listings); 'mine' = Greg's own photo.
+ */
+export type Photo = {
+  id: string
+  figure_id: string
+  kind: 'reference' | 'mine'
+  path: string
+  thumb_path: string
+  width: number | null
+  height: number | null
+  is_main: boolean
+  sort_order: number
+  created_at: string
+}
+
 /** A "Take this down" reminder. done_at null = still to do. */
 export type Task = {
   id: string
@@ -183,6 +201,7 @@ export type Db = {
   savedFilters: SavedFilter[]
   tasks: Task[]
   settings: AppSettings
+  photos: Photo[]
 }
 
 export const EMPTY_DB: Db = {
@@ -203,4 +222,5 @@ export const EMPTY_DB: Db = {
   savedFilters: [],
   tasks: [],
   settings: DEFAULT_SETTINGS,
+  photos: [],
 }

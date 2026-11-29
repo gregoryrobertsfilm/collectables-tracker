@@ -4,8 +4,10 @@ import { buildCatalogue, type Catalogue } from '../lib/catalogue/build'
 import { nextCodes } from '../lib/codes'
 import type { SyncPayload } from '../lib/import/sync'
 import { computeStats, type Stats } from '../lib/inventory/stats'
+import { preparePicture } from '../lib/photos/resize'
+import { PHOTO_BUCKET, rememberLocalPicture } from '../lib/photos/urls'
 import { supabase } from '../lib/supabase'
-import { COPY_COLUMNS, DataError, FIGURE_COLUMNS, friendlyDataError, LISTING_COLUMNS, loadAll, PLATFORM_COLUMNS, RELEASE_COLUMNS, SALE_COLUMNS, snapshotFromDb } from './inventory'
+import { COPY_COLUMNS, DataError, FIGURE_COLUMNS, friendlyDataError, LISTING_COLUMNS, loadAll, PHOTO_COLUMNS, PLATFORM_COLUMNS, RELEASE_COLUMNS, SALE_COLUMNS, snapshotFromDb } from './inventory'
 import {
   EMPTY_DB,
   type AppSettings,
@@ -18,6 +20,7 @@ import {
   type ListingCopy,
   type ListingFigure,
   type ListingStatus,
+  type Photo,
   type Platform,
   type Release,
   type Sale,
@@ -146,6 +149,12 @@ export type NewSale = Omit<SaleFields, 'needs_review' | 'status'> & {
 export type SalePatch = Partial<SaleFields>
 
 export type Actions = {
+  /** Adds a picture to a figure: shrinks it, stores it privately, and makes it the main picture if it is the first. */
+  addPhoto: (figureId: string, file: Blob) => Promise<Photo>
+  /** Removes a picture (its record and its files). */
+  removePhoto: (id: string) => Promise<void>
+  /** Makes one picture the main one for its figure (the one shown in lists). */
+  setMainPhoto: (id: string) => Promise<void>
   /** Makes the app match a data file, by ID, in one all-or-nothing step. Returns what the database changed. */
   syncFromFile: (payload: SyncPayload) => Promise<Record<string, number>>
   /** Marks copies sold: the sale, the copies, the listing's quantity and any take-down tasks, in one step. */
@@ -408,6 +417,86 @@ export function DataProvider({ children }: { children: ReactNode }) {
     }
 
     return {
+      async addPhoto(figureId, file) {
+        // Shrink first: if the file is not a picture, nothing is uploaded.
+        const picture = await preparePicture(file)
+        const { data: auth } = await client().auth.getSession()
+        const userId = auth.session?.user.id
+        if (!userId) throw new DataError('Your sign-in has expired. Sign in again, then add the picture.', null)
+        // Every file lives in the signed-in user's own folder; the bucket's rules allow nothing else.
+        const name = crypto.randomUUID()
+        const path = `${userId}/${figureId}/${name}.jpg`
+        const thumbPath = `${userId}/${figureId}/${name}_t.jpg`
+        const bucket = client().storage.from(PHOTO_BUCKET)
+        const options = { contentType: 'image/jpeg', cacheControl: '31536000', upsert: false }
+        const uploads = await Promise.all([bucket.upload(path, picture.full, options), bucket.upload(thumbPath, picture.thumb, options)])
+        const uploadProblem = uploads.find((result) => result.error)?.error
+        if (uploadProblem) {
+          // Do not leave half a picture behind.
+          await bucket.remove([path, thumbPath]).catch(() => {})
+          throw new DataError('The picture could not be stored. Check your connection and try again.', uploadProblem)
+        }
+        const existing = latest.current.photos.filter((photo) => photo.figure_id === figureId)
+        const { data, error: problem } = await client()
+          .from('photos')
+          .insert({
+            figure_id: figureId,
+            kind: 'reference',
+            path,
+            thumb_path: thumbPath,
+            width: picture.width,
+            height: picture.height,
+            is_main: !existing.some((photo) => photo.is_main),
+            sort_order: existing.reduce((max, photo) => Math.max(max, photo.sort_order), 0) + 1,
+          })
+          .select(PHOTO_COLUMNS)
+          .single()
+        if (problem) {
+          await bucket.remove([path, thumbPath]).catch(() => {})
+          // Another device may have added this figure's first picture a moment ago: read again and say so.
+          if (problem.code === '23505') {
+            await refresh().catch(() => {})
+            throw new DataError('Another picture was added to this figure at the same moment. Please add this one again.', problem)
+          }
+          fail(problem)
+        }
+        const saved = data as unknown as Photo
+        // Show it straight away from the files just made, without waiting for a signed link.
+        rememberLocalPicture(path, picture.full)
+        rememberLocalPicture(thumbPath, picture.thumb)
+        setDb((current) => ({ ...current, photos: [...current.photos, saved] }))
+        return saved
+      },
+
+      async removePhoto(id) {
+        const photo = latest.current.photos.find((item) => item.id === id)
+        if (!photo) return
+        const { error: problem } = await client().from('photos').delete().eq('id', id)
+        if (problem) fail(problem)
+        // The record is gone, so the picture no longer shows anywhere. The files go next; if that
+        // fails they are only unused files in the private bucket.
+        await client().storage.from(PHOTO_BUCKET).remove([photo.path, photo.thumb_path]).catch(() => {})
+        const rest = latest.current.photos.filter((item) => item.id !== id)
+        setDb((current) => ({ ...current, photos: current.photos.filter((item) => item.id !== id) }))
+        // If the main picture was removed, the next one takes its place.
+        const next = rest.filter((item) => item.figure_id === photo.figure_id).sort((a, b) => a.sort_order - b.sort_order)[0]
+        if (photo.is_main && next) {
+          const { error: mainProblem } = await client().rpc('set_main_photo', { photo: next.id })
+          if (!mainProblem) setDb((current) => ({ ...current, photos: current.photos.map((item) => (item.id === next.id ? { ...item, is_main: true } : item)) }))
+        }
+      },
+
+      async setMainPhoto(id) {
+        const photo = latest.current.photos.find((item) => item.id === id)
+        if (!photo) return
+        const { error: problem } = await client().rpc('set_main_photo', { photo: id })
+        if (problem) fail(problem)
+        setDb((current) => ({
+          ...current,
+          photos: current.photos.map((item) => (item.figure_id === photo.figure_id ? { ...item, is_main: item.id === id } : item)),
+        }))
+      },
+
       async syncFromFile(payload) {
         const { data, error: problem } = await client().rpc('sync_batch', { payload })
         if (problem) fail(problem)

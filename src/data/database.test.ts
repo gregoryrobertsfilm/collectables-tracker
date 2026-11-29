@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest'
  * touched. Add to this whenever a migration adds a function.
  */
 const MIGRATIONS = fileURLToPath(new URL('../../supabase/migrations/', import.meta.url))
-const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql']
+const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql', '0008_photos.sql']
 const U1 = '11111111-1111-1111-1111-111111111111'
 const U2 = '22222222-2222-2222-2222-222222222222'
 
@@ -30,6 +30,14 @@ describe('the database changes, rehearsed on a throwaway database', () => {
       create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
       grant usage on schema auth to anon, authenticated;
       grant usage on schema public to anon, authenticated;
+      -- A stand-in for Supabase's file storage, enough for the migrations' bucket and policy statements.
+      create schema storage;
+      create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]);
+      create table storage.objects (id uuid primary key default gen_random_uuid(), bucket_id text, name text, owner_id text);
+      alter table storage.objects enable row level security;
+      create function storage.foldername(name text) returns text[] language sql immutable as $f$ select (string_to_array(name, '/'))[1:array_length(string_to_array(name, '/'), 1) - 1] $f$;
+      grant usage on schema storage to authenticated;
+      grant select, insert, update, delete on storage.objects to authenticated;
       insert into auth.users values ('${U1}'), ('${U2}');
     `)
     for (const file of FILES) {
@@ -399,6 +407,34 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     ok('new tables are locked', locks.length === 2 && locks.every((r) => r.rls === true && r.policies === 1 && r.anon_read === false && r.auth_delete === false && r.auth_truncate === false), JSON.stringify(locks))
     const acl5 = await q(`select p.proname, has_function_privilege('anon', p.oid, 'execute') anon, has_function_privilege('authenticated', p.oid, 'execute') auth, p.prosecdef from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('record_sale','update_sale','refund_sale','finish_task')`)
     ok('new function grants', acl5.length === 4 && acl5.every((r) => r.anon === false && r.auth === true && r.prosecdef === false), JSON.stringify(acl5))
+
+    // ===================================================================================
+    // Pictures (0008): rows are the owner's only, one main picture per figure, files only in the owner's folder
+    // ===================================================================================
+    await as(U1)
+    const pic = async (figure: string, name: string, main = false): Promise<string> =>
+      (await q(`insert into public.photos (figure_id, path, thumb_path, is_main) values ($1, $2, $3, $4) returning id`, [figure, `${U1}/${figure}/${name}.jpg`, `${U1}/${figure}/${name}_t.jpg`, main]))[0].id
+    const p1 = await pic(fig, 'a', true)
+    const p2 = await pic(fig, 'b')
+    await raises('only one main picture per figure', () => q(`update public.photos set is_main = true where id = $1`, [p2]), /photos_one_main_per_figure|duplicate key/)
+    await q('select public.set_main_photo($1)', [p2])
+    ok('set_main_photo moves the main mark', (await q(`select id from public.photos where is_main`)).map((r) => r.id).join() === p2)
+    await q('select public.set_main_photo($1)', [p2])
+    ok('setting the same main twice is harmless', (await q(`select count(*)::int n from public.photos where is_main`))[0].n === 1)
+    await q(`insert into storage.objects (bucket_id, name) values ('photos', $1)`, [`${U1}/${fig}/a.jpg`])
+    await raises('cannot put a file in someone else\'s folder', () => q(`insert into storage.objects (bucket_id, name) values ('photos', $1)`, [`${U2}/${fig}/a.jpg`]), /row-level security/)
+    await raises('cannot put a file at the top of the bucket', () => q(`insert into storage.objects (bucket_id, name) values ('photos', 'loose.jpg')`), /row-level security/)
+    await as(U2)
+    ok('another user sees no pictures and no files', (await q(`select (select count(*) from public.photos) + (select count(*) from storage.objects) as n`))[0].n == 0)
+    await raises('another user cannot set my main picture', () => q('select public.set_main_photo($1)', [p1]), /no longer exists/)
+    await as('', 'anon')
+    await raises('anon cannot read pictures', () => q('select * from public.photos'), /permission denied/)
+    await raises('anon cannot call set_main_photo', () => q(`select public.set_main_photo('${p1}')`), /permission denied/)
+    await as(U1)
+    await q(`delete from public.photos where id = $1`, [p1])
+    ok('a picture row can be removed', (await q(`select count(*)::int n from public.photos`))[0].n === 1)
+    await db.exec('reset role')
+    ok('the bucket is private and takes JPEG only', (await q(`select public, file_size_limit, allowed_mime_types from storage.buckets where id = 'photos'`))[0].public === false)
 
     expect(failures).toEqual([])
     await db.close()

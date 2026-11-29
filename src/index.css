@@ -1,12 +1,21 @@
 @import 'tailwindcss';
 
 /*
-  Design tokens. Every colour used by the screens comes from here. Light and dark follow
-  the phone's own setting. Text colours are chosen to pass the WCAG AA contrast standard
-  (4.5:1) on every background below; re-check if you change them.
+  Design tokens ("display case"). Every colour, shadow and type size used by the screens
+  comes from here. Light and dark follow the phone's own setting.
+
+  The look: a warm paper page, white cards lifted by soft shadows, near-black ink, and the
+  product pictures supplying the colour on uniform soft-grey tiles. Indigo is kept for the
+  one primary action and for links. Green, amber and red keep fixed meanings: listed,
+  to list, problem.
+
+  Every text colour passes the WCAG AA contrast standard (4.5:1) on every background it is
+  used on, in both modes (lowest pair: 4.70). Re-check if you change them. Text on a photo
+  tile is only ever photo-ink or a solid badge, because the tile is light in BOTH modes.
 
   The page colour is repeated in index.html (theme-color) and public/manifest.webmanifest,
-  and the accent colour in scripts/make-icons.mjs. Change those too, then run `npm run icons`.
+  and the accent colour in scripts/make-icons.mjs. Neither changed in this refresh. If you
+  change them, change those too, then run `npm run icons`.
 */
 @theme {
   --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
@@ -14,19 +23,77 @@
   --color-page: #f6f5f2;
   --color-surface: #ffffff;
   --color-surface-2: #efede8;
+  --color-raised: #ffffff;
+  --color-photo: #ebe8e2;
+  --color-photo-ink: #56555d;
   --color-line: #e2dfd8;
+  --color-line-2: #c9c5bc;
+  --color-track: #e9e6e0;
+  --color-thumb: #ffffff;
   --color-ink: #1b1b1f;
-  --color-ink-2: #5b5a62;
-  --color-ink-3: #6b6a73;
+  --color-ink-2: #55545c;
+  --color-ink-3: #66656e;
   --color-accent: #3d3bd6;
   --color-accent-ink: #ffffff;
   --color-accent-soft: #e8e8fb;
-  --color-good: #17794a;
+  --color-accent-press: #302eb4;
+  --color-good: #126b40;
   --color-good-soft: #dff3e8;
-  --color-warn: #9a5b00;
+  --color-warn: #8a5100;
   --color-warn-soft: #fbeed3;
-  --color-bad: #b3261e;
+  --color-bad: #ad241c;
   --color-bad-soft: #fbe4e2;
+  /* The one dark card (this month's money) and the count badge that sits on a photo. */
+  --color-hero: #1b1b1f;
+  --color-hero-ink: #ffffff;
+  --color-hero-ink-2: #c9c8cf;
+  --color-badge: #1b1b1f;
+  --color-badge-ink: #ffffff;
+
+  --shadow-card: 0 0 0 1px rgb(27 27 31 / 0.05), 0 1px 2px rgb(27 27 31 / 0.05), 0 4px 12px -4px rgb(27 27 31 / 0.06);
+  --shadow-raised: 0 0 0 1px rgb(27 27 31 / 0.06), 0 8px 24px -8px rgb(27 27 31 / 0.18);
+
+  /* Type scale. Sizes in rem so the phone's text-size setting still applies. */
+  --text-display: 1.75rem;
+  --text-display--line-height: 2rem;
+  --text-display--font-weight: 700;
+  --text-display--letter-spacing: -0.02em;
+  --text-title: 1.25rem;
+  --text-title--line-height: 1.625rem;
+  --text-title--font-weight: 700;
+  --text-title--letter-spacing: -0.01em;
+  --text-headline: 1.0625rem;
+  --text-headline--line-height: 1.375rem;
+  --text-headline--font-weight: 600;
+  --text-stat: 1.75rem;
+  --text-stat--line-height: 2rem;
+  --text-stat--font-weight: 700;
+  --text-money: 2.125rem;
+  --text-money--line-height: 2.375rem;
+  --text-money--font-weight: 700;
+
+  --animate-skeleton: skeleton 1.4s ease-in-out infinite;
+  --animate-screen-in: screen-in 140ms ease-out both;
+
+  @keyframes skeleton {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.45;
+    }
+  }
+  @keyframes screen-in {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
 }
 
 @layer base {
@@ -34,20 +101,34 @@
     :root {
       --color-page: #141416;
       --color-surface: #1e1e22;
-      --color-surface-2: #29292f;
+      --color-surface-2: #2a2a30;
+      --color-raised: #27272c;
+      /* Light in dark mode too: a dark tile would swallow black boxes, a white one white boxes. */
+      --color-photo: #d9d6cf;
+      --color-photo-ink: #4a4950;
       --color-line: #34343b;
+      --color-line-2: #4a4a53;
+      --color-track: #111113;
+      --color-thumb: #3a3a42;
       --color-ink: #f2f1ee;
-      --color-ink-2: #b4b3bb;
-      --color-ink-3: #9b9aa3;
-      --color-accent: #8f8dff;
+      --color-ink-2: #b9b8c0;
+      --color-ink-3: #a09fa8;
+      --color-accent: #9997ff;
       --color-accent-ink: #111114;
       --color-accent-soft: #2a2a55;
+      --color-accent-press: #b0aeff;
       --color-good: #6fd6a0;
       --color-good-soft: #173527;
       --color-warn: #f0b860;
       --color-warn-soft: #3a2c12;
       --color-bad: #ff8a80;
       --color-bad-soft: #401c19;
+      --color-hero: #27272c;
+      --color-hero-ink: #f2f1ee;
+      --color-hero-ink-2: #b9b8c0;
+      /* Shadows do not read on a dark page: a hairline does the lifting instead. */
+      --shadow-card: 0 0 0 1px var(--color-line);
+      --shadow-raised: 0 0 0 1px var(--color-line-2);
     }
   }
 
@@ -118,4 +199,47 @@
 @utility px-safe {
   padding-left: max(1rem, env(safe-area-inset-left, 0px));
   padding-right: max(1rem, env(safe-area-inset-right, 0px));
+}
+
+/*
+  Pressed feedback. A phone has no hover, so every tappable row, card and button answers a
+  touch: rows and cards darken a touch, buttons also shrink very slightly.
+*/
+@utility press {
+  transition:
+    background-color 100ms,
+    transform 100ms,
+    opacity 100ms;
+  &:active {
+    background-color: var(--color-surface-2);
+  }
+}
+@utility press-scale {
+  transition:
+    transform 100ms,
+    background-color 100ms,
+    opacity 100ms;
+  &:active {
+    transform: scale(0.98);
+  }
+}
+
+/* Small uppercase label above a group of things. */
+@utility overline {
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-ink-3);
+}
+
+/* Long lists: the browser skips drawing rows that are off screen. No list library needed. */
+@utility row-contain {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+@utility card-contain {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 250px;
 }

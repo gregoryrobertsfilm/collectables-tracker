@@ -1,5 +1,5 @@
 import { groupBy } from '../../data/inventory'
-import type { Bucket, Copy, Db, Figure, Listing, Release, Sale } from '../../data/types'
+import type { Bucket, Copy, Db, Figure, Listing, Photo, Release, Sale } from '../../data/types'
 import { reserveFigure } from '../inventory/stats'
 import { saleNet, type Cents } from '../money'
 
@@ -75,6 +75,8 @@ export type Entry = {
   sales: SaleView[]
   /** Custom tags on the figure itself. */
   tags: string[]
+  /** The figure's pictures, the main one first. Empty for a sealed blind box and for a figure with no picture yet. */
+  photos: Photo[]
 }
 
 export type Catalogue = {
@@ -175,6 +177,12 @@ export function buildCatalogue(db: Db): Catalogue {
     if (copy.figure_id === null) push(sealedByRelease, copy.release_id, copy)
     else push(copiesByFigure, copy.figure_id, copy)
   }
+  // Pictures by figure, the main one first.
+  const photosByFigure = new Map<string, Photo[]>()
+  for (const photo of db.photos) push(photosByFigure, photo.figure_id, photo)
+  for (const list of photosByFigure.values()) {
+    list.sort((a, b) => Number(b.is_main) - Number(a.is_main) || a.sort_order - b.sort_order || a.created_at.localeCompare(b.created_at))
+  }
   const figuresByRelease = new Map<string, Figure[]>()
   for (const figure of db.figures) push(figuresByRelease, figure.release_id, figure)
 
@@ -247,6 +255,7 @@ export function buildCatalogue(db: Db): Catalogue {
       overListed: reservation.overListed,
       sales,
       tags: (figureTags.get(figure.id) ?? []).filter(Boolean).sort(byText),
+      photos: photosByFigure.get(figure.id) ?? [],
     })
   }
 
@@ -278,6 +287,7 @@ export function buildCatalogue(db: Db): Catalogue {
       overListed: false,
       sales: [],
       tags: [],
+      photos: [],
     })
   }
 

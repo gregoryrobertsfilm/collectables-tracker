@@ -121,5 +121,6 @@ export function dbFromImport(data: ImportData): Db {
     savedFilters: [],
     tasks: [],
     settings: DEFAULT_SETTINGS,
+    photos: [],
   }
 }

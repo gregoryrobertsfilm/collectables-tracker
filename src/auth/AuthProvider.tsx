@@ -1,3 +1,4 @@
+import { forgetPhotoLinks } from '../lib/photos/urls'
 import type { Session } from '@supabase/supabase-js'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { clearRecoveryPending, recoveryPending, supabase } from '../lib/supabase'
@@ -29,6 +30,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Whether a new password is still owed is decided in lib/supabase.ts (this tab's own
       // address, confirmed by Supabase). Re-read it on every change so the two stay in step.
       setRecovering(recoveryPending())
+      // Signed out: the picture links remembered on this device go too.
+      if (event === 'SIGNED_OUT') forgetPhotoLinks()
       setSession(nextSession)
       if (nextSession) setUnreachable(false)
       setLoading(false)
