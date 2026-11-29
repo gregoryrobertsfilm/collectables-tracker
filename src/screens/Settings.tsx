@@ -62,12 +62,7 @@ export function Settings() {
         <ul className="mt-2 divide-y divide-line">
           <li>
             <Link to="/import" className="flex min-h-12 items-center justify-between font-medium text-accent">
-              Import a spreadsheet <span aria-hidden="true">›</span>
-            </Link>
-          </li>
-          <li>
-            <Link to="/check" className="flex min-h-12 items-center justify-between font-medium text-accent">
-              Starting data check <span aria-hidden="true">›</span>
+              Sync from a data file <span aria-hidden="true">›</span>
             </Link>
           </li>
         </ul>

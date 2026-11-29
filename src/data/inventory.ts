@@ -1,5 +1,4 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import type { ImportData } from '../lib/import/model'
 import type { Snapshot } from '../lib/inventory/stats'
 import { DEFAULT_SETTINGS, type AppSettings, type Db } from './types'
 
@@ -11,6 +10,11 @@ import { DEFAULT_SETTINGS, type AppSettings, type Db } from './types'
 
 const PAGE = 1000
 
+export const RELEASE_COLUMNS = 'id, brand_id, code, name, license, edition_size, exclusive, barcode, box_number, url, notes, standalone'
+export const FIGURE_COLUMNS =
+  'id, release_id, code, name, variant, how_to_tell, other_names, est_value_cents, est_value_checked_on, target_price_cents, floor_price_cents, notes, label, box_number, pop_line, product_type, special_feature, stickers, sticker_info'
+export const COPY_COLUMNS =
+  'id, code, release_id, figure_id, bucket, storage_location_id, boxed, has_sleeve, has_coa, in_protector, flaw, condition_note, cost_cents, status, source_note, created_at, box_condition, protector_note, check_note'
 export const PLATFORM_COLUMNS = 'id, name, sort_order, fee_bp, fee_fixed_cents, fee_on_tax'
 export const SALE_COLUMNS =
   'id, code, platform_id, listing_id, sold_on, sale_price_cents, shipping_charged_cents, platform_fee_cents, label_cost_cents, other_cost_cents, buyer, order_number, external_id, status, note, needs_review'
@@ -67,19 +71,19 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     fetchAll<Db['releases'][number]>(
       client,
       'releases',
-      'id, brand_id, code, name, license, edition_size, exclusive, barcode, box_number, url, notes',
+      RELEASE_COLUMNS,
       ['id'],
     ),
     fetchAll<Db['figures'][number]>(
       client,
       'figures',
-      'id, release_id, code, name, variant, how_to_tell, other_names, est_value_cents, est_value_checked_on, target_price_cents, floor_price_cents, notes',
+      FIGURE_COLUMNS,
       ['id'],
     ),
     fetchAll<Db['copies'][number]>(
       client,
       'copies',
-      'id, code, release_id, figure_id, bucket, storage_location_id, boxed, has_sleeve, has_coa, in_protector, flaw, condition_note, cost_cents, status, source_note, created_at',
+      COPY_COLUMNS,
       ['id'],
     ),
     fetchAll<Db['listings'][number]>(
@@ -171,18 +175,6 @@ export function snapshotFromDb(db: Db): Snapshot {
       otherCost: s.other_cost_cents,
     })),
   }
-}
-
-export type ImportCounts = Record<string, number>
-
-/**
- * Saves a whole spreadsheet import in one all-or-nothing step (the database function
- * `import_batch`). If anything is wrong, nothing is saved.
- */
-export async function saveImport(client: SupabaseClient, data: ImportData): Promise<ImportCounts> {
-  const { data: counts, error } = await client.rpc('import_batch', { payload: data })
-  if (error) throw new DataError(friendlyDataError(error), error)
-  return (counts ?? {}) as ImportCounts
 }
 
 /** An error with a message that is safe and useful to show on screen. */

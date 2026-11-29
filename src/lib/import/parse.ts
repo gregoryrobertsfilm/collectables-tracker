@@ -54,6 +54,18 @@ const OWNER_TO_BUCKET: Record<string, Bucket> = {
 
 const LISTING_STATUS: Record<string, ListingStatus> = { live: 'live', draft: 'draft', ended: 'ended', sold: 'sold' }
 
+/** The brand used for a stand-alone figure whose row names none. */
+export const STANDALONE_BRAND = 'Funko Pop'
+
+/**
+ * Greg's Thrilljoy for-sale bags are written "Bag 01" to "Bag 06" in the file. In the app
+ * they are "Thrilljoy Selling Bag 01" and so on, so they cannot be confused with the
+ * Funko selling bags.
+ */
+function appStorageName(name: string, standalone: boolean): string {
+  return !standalone && /^Bag \d{1,2}$/i.test(name) ? `Thrilljoy Selling ${name}` : name
+}
+
 type Options = { fileName?: string | null; brand?: string }
 
 export function parseWorkbook(sheets: Record<string, SheetRows>, options: Options = {}): ParseResult {
@@ -61,12 +73,19 @@ export function parseWorkbook(sheets: Record<string, SheetRows>, options: Option
   const notes: string[] = []
   const brand = options.brand ?? DEFAULT_BRAND
 
-  const releasesTab = openTab(sheets, 'Releases', problems, true)
+  const releasesTab = openTab(sheets, 'Releases', problems, false)
   const figuresTab = openTab(sheets, 'Figures', problems, true)
   const copiesTab = openTab(sheets, 'Copies', problems, true)
   const listingsTab = openTab(sheets, 'Listings', problems, false)
   const salesTab = openTab(sheets, 'Sales', problems, false)
-  if (!releasesTab || !figuresTab || !copiesTab) return { ok: false, problems }
+  if (!figuresTab || !copiesTab) return { ok: false, problems }
+  // A file with no Releases tab holds figures that stand alone (Funko): no Hero and Chase
+  // pairing, each figure with its own box number. Each one gets a release of its own.
+  const standalone = !releasesTab
+  if (standalone && figuresTab.find('Release ID') >= 0) {
+    problems.push({ tab: 'Releases', row: null, message: 'The spreadsheet has no "Releases" tab, but its figures name releases.' })
+    return { ok: false, problems }
+  }
 
   // A tab with a near-miss name would otherwise be skipped without a word.
   const knownTabs = ['releases', 'figures', 'copies', 'listings', 'sales', 'read me']
@@ -89,7 +108,7 @@ export function parseWorkbook(sheets: Record<string, SheetRows>, options: Option
   // ---- Releases -----------------------------------------------------------
   const releases: ImportRelease[] = []
   const releaseCodes = new Set<string>()
-  {
+  if (releasesTab) {
     const t = releasesTab
     const c = {
       code: t.need('Release ID'),
@@ -123,6 +142,7 @@ export function parseWorkbook(sheets: Record<string, SheetRows>, options: Option
         box_number: at(row, c.box),
         url: at(row, c.url),
         notes: at(row, c.notes),
+        standalone: false,
       })
     })
   }
@@ -130,7 +150,72 @@ export function parseWorkbook(sheets: Record<string, SheetRows>, options: Option
   // ---- Figures ------------------------------------------------------------
   const figures: ImportFigure[] = []
   const figureByCode = new Map<string, ImportFigure>()
-  {
+  if (standalone) {
+    const t = figuresTab
+    const c = {
+      code: t.need('Figure ID'),
+      name: t.need('Figure name'),
+      label: t.find('Display label'),
+      brand: t.find('Brand'),
+      box: t.find('Box number'),
+      line: t.find('Pop line', 'Line'),
+      license: t.find('License'),
+      type: t.find('Product type'),
+      chase: t.find('Chase'),
+      special: t.find('Special feature'),
+      exclusive: t.find('Exclusive to', 'Exclusive'),
+      limited: t.find('Limited to', 'Edition size'),
+      stickers: t.find('Stickers on box', 'Stickers'),
+      stickerInfo: t.find('Sticker information'),
+      tell: t.find('How to tell'),
+      other: t.find('Other names'),
+    }
+    // "None" and "Not stated" are the file's way of saying there is nothing to record.
+    const meaningful = (value: string | null) => (value !== null && /^(none|not stated|n\/a)$/i.test(value) ? null : value)
+    t.eachRow((row, n) => {
+      const code = text(row[c.code])
+      if (!code) return t.problem(n, 'Figure ID is blank.')
+      if (figureByCode.has(code)) return t.problem(n, `Figure ID ${code} appears more than once.`)
+      const name = text(row[c.name])
+      if (!name) return t.problem(n, `Figure ${code} has no name.`)
+      const chase = yesNo(c.chase >= 0 ? row[c.chase] : null, (m) => t.problem(n, `Figure ${code}: Chase ${m}`))
+      const limited = wholeNumber(c.limited >= 0 ? row[c.limited] : null, (m) => t.problem(n, `Figure ${code}: Limited to ${m}`))
+      const label = at(row, c.label)
+      const box = at(row, c.box)
+      releaseCodes.add(code)
+      releases.push({
+        brand: at(row, c.brand) ?? options.brand ?? STANDALONE_BRAND,
+        // The figure's own ID doubles as its release ID: one figure, one release.
+        code,
+        name: label ?? name,
+        license: at(row, c.license),
+        edition_size: limited === 0 ? null : limited,
+        exclusive: meaningful(at(row, c.exclusive)),
+        barcode: null,
+        box_number: box,
+        url: null,
+        notes: null,
+        standalone: true,
+      })
+      const figure: ImportFigure = {
+        code,
+        release_code: code,
+        name,
+        variant: chase ? 'Chase' : 'Standard',
+        how_to_tell: at(row, c.tell),
+        other_names: at(row, c.other),
+        label: label ?? (box ? `${name} #${box}` : name),
+        box_number: box,
+        pop_line: meaningful(at(row, c.line)),
+        product_type: at(row, c.type),
+        special_feature: at(row, c.special),
+        stickers: meaningful(at(row, c.stickers)),
+        sticker_info: at(row, c.stickerInfo),
+      }
+      figureByCode.set(code, figure)
+      figures.push(figure)
+    })
+  } else {
     const t = figuresTab
     const c = {
       code: t.need('Figure ID'),
@@ -159,6 +244,13 @@ export function parseWorkbook(sheets: Record<string, SheetRows>, options: Option
         variant,
         how_to_tell: at(row, c.tell),
         other_names: at(row, c.other),
+        label: null,
+        box_number: null,
+        pop_line: null,
+        product_type: null,
+        special_feature: null,
+        stickers: null,
+        sticker_info: null,
       }
       figureByCode.set(code, figure)
       figures.push(figure)
@@ -168,13 +260,14 @@ export function parseWorkbook(sheets: Record<string, SheetRows>, options: Option
   // ---- Copies -------------------------------------------------------------
   const copies: ImportCopy[] = []
   const copyByCode = new Map<string, ImportCopy>()
+  const storageRenames: Array<{ old_name: string; new_name: string }> = []
   {
     const t = copiesTab
     const c = {
       code: t.need('Copy ID'),
       figure: t.need('Figure ID'),
       variant: t.find('Variant'),
-      release: t.need('Release ID'),
+      release: standalone ? t.find('Release ID') : t.need('Release ID'),
       owner: t.need('Owner'),
       storage: t.find('Storage location'),
       box: t.find('Box'),
@@ -184,17 +277,27 @@ export function parseWorkbook(sheets: Record<string, SheetRows>, options: Option
       note: t.find('Condition note'),
       cost: t.find('Cost paid'),
       protector: t.find('In a protector'),
+      protectorNote: t.find('Case or protector'),
+      boxCondition: t.find('Box condition'),
+      check: t.find('Check with Greg'),
       source: t.find('Where this row came from'),
     }
+    const renamed = new Map<string, string>()
     t.eachRow((row, n) => {
       const code = text(row[c.code])
       if (!code) return t.problem(n, 'Copy ID is blank.')
       if (copyByCode.has(code)) return t.problem(n, `Copy ID ${code} appears more than once.`)
-      const release = text(row[c.release])
-      if (!release || !releaseCodes.has(release)) {
-        return t.problem(n, `Copy ${code} points at release "${release ?? ''}", which is not on the Releases tab.`)
-      }
       const figureCode = text(row[c.figure])
+      // A stand-alone figure is its own release.
+      const release = c.release >= 0 ? text(row[c.release]) : (figureByCode.get(figureCode ?? '')?.release_code ?? null)
+      if (!release || !releaseCodes.has(release)) {
+        return t.problem(
+          n,
+          standalone
+            ? `Copy ${code} points at figure "${figureCode ?? ''}", which is not on the Figures tab.`
+            : `Copy ${code} points at release "${release ?? ''}", which is not on the Releases tab.`,
+        )
+      }
       const variant = at(row, c.variant)
       const sealed = variant !== null && variant.toLowerCase().startsWith('unknown')
       if (figureCode) {
@@ -232,25 +335,34 @@ export function parseWorkbook(sheets: Record<string, SheetRows>, options: Option
         return t.problem(n, `Copy ${code}: Cost paid is not an amount (${(error as Error).message}).`)
       }
       if (cost !== null && cost < 0) return t.problem(n, `Copy ${code}: Cost paid cannot be negative.`)
+      const storageInFile = at(row, c.storage)
+      const storage = storageInFile === null ? null : appStorageName(storageInFile, standalone)
+      if (storageInFile !== null && storage !== storageInFile) renamed.set(storageInFile, storage as string)
+      const protectorNote = at(row, c.protectorNote)
       const copy: ImportCopy = {
         code,
         release_code: release,
         figure_code: figureCode,
         bucket,
-        storage: at(row, c.storage),
+        storage,
         boxed,
         has_sleeve: yesNo(row[c.sleeve], fail('Has sleeve')),
         has_coa: yesNo(row[c.coa], fail('Certificate')),
-        in_protector: yesNo(row[c.protector], fail('In a protector')),
+        // A case or protector described in words means it is in one.
+        in_protector: protectorNote !== null ? true : yesNo(c.protector >= 0 ? row[c.protector] : null, fail('In a protector')),
         flaw: flaw ?? false,
         condition_note: at(row, c.note),
         cost_cents: cost,
         status: 'in_hand',
         source_note: at(row, c.source),
+        box_condition: at(row, c.boxCondition),
+        protector_note: protectorNote,
+        check_note: at(row, c.check),
       }
       copyByCode.set(code, copy)
       copies.push(copy)
     })
+    for (const [old_name, new_name] of renamed) storageRenames.push({ old_name, new_name })
   }
 
   // ---- Listings -----------------------------------------------------------
@@ -282,9 +394,13 @@ export function parseWorkbook(sheets: Record<string, SheetRows>, options: Option
       if (seen.has(code)) return t.problem(n, `Listing ID ${code} appears more than once.`)
       const platform = text(row[c.platform])
       if (!platform) return t.problem(n, `Listing ${code} has no platform.`)
+      // "Live (checked on eBay Nov 28, 2026)" is live. "Unconfirmed (from Vinted screenshots ...)"
+      // is counted as listed until Greg confirms or removes it, and is flagged for that.
       const statusText = text(row[c.status])
-      const status = statusText ? LISTING_STATUS[statusText.toLowerCase()] : undefined
-      if (!status) return t.problem(n, `Listing ${code} has status "${statusText ?? ''}". Use Live, Draft, Ended or Sold.`)
+      const statusWord = (statusText ?? '').toLowerCase().split(/[\s(]/)[0]
+      const unconfirmed = statusWord === 'unconfirmed'
+      const status = unconfirmed ? 'live' : LISTING_STATUS[statusWord]
+      if (!status) return t.problem(n, `Listing ${code} has status "${statusText ?? ''}". Use Live, Unconfirmed, Draft, Ended or Sold.`)
       const figure1 = text(row[c.figure1])
       const figure2 = at(row, c.figure2)
       if (!figure1 || !figureByCode.has(figure1)) {
@@ -300,7 +416,7 @@ export function parseWorkbook(sheets: Record<string, SheetRows>, options: Option
       if (quantity === null || quantity < 1) return t.problem(n, `Listing ${code} needs a quantity of 1 or more.`)
       const type = at(row, c.type)
       if (type !== null) {
-        const isSetType = type.toLowerCase().includes('set')
+        const isSetType = /set|bundle/.test(type.toLowerCase())
         if (isSetType !== (figure2 !== null)) {
           return t.problem(n, `Listing ${code} is typed "${type}", which does not match the number of figures on it.`)
         }
@@ -333,7 +449,7 @@ export function parseWorkbook(sheets: Record<string, SheetRows>, options: Option
         note: at(row, c.note),
         source_note: source,
         // Records taken from screenshots may be out of date: flag them for Greg's one-time review.
-        needs_review: platform.toLowerCase() === 'vinted' || (source ?? '').toLowerCase().includes('screenshot'),
+        needs_review: status === 'live' && (unconfirmed || platform.toLowerCase() === 'vinted' || (source ?? '').toLowerCase().includes('screenshot')),
       })
       listingFigures.push({ listing_code: code, figure_code: figure1, position: 1 })
       if (figure2 !== null) listingFigures.push({ listing_code: code, figure_code: figure2, position: 2 })
@@ -354,6 +470,45 @@ export function parseWorkbook(sheets: Record<string, SheetRows>, options: Option
       }
       listingCopies.push({ listing_code: listing.code, copy_code: copy.code })
       notes.push(`Listing ${listing.code} is attached to copy ${copy.code} (${decision.why})`)
+    }
+
+    // "Same single copy as the eBay listing": one physical copy on two sites. Name that copy
+    // on both listings so it is counted once.
+    for (const listing of listings) {
+      const match = /same single copy as the (\w+) listing/i.exec(listing.note ?? '')
+      if (!match) continue
+      const mine = listingFigures.filter((lf) => lf.listing_code === listing.code)
+      const forSale = mine.length === 1 ? copies.filter((copy) => copy.figure_code === mine[0].figure_code && copy.bucket === 'for_sale' && copy.status === 'in_hand') : []
+      const twin = listings.find(
+        (other) =>
+          other.code !== listing.code &&
+          other.platform.toLowerCase() === match[1].toLowerCase() &&
+          listingFigures.filter((lf) => lf.listing_code === other.code).length === 1 &&
+          listingFigures.some((lf) => lf.listing_code === other.code && lf.figure_code === mine[0]?.figure_code),
+      )
+      if (forSale.length !== 1 || !twin) {
+        notes.push(`Listing ${listing.code} says it is the same copy as the ${match[1]} listing, but the copy could not be worked out. Mark it in the app.`)
+        continue
+      }
+      for (const code of [listing.code, twin.code]) {
+        if (!listingCopies.some((lc) => lc.listing_code === code && lc.copy_code === forSale[0].code)) {
+          listingCopies.push({ listing_code: code, copy_code: forSale[0].code })
+        }
+      }
+      notes.push(`Listings ${twin.code} and ${listing.code} are the same physical copy (${forSale[0].code}), so it is counted once.`)
+    }
+
+    // A copy with a flaw is never assumed to be the one on a listing. But when a figure has
+    // exactly ONE for-sale copy and it is listed, the listing can only be that copy, flaw or not.
+    for (const figureCode of new Set(listingFigures.map((lf) => lf.figure_code))) {
+      const forSale = copies.filter((copy) => copy.figure_code === figureCode && copy.bucket === 'for_sale' && copy.status === 'in_hand')
+      if (forSale.length !== 1 || !forSale[0].flaw) continue
+      const onListings = listings.filter((l) => l.status === 'live' && listingFigures.some((lf) => lf.listing_code === l.code && lf.figure_code === figureCode))
+      for (const listing of onListings) {
+        if (listingCopies.some((lc) => lc.listing_code === listing.code && lc.copy_code === forSale[0].code)) continue
+        listingCopies.push({ listing_code: listing.code, copy_code: forSale[0].code })
+        notes.push(`Listing ${listing.code} is attached to copy ${forSale[0].code}: it is the only for-sale copy of that figure, and it has a flaw noted.`)
+      }
     }
   }
 
@@ -449,6 +604,9 @@ export function parseWorkbook(sheets: Record<string, SheetRows>, options: Option
           cost_cents: null,
           status: 'sold',
           source_note: `Sold before the tracker started (sale ${code}). Condition and cost were not recorded.`,
+          box_condition: null,
+          protector_note: null,
+          check_note: null,
         }
         if (copyByCode.has(copyCode)) return t.problem(n, `Copy ID ${copyCode} is already used.`)
         copyByCode.set(copyCode, copy)
@@ -495,6 +653,7 @@ export function parseWorkbook(sheets: Record<string, SheetRows>, options: Option
     file_name: options.fileName ?? null,
     brands: [...new Set(releases.map((r) => r.brand))].map((name) => ({ name })),
     storage_locations: storageNames.map((name, i) => ({ name, sort_order: i + 1 })),
+    storage_renames: storageRenames,
     platforms: platformNames.map((name, i) => ({ name, sort_order: i + 1 })),
     releases,
     figures,

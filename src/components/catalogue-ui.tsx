@@ -32,6 +32,8 @@ export function TagLink({
 
 export function VariantChip({ variant }: { variant: string | null }) {
   if (!variant) return <Chip tone="warn">Sealed</Chip>
+  // A stand-alone figure (Funko) that is not a Chase has nothing worth a chip.
+  if (variant === 'Standard') return null
   const tone = variant.toLowerCase().includes('chase') ? 'accent' : 'plain'
   return <Chip tone={tone}>{variant}</Chip>
 }

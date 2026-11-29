@@ -7,7 +7,7 @@ import { fromTri, readMoney, type Tri } from '../lib/form-values'
 import { Button, Card, Notice } from '../components/ui'
 import { useData } from '../data/store'
 import { BUCKET_LABEL, BUCKETS, type Bucket, type CopyStatus, type Release } from '../data/types'
-import { sealedKey } from '../lib/catalogue/build'
+import { figureLabel, sealedKey } from '../lib/catalogue/build'
 import { applyFilter, emptyFilter } from '../lib/catalogue/filter'
 
 const VARIANTS = ['Hero', 'Chase', 'Rare Chase']
@@ -145,7 +145,7 @@ function CopyForm({ release, start, onPickAnother }: { release: Release; start: 
         setNewName('')
       }
       const figure = db.figures.find((f) => f.id === figureId)
-      if (figureId) label = figure ? `${figure.name} (${figure.variant})` : `${newName.trim()} (${newVariant})`
+      if (figureId) label = figure ? figureLabel(figure) : `${newName.trim()} (${newVariant})`
       const storageId = await resolveStorage(storage, actions)
       setStorage({ id: storageId, newName: null })
       await actions.addCopies({
@@ -222,7 +222,7 @@ function CopyForm({ release, start, onPickAnother }: { release: Release; start: 
           value={which}
           onChange={setWhich}
           options={[
-            ...figures.map((f): [string, string] => [f.id, `${f.name} (${f.variant})`]),
+            ...figures.map((f): [string, string] => [f.id, figureLabel(f)]),
             [SEALED, 'Sealed blind box (don’t know yet)'],
             [NEW_FIGURE, 'A figure of this release that isn’t listed here…'],
           ]}

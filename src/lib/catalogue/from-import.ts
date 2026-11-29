@@ -32,6 +32,7 @@ export function dbFromImport(data: ImportData): Db {
       box_number: r.box_number,
       url: r.url,
       notes: r.notes,
+      standalone: r.standalone,
     })),
     figures: data.figures.map((f) => ({
       id: f.code,
@@ -46,6 +47,13 @@ export function dbFromImport(data: ImportData): Db {
       target_price_cents: null,
       floor_price_cents: null,
       notes: null,
+      label: f.label,
+      box_number: f.box_number,
+      pop_line: f.pop_line,
+      product_type: f.product_type,
+      special_feature: f.special_feature,
+      stickers: f.stickers,
+      sticker_info: f.sticker_info,
     })),
     copies: data.copies.map((c) => ({
       id: c.code,
@@ -64,6 +72,9 @@ export function dbFromImport(data: ImportData): Db {
       status: c.status,
       source_note: c.source_note,
       created_at: '2026-11-26T00:00:00Z',
+      box_condition: c.box_condition,
+      protector_note: c.protector_note,
+      check_note: c.check_note,
     })),
     listings: data.listings.map((l) => ({
       id: l.code,

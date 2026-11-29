@@ -15,6 +15,8 @@ export function readMoney(text: string, label: string): { ok: true; cents: numbe
   try {
     const cents = toCents(text)
     if (cents !== null && cents < 0) return { ok: false, message: `${label} cannot be negative.` }
+    // The most the database can hold (about $21 million). A longer number is a slip, such as an item number typed in a price box.
+    if (cents !== null && cents > 2_147_483_647) return { ok: false, message: `${label} is too large. Check it is a price and not an item number.` }
     return { ok: true, cents }
   } catch {
     return { ok: false, message: `${label} should be a dollar amount such as 12.50, or left blank.` }

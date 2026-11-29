@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import { useData, type CopyPatch } from '../data/store'
 import { BUCKET_LABEL, BUCKET_SHORT, BUCKETS, type Bucket, type CopyStatus, type Figure } from '../data/types'
-import type { CopyView, Entry } from '../lib/catalogue/build'
+import { figureLabel, type CopyView, type Entry } from '../lib/catalogue/build'
 import { conditionLine } from '../lib/catalogue/condition'
 import { resolveStorage } from '../lib/catalogue/copies'
 import { changedFields, fromTri, moneyText, readMoney, toTri, type Tri } from '../lib/form-values'
@@ -58,6 +58,9 @@ export function CopyChips({ view }: { view: CopyView }) {
           Loose
         </TagLink>
       ) : null}
+      {copy.box_condition ? <Chip>Box: {copy.box_condition}</Chip> : null}
+      {copy.protector_note ? <Chip>{copy.protector_note}</Chip> : null}
+      {copy.check_note ? <Chip tone="warn">To check: {copy.check_note}</Chip> : null}
       {copy.boxed !== false && copy.has_sleeve === false ? (
         <TagLink group="cond" value="no_sleeve">
           No sleeve
@@ -182,7 +185,7 @@ export function CopyCard({ entry, view, figures }: { entry: Entry; view: CopyVie
                   })
                 }
               >
-                {figure.name} ({figure.variant})
+                {figureLabel(figure)}
               </Button>
             ))}
           </div>
@@ -326,7 +329,7 @@ export function CopyEditor({ views, figures, onDone }: { views: CopyView[]; figu
             value={which}
             onChange={setWhich}
             hint="Change this only if it was recorded as the wrong one."
-            options={[...figures.map((f): [string, string] => [f.id, `${f.name} (${f.variant})`]), [SEALED, 'Sealed blind box (don’t know yet)']]}
+            options={[...figures.map((f): [string, string] => [f.id, figureLabel(f)]), [SEALED, 'Sealed blind box (don’t know yet)']]}
           />
           <TagEditor
             label="Tags on this copy"

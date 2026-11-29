@@ -12,7 +12,7 @@ export async function resolveStorage(choice: StorageChoice, actions: Actions): P
 /** A key that is the same for copies with nothing to tell them apart. */
 function sameness(view: CopyView): string {
   const c = view.copy
-  return JSON.stringify([c.bucket, c.storage_location_id, c.boxed, c.has_sleeve, c.has_coa, c.in_protector, c.flaw, c.condition_note, c.cost_cents, c.status, view.tags, view.attachedTo.map((l) => l.listing.id)])
+  return JSON.stringify([c.bucket, c.storage_location_id, c.boxed, c.has_sleeve, c.has_coa, c.in_protector, c.flaw, c.condition_note, c.cost_cents, c.status, c.box_condition, c.protector_note, c.check_note, view.tags, view.attachedTo.map((l) => l.listing.id)])
 }
 
 /** Groups identical copies together, keeping the original order. */

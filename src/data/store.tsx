@@ -2,9 +2,10 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { buildCatalogue, type Catalogue } from '../lib/catalogue/build'
 import { nextCodes } from '../lib/codes'
+import type { SyncPayload } from '../lib/import/sync'
 import { computeStats, type Stats } from '../lib/inventory/stats'
 import { supabase } from '../lib/supabase'
-import { DataError, friendlyDataError, LISTING_COLUMNS, loadAll, PLATFORM_COLUMNS, SALE_COLUMNS, snapshotFromDb } from './inventory'
+import { COPY_COLUMNS, DataError, FIGURE_COLUMNS, friendlyDataError, LISTING_COLUMNS, loadAll, PLATFORM_COLUMNS, RELEASE_COLUMNS, SALE_COLUMNS, snapshotFromDb } from './inventory'
 import {
   EMPTY_DB,
   type AppSettings,
@@ -145,6 +146,8 @@ export type NewSale = Omit<SaleFields, 'needs_review' | 'status'> & {
 export type SalePatch = Partial<SaleFields>
 
 export type Actions = {
+  /** Makes the app match a data file, by ID, in one all-or-nothing step. Returns what the database changed. */
+  syncFromFile: (payload: SyncPayload) => Promise<Record<string, number>>
   /** Marks copies sold: the sale, the copies, the listing's quantity and any take-down tasks, in one step. */
   recordSale: (input: NewSale) => Promise<string>
   /** Changes a sale. Only the fields given are written. */
@@ -207,12 +210,6 @@ export function useData(): DataState {
   if (!value) throw new Error('useData must be used inside <DataProvider>')
   return value
 }
-
-const COPY_COLUMNS =
-  'id, code, release_id, figure_id, bucket, storage_location_id, boxed, has_sleeve, has_coa, in_protector, flaw, condition_note, cost_cents, status, source_note, created_at'
-const FIGURE_COLUMNS =
-  'id, release_id, code, name, variant, how_to_tell, other_names, est_value_cents, est_value_checked_on, target_price_cents, floor_price_cents, notes'
-const RELEASE_COLUMNS = 'id, brand_id, code, name, license, edition_size, exclusive, barcode, box_number, url, notes'
 
 /** How old the data in memory may be before it is read again when the app comes back to the front. */
 const STALE_AFTER_MS = 3 * 60 * 1000
@@ -411,13 +408,20 @@ export function DataProvider({ children }: { children: ReactNode }) {
     }
 
     return {
+      async syncFromFile(payload) {
+        const { data, error: problem } = await client().rpc('sync_batch', { payload })
+        if (problem) fail(problem)
+        await reloadAfterWrite()
+        return (data ?? {}) as Record<string, number>
+      },
+
       async recordSale(input) {
         if (input.copy_ids.length === 0) throw new DataError('Choose the copy that was sold.', null)
         if (!input.platform_id) throw new DataError('Choose which site the sale was on.', null)
         if (!Number.isInteger(input.sale_price_cents) || input.sale_price_cents < 0) throw new DataError('Type the sale price.', null)
         const id = await withFreshCodes<string>(() => {
           const code = nextCodes(
-            'S',
+            'AS',
             3,
             latest.current.sales.map((sale) => sale.code),
             1,
@@ -481,7 +485,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         if (!input.platform_id) throw new DataError('Choose which site the listing is on.', null)
         const id = await withFreshCodes<string>(() => {
           const code = nextCodes(
-            'L',
+            'AL',
             3,
             latest.current.listings.map((l) => l.code),
             1,
@@ -580,7 +584,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         const { quantity, ...shared } = input
         const saved = await withFreshCodes<Copy[]>(() => {
           const codes = nextCodes(
-            'C',
+            'AC',
             4,
             latest.current.copies.map((copy) => copy.code),
             quantity,
@@ -624,7 +628,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         if (figureInputs.length === 0) throw new DataError('Add at least one figure (a Hero or a Chase) to the release.', null)
         const { figures: _figures, ...releaseFields } = input
         const release = await withFreshCodes<Release>(() => {
-          const code = nextCodes('R', 3, latest.current.releases.map((r) => r.code), 1)[0]
+          const code = nextCodes('AR', 3, latest.current.releases.map((r) => r.code), 1)[0]
           return client()
             .from('releases')
             .insert({ ...releaseFields, name, code })
@@ -634,7 +638,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         let figures: Figure[]
         try {
           figures = await withFreshCodes<Figure[]>(() => {
-            const codes = nextCodes('F', 3, latest.current.figures.map((f) => f.code), figureInputs.length)
+            const codes = nextCodes('AF', 3, latest.current.figures.map((f) => f.code), figureInputs.length)
             const rows = figureInputs.map((f, i) => ({ release_id: release.id, code: codes[i], name: f.name, variant: f.variant }))
             return client().from('figures').insert(rows).select(FIGURE_COLUMNS)
           })
@@ -655,7 +659,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         if (!name) throw new DataError('The figure needs a name.', null)
         if (!variant) throw new DataError('Choose whether it is a Hero or a Chase.', null)
         const figure = await withFreshCodes<Figure>(() => {
-          const code = nextCodes('F', 3, latest.current.figures.map((f) => f.code), 1)[0]
+          const code = nextCodes('AF', 3, latest.current.figures.map((f) => f.code), 1)[0]
           return client().from('figures').insert({ release_id: releaseId, code, name, variant }).select(FIGURE_COLUMNS).single()
         })
         setDb((current) => ({ ...current, figures: [...current.figures, figure] }))

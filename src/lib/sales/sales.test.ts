@@ -40,8 +40,8 @@ describe.skipIf(!present)("marking things sold, on Greg's real data", () => {
   it('offers the for-sale copies with their bags, sound ones first, and never picks a flawed one for him', () => {
     const ebay = liveOn('Draco Malfoy (Chase)', 'eBay')
     const [choice] = saleChoices(catalogue, ebay.figureIds, ebay)
-    expect(choice.copies).toHaveLength(5)
-    expect(choice.copies.map((c) => c.copy.flaw)).toEqual([false, false, false, false, true])
+    expect(choice.copies).toHaveLength(4)
+    expect(choice.copies.map((c) => c.copy.flaw)).toEqual([false, false, false, true])
     expect(choice.copies.every((c) => c.copy.bucket === 'for_sale')).toBe(true)
     expect(choice.preselected).toBeNull()
   })
@@ -74,10 +74,10 @@ describe.skipIf(!present)("marking things sold, on Greg's real data", () => {
 
   it('a sale from a multi-quantity listing takes one off it', () => {
     const zak = liveOn('Zak Bagans (Hero)', 'eBay')
-    expect(zak.listing.quantity).toBe(4)
+    expect(zak.listing.quantity).toBe(3)
     const copy = figure('Zak Bagans (Hero)').copies.find((c) => c.copy.bucket === 'for_sale')!
     const plan = planSale(catalogue, zak, [copy.copy.id])
-    expect(plan.listingAfter).toEqual({ unitsSold: 1, quantityLeft: 3, closes: false })
+    expect(plan.listingAfter).toEqual({ unitsSold: 1, quantityLeft: 2, closes: false })
     expect(plan.takeDowns).toEqual([])
   })
 
@@ -146,7 +146,7 @@ describe.skipIf(!present)("marking things sold, on Greg's real data", () => {
   it('selling two at once from a multi-quantity listing counts two units', () => {
     const zak = liveOn('Zak Bagans (Hero)', 'eBay')
     const two = figure('Zak Bagans (Hero)').copies.filter((c) => c.copy.bucket === 'for_sale').slice(0, 2).map((c) => c.copy.id)
-    expect(planSale(catalogue, zak, two).listingAfter).toEqual({ unitsSold: 2, quantityLeft: 2, closes: false })
+    expect(planSale(catalogue, zak, two).listingAfter).toEqual({ unitsSold: 2, quantityLeft: 1, closes: false })
   })
 
   it('counts only copies without a flaw when it says how many are left behind a listing', () => {

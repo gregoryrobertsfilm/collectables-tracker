@@ -52,7 +52,7 @@ export function FigurePage() {
         <div className="mt-2 flex flex-wrap gap-1.5">
           {entry.brand ? <TagLink group="brand" value={entry.brand} /> : null}
           {release.license ? <TagLink group="license" value={release.license} /> : null}
-          <TagLink group="variant" value={entry.variant ?? 'Sealed'} />
+          {entry.variant === 'Standard' ? null : <TagLink group="variant" value={entry.variant ?? 'Sealed'} />}
           {release.exclusive ? <TagLink group="exclusive" value={release.exclusive} /> : null}
           {entry.tags.map((tag) => (
             <TagLink key={tag} group="tag" value={tag} tone="accent" />
@@ -137,7 +137,7 @@ export function FigurePage() {
                       <Chip tone="good">{view.platform}</Chip>
                       {view.isSet ? <Chip>Set</Chip> : null}
                       {view.listing.quantity > 1 ? <Chip>Quantity {view.listing.quantity}</Chip> : null}
-                      {view.listing.needs_review ? <Chip tone="warn">To review</Chip> : null}
+                      {view.listing.needs_review ? <Chip tone="warn">Unconfirmed</Chip> : null}
                       <span className="font-semibold tabular-nums">{formatCentsOrUnknown(view.listing.price_cents, 'No price')}</span>
                     </div>
                     {view.listing.title ? <p className="mt-0.5 text-sm text-ink-2">{view.listing.title}</p> : null}
@@ -205,7 +205,7 @@ export function FigurePage() {
         </Card>
       ) : null}
 
-      {figures.length < 2 ? (
+      {figures.length < 2 && !release.standalone ? (
         <Card>
           <h2 className="font-semibold">{figures.length === 0 ? 'No figures in this release yet' : 'Only one figure of this release is in your catalogue'}</h2>
           <p className="mt-1 text-ink-2">Got the {figures[0]?.variant === 'Hero' ? 'Chase' : 'other one'} too? Add it, then add your copies.</p>
@@ -472,6 +472,11 @@ function DetailsCard({ release, figure }: { release: Release; figure: Figure | n
       ) : (
         <>
           <dl className="mt-2 space-y-2 text-sm">
+            {figure?.box_number ? <Detail label="Box number" value={`#${figure.box_number}`} /> : null}
+            {figure?.pop_line ? <Detail label="Line" value={figure.pop_line} /> : null}
+            {figure?.product_type ? <Detail label="Type" value={figure.product_type} /> : null}
+            {figure?.special_feature ? <Detail label="Special feature" value={figure.special_feature} /> : null}
+            {figure?.label ? <Detail label="Stickers on the box" value={figure.stickers ?? 'None'} /> : null}
             {figure?.how_to_tell ? <Detail label="How to tell it apart" value={figure.how_to_tell} /> : null}
             {figure?.other_names ? <Detail label="Other names" value={figure.other_names} /> : null}
             {figure?.notes ? <Detail label="Notes on this figure" value={figure.notes} /> : null}

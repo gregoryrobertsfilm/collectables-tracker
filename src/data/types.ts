@@ -41,6 +41,8 @@ export type Release = {
   box_number: string | null
   url: string | null
   notes: string | null
+  /** True for a figure that stands alone (Funko): no Hero and Chase pairing. */
+  standalone: boolean
 }
 
 export type Figure = {
@@ -56,6 +58,14 @@ export type Figure = {
   target_price_cents: number | null
   floor_price_cents: number | null
   notes: string | null
+  /** The label for a stand-alone figure ("Aaron Burr #02"). null = name and variant. */
+  label: string | null
+  box_number: string | null
+  pop_line: string | null
+  product_type: string | null
+  special_feature: string | null
+  stickers: string | null
+  sticker_info: string | null
 }
 
 export type Copy = {
@@ -76,6 +86,12 @@ export type Copy = {
   status: CopyStatus
   source_note: string | null
   created_at: string
+  /** Greg's grade for the box (Funko). */
+  box_condition: string | null
+  /** The case or protector, in his words. */
+  protector_note: string | null
+  /** Something to check with Greg. */
+  check_note: string | null
 }
 
 export type Listing = {

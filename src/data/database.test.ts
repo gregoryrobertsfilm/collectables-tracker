@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest'
  * touched. Add to this whenever a migration adds a function.
  */
 const MIGRATIONS = fileURLToPath(new URL('../../supabase/migrations/', import.meta.url))
-const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql']
+const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql']
 const U1 = '11111111-1111-1111-1111-111111111111'
 const U2 = '22222222-2222-2222-2222-222222222222'
 
@@ -326,6 +326,29 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     await save({ id: LV, status: 'ended', ended_on: '2026-11-28' })
     await q('select public.finish_task($1, $2, $3)', [tk.id, 'kept', '2026-11-28'])
     ok('kept on a closed listing keeps its copy as history', JSON.stringify(await cps(LV)) === JSON.stringify([n2]) && (await openTasks()).length === 0)
+
+    // A named copy that was sold some other way does not block a sale from that listing.
+    const m1 = await copy(fig), m2 = await copy(fig), m3 = await copy(fig), m4 = await copy(fig)
+    const LM = 'efefefef-efef-4fef-8fef-efefefefefef'
+    await save({ ...base, new_id: LM, code: 'L-105', platform_id: ebay, quantity: 2, figure_ids: [fig], copy_ids: [m1, m2], needs_review: false })
+    await sell({ new_id: '10000000-0000-4000-8000-00000000000d', code: 'S-032', platform_id: vinted, listing_id: null, sale_price_cents: 1000, copy_ids: [m1, m2] })
+    await sell({ ...sale1, new_id: '10000000-0000-4000-8000-00000000000e', code: 'S-033', listing_id: LM, copy_ids: [m3], take_down_listing_ids: [] })
+    ok('sale from a listing whose named copies were sold elsewhere goes through', (await copyStatus(m3)) === 'sold' && (await listing(LM)).quantity === 1 && (await cps(LM)).length === 0)
+    for (const t of await openTasks()) await q('select public.finish_task($1, $2, $3)', [t.id, 'done', null])
+
+    // Two sales need the same listing down; refunding the first must not lose the reminder.
+    const LT = 'fafafafa-fafa-4afa-8afa-fafafafafafa'
+    await save({ ...base, new_id: LT, code: 'L-106', platform_id: vinted, quantity: 1, figure_ids: [fig], copy_ids: [], needs_review: false })
+    const SX = '10000000-0000-4000-8000-0000000000a1'
+    const SY = '10000000-0000-4000-8000-0000000000a2'
+    await sell({ new_id: SX, code: 'S-034', platform_id: ebay, listing_id: null, sale_price_cents: 1000, copy_ids: [m4], take_down_listing_ids: [LT] })
+    await sell({ new_id: SY, code: 'S-035', platform_id: ebay, listing_id: null, sale_price_cents: 1000, copy_ids: [n3], take_down_listing_ids: [LT] })
+    ok('one open task for the listing, from the first sale', (await openTasks()).filter((t) => t.listing_id === LT).length === 1 && (await openTasks())[0].sale_id === SX)
+    await q('select public.refund_sale($1)', [SX])
+    ok('refunding the first sale hands the task to the second', (await openTasks()).filter((t) => t.listing_id === LT && t.sale_id === SY).length === 1)
+    await q('select public.refund_sale($1)', [SY])
+    ok('refunding the second sale then closes it', (await openTasks()).length === 0)
+    await save({ id: LT, status: 'ended', ended_on: '2026-11-28' })
 
     // Refund: the copy comes back, the sale stays as history, and the copy can be sold again.
     await q('select public.refund_sale($1)', [S3])

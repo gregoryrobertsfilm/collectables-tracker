@@ -10,7 +10,6 @@ import { DataProvider, useData } from './data/store'
 import { AddCopies } from './screens/AddCopies'
 import { Catalogue } from './screens/Catalogue'
 import { Collections } from './screens/Collections'
-import { DataCheck } from './screens/DataCheck'
 import { FigurePage } from './screens/FigurePage'
 import { Home } from './screens/Home'
 import { Import } from './screens/Import'
@@ -79,7 +78,7 @@ function AuthGate() {
               <Route path="sale/:id" element={<Loaded><SaleForm /></Loaded>} />
               <Route path="settings" element={<Settings />} />
               <Route path="import" element={<Import />} />
-              <Route path="check" element={<DataCheck />} />
+              <Route path="check" element={<Navigate to="/import" replace />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Route>
           </Routes>

@@ -324,8 +324,11 @@ begin
       where id = v_listing and owner_id = uid;
     else
       update public.listings set quantity = v_quantity - v_units where id = v_listing and owner_id = uid;
-      -- Still up for the other copies: the sold ones are no longer on it.
-      delete from public.listing_copies where listing_id = v_listing and copy_id = any (v_wanted) and owner_id = uid;
+      -- Still up for the other copies: every copy that is sold by now comes off it (the
+      -- ones on this sale, and any named copy that was sold some other way).
+      delete from public.listing_copies lc
+      using public.copies k
+      where lc.listing_id = v_listing and lc.owner_id = uid and k.id = lc.copy_id and k.status in ('sold', 'shipped');
       -- The same rule save_listing keeps: never more named copies of a figure than the
       -- listing offers. (It names its exact copies and a different one was pulled.)
       select count(*) into v_bad
@@ -409,7 +412,29 @@ begin
       join public.sales s2 on s2.id = other.sale_id
       where other.copy_id = k.id and other.sale_id <> sale and s2.status <> 'refunded');
 
-  -- The take-down tasks this sale caused no longer apply: the copy is back.
+  -- A task this sale caused may also be needed by a LATER sale of the same figure (only
+  -- one open task is kept per listing). Hand such a task to that sale so it stays open.
+  update public.tasks t
+  set sale_id = nxt.sale_id, copy_id = nxt.copy_id
+  from (
+    select distinct on (t2.id) t2.id as task_id, s2.id as sale_id,
+      (select lc.copy_id
+       from public.listing_copies lc
+       join public.sale_copies sc on sc.copy_id = lc.copy_id and sc.sale_id = s2.id
+       where lc.listing_id = t2.listing_id
+       order by lc.copy_id limit 1) as copy_id
+    from public.tasks t2
+    join public.listing_figures lf on lf.listing_id = t2.listing_id
+    join public.copies k2 on k2.figure_id = lf.figure_id
+    join public.sale_copies sc2 on sc2.copy_id = k2.id
+    join public.sales s2 on s2.id = sc2.sale_id
+    where t2.sale_id = sale and t2.owner_id = uid and t2.done_at is null
+      and s2.id <> sale and s2.status <> 'refunded' and s2.created_at >= t2.created_at
+    order by t2.id, s2.created_at desc, s2.id
+  ) nxt
+  where t.id = nxt.task_id;
+
+  -- The rest of the take-down tasks this sale caused no longer apply: the copy is back.
   update public.tasks set done_at = now(), done_how = 'done'
   where sale_id = sale and owner_id = uid and done_at is null;
 end;

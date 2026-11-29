@@ -229,7 +229,7 @@ export function buildCatalogue(db: Db): Catalogue {
       figure,
       release,
       brand: brandName.get(release.brand_id) ?? '',
-      title: figure.name,
+      title: figure.label ?? figure.name,
       variant: figure.variant,
       partners: (figuresByRelease.get(figure.release_id) ?? [])
         .filter((other) => other.id !== figure.id)
@@ -313,7 +313,14 @@ function markListed(copies: CopyView[], live: ListingView[]): CopyView[] {
 
 /** The label shown for an entry: "Draco Malfoy (Chase)" or "Sealed blind box: PIX! Bloo". */
 export function entryLabel(entry: Entry): string {
-  return entry.kind === 'sealed' ? `Sealed blind box: ${entry.release.name}` : `${entry.title} (${entry.variant})`
+  if (entry.kind === 'sealed') return `Sealed blind box: ${entry.release.name}`
+  // A stand-alone figure (Funko) carries its own label, box number included: "Aaron Burr #02".
+  return entry.figure?.label ? entry.title : `${entry.title} (${entry.variant})`
+}
+
+/** The same name for a figure on its own: "Draco Malfoy (Chase)", or a stand-alone figure's label. */
+export function figureLabel(figure: Figure): string {
+  return figure.label ?? `${figure.name} (${figure.variant})`
 }
 
 /** Every custom tag on an entry: those on the figure and those on any of its owned copies. */

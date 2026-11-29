@@ -1,0 +1,194 @@
+import { PGlite } from '@electric-sql/pglite'
+import { existsSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import readXlsxFile from 'read-excel-file/node'
+import { describe, expect, it } from 'vitest'
+import { dbFromImport } from '../lib/catalogue/from-import'
+import { compareWithApp, readFileChecks } from '../lib/import/file-checks'
+import type { ImportData, SheetRows } from '../lib/import/model'
+import { parseWorkbook } from '../lib/import/parse'
+import { buildSync } from '../lib/import/sync'
+import { COPY_COLUMNS, FIGURE_COLUMNS, LISTING_COLUMNS, PLATFORM_COLUMNS, RELEASE_COLUMNS, SALE_COLUMNS } from './inventory'
+import { EMPTY_DB, type Db } from './types'
+
+/**
+ * The whole sync, rehearsed on a throwaway in-memory database with Greg's two real files.
+ *
+ * It first rebuilds the app as it stood before the Nov 28 files (the Nov 26 import: 226
+ * copies, the old bag names, the listings that have since sold), then syncs the new
+ * Thrilljoy file and the Funko file exactly as the app does, and checks that every number
+ * in each file's own "Check: counts" table comes out of the database. Then it syncs both
+ * again to prove nothing is ever added twice. Greg's real database is never touched.
+ */
+const path = (name: string) => fileURLToPath(new URL(`../../${name}`, import.meta.url))
+const THRILLJOY = path('Thrilljoy Starting Data for Claude Code - Greg.xlsx')
+const FUNKO = path('Funko Starting Data for Claude Code - Greg.xlsx')
+const MIGRATIONS = path('supabase/migrations/')
+const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql']
+const present = existsSync(THRILLJOY) && existsSync(FUNKO)
+const U1 = '11111111-1111-1111-1111-111111111111'
+
+type Row = Record<string, any> // oxlint-disable-line typescript/no-explicit-any -- rows straight from a test database
+
+async function load(file: string, fileName: string) {
+  const sheets: Record<string, SheetRows> = {}
+  for (const sheet of await readXlsxFile(file)) sheets[sheet.sheet] = sheet.data as SheetRows
+  const result = parseWorkbook(sheets, { fileName })
+  if (!result.ok) throw new Error(`${fileName} did not parse`)
+  return { sheets, data: result.data }
+}
+
+/** The Thrilljoy data wound back to roughly how it stood on Nov 26: what the real database holds today. */
+function asOfNov26(now: ImportData): ImportData {
+  const number = (code: string) => Number(code.replace(/\D/g, ''))
+  const sample = now.copies.find((c) => c.code === 'C-0001')!
+  const copies = [
+    ...now.copies.filter((c) => c.status === 'sold' || number(c.code) <= 226),
+    // The five that have since sold were in stock then.
+    ...['C-0013', 'C-0028', 'C-0053', 'C-0075', 'C-0118'].map((code) => ({ ...sample, code })),
+  ].map((c) => ({
+    ...c,
+    // The for-sale bags had their short names, and the collections had no storage location.
+    storage: c.storage === null ? null : c.storage.startsWith('Thrilljoy Selling ') ? c.storage.replace('Thrilljoy Selling ', '') : null,
+  }))
+  const figureCodes = new Set(now.figures.filter((f) => number(f.code) <= 110).map((f) => f.code))
+  const listing = now.listings.find((l) => l.code === 'L-006')!
+  const listings = [
+    ...now.listings.filter((l) => l.code !== 'L-027').map((l) => (l.code === 'L-005' ? { ...l, quantity: 4 } : l)),
+    ...['L-011', 'L-018', 'L-025'].map((code) => ({ ...listing, code, external_id: null })),
+  ]
+  return {
+    ...now,
+    storage_locations: ['Bag 01', 'Bag 02', 'Bag 03', 'Bag 04', 'Bag 05', 'Bag 06'].map((name, i) => ({ name, sort_order: i + 1 })),
+    storage_renames: [],
+    releases: now.releases.filter((r) => number(r.code) <= 89),
+    figures: now.figures.filter((f) => figureCodes.has(f.code)),
+    copies: copies.filter((c) => c.figure_code === null || figureCodes.has(c.figure_code)),
+    listings,
+    listing_figures: [
+      ...now.listing_figures.filter((lf) => lf.listing_code !== 'L-027'),
+      ...['L-011', 'L-018', 'L-025'].map((code) => ({ listing_code: code, figure_code: 'F-069', position: 1 })),
+    ],
+  }
+}
+
+describe.skipIf(!present)("syncing Greg's two real files, rehearsed on a throwaway database", () => {
+  it('brings the Nov 26 database up to the new files, matches every check count, and never adds anything twice', async () => {
+    const db = new PGlite()
+    await db.exec(`
+      create role anon nologin; create role authenticated nologin; create role service_role nologin;
+      create schema auth;
+      create table auth.users (id uuid primary key);
+      create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+      grant usage on schema auth to anon, authenticated;
+      grant usage on schema public to anon, authenticated;
+      insert into auth.users values ('${U1}');
+    `)
+    const thrilljoy = await load(THRILLJOY, 'Thrilljoy.xlsx')
+    const funko = await load(FUNKO, 'Funko.xlsx')
+    const before = asOfNov26(thrilljoy.data)
+
+    // 0001 to 0004, then the Nov 26 import as the real app did it, THEN 0005 and 0006: the order the real database sees.
+    for (const file of FILES.slice(0, 4)) await db.exec(readFileSync(MIGRATIONS + file, 'utf8'))
+    await db.exec(`select set_config('request.jwt.claim.sub', '${U1}', false); set role authenticated;`)
+    await db.query('select public.import_batch($1::jsonb)', [JSON.stringify(before)])
+    await db.exec('reset role')
+    for (const file of FILES.slice(4)) await db.exec(readFileSync(MIGRATIONS + file, 'utf8'))
+    await db.exec(`select set_config('request.jwt.claim.sub', '${U1}', false); set role authenticated;`)
+
+    const q = async (sql: string, params?: unknown[]): Promise<Row[]> => (await db.query(sql, params)).rows as Row[]
+    const n = async (sql: string): Promise<number> => Number((await q(sql))[0].n)
+    expect(await n(`select count(*) n from public.copies where status = 'in_hand'`)).toBe(226)
+
+    /** Everything in the database, in the shape the app holds it. */
+    const read = async (): Promise<Db> => ({
+      ...EMPTY_DB,
+      brands: (await q('select id, name, sort_order from public.brands')) as Db['brands'],
+      storageLocations: (await q('select id, name, sort_order from public.storage_locations')) as Db['storageLocations'],
+      platforms: (await q(`select ${PLATFORM_COLUMNS} from public.platforms`)) as Db['platforms'],
+      releases: (await q(`select ${RELEASE_COLUMNS} from public.releases`)) as Db['releases'],
+      figures: (await q(`select ${FIGURE_COLUMNS} from public.figures`)) as Db['figures'],
+      copies: (await q(`select ${COPY_COLUMNS} from public.copies`)) as Db['copies'],
+      listings: (await q(`select ${LISTING_COLUMNS} from public.listings`)) as Db['listings'],
+      listingFigures: (await q('select listing_id, figure_id, position from public.listing_figures')) as Db['listingFigures'],
+      listingCopies: (await q('select listing_id, copy_id from public.listing_copies')) as Db['listingCopies'],
+      sales: (await q(`select ${SALE_COLUMNS} from public.sales`)) as Db['sales'],
+      saleCopies: (await q('select sale_id, copy_id from public.sale_copies')) as Db['saleCopies'],
+    })
+    const sync = async (data: ImportData) => {
+      const plan = buildSync(data, await read(), '2026-11-29')
+      const counts = (await q('select public.sync_batch($1::jsonb) as counts', [JSON.stringify(plan.payload)]))[0].counts as Record<string, number>
+      return { plan, counts }
+    }
+    const mismatches = async (file: { sheets: Record<string, SheetRows>; data: ImportData }) =>
+      compareWithApp(readFileChecks(file.sheets), await read(), file.data)
+        .filter((r) => !r.ok)
+        .map((r) => `${r.label}: file ${r.expected}, app ${r.actual}`)
+
+    // A cost typed in the app on a copy that stays, and the app's own change to a listing: both must survive.
+    await q(`update public.copies set cost_cents = 1234 where code = 'C-0044'`)
+    // (The row's "last changed" stamp is set by the database itself, so the test moves the earlier stamps back an hour instead.)
+    await db.exec(`reset role; update public.listings set created_at = created_at - interval '1 hour' where code = 'L-002';`)
+    await db.exec(`select set_config('request.jwt.claim.sub', '${U1}', false); set role authenticated;`)
+    await q(`update public.listings set note = 'my own note' where code = 'L-002'`)
+
+    // ---- The Thrilljoy file
+    const first = await sync(thrilljoy.data)
+    expect(first.plan.summary.retiring.map((line) => line.split(' ')[0])).toEqual(['C-0013', 'C-0028', 'C-0053', 'C-0075', 'C-0118'])
+    expect(first.plan.summary.ending.map((line) => line.split(' ')[0])).toEqual(['L-011', 'L-018', 'L-025'])
+    expect(first.plan.summary.renames).toHaveLength(6)
+    expect(first.plan.summary.salesNotInApp).toEqual([])
+    expect(first.counts).toMatchObject({ copies_added: 25, copies_retired: 5, listings_added: 1, listings_ended: 3, listings_left_as_edited: 1 })
+    expect(await mismatches(thrilljoy)).toEqual([])
+    // History is kept: the five that left the file are out of stock, not deleted; the three listings are ended.
+    expect(await n(`select count(*) n from public.copies where code in ('C-0013','C-0028','C-0053','C-0075','C-0118') and status = 'sold'`)).toBe(5)
+    expect(await n(`select count(*) n from public.listings where code in ('L-011','L-018','L-025') and status = 'ended' and ended_on = '2026-11-29'`)).toBe(3)
+    // The bags were renamed in place; no "Bag 01" is left behind.
+    expect((await q(`select name from public.storage_locations where name like '%Bag 0%' order by name`)).map((r) => r.name)).toEqual([
+      'Thrilljoy Selling Bag 01', 'Thrilljoy Selling Bag 02', 'Thrilljoy Selling Bag 03', 'Thrilljoy Selling Bag 04', 'Thrilljoy Selling Bag 05', 'Thrilljoy Selling Bag 06',
+    ])
+    // What was typed in the app is still there.
+    expect(await n(`select cost_cents n from public.copies where code = 'C-0044'`)).toBe(1234)
+    expect((await q(`select note from public.listings where code = 'L-002'`))[0].note).toBe('my own note')
+    // Sales are untouched.
+    expect(await n('select count(*) n from public.sales')).toBe(17)
+    expect(await n(`select quantity n from public.listings where code = 'L-005'`)).toBe(3)
+
+    // ---- The Funko file
+    const second = await sync(funko.data)
+    expect(second.plan.summary.retiring).toEqual([])
+    expect(second.counts).toMatchObject({ copies_added: 371, figures_added: 362, listings_added: 15, copies_retired: 0, listings_ended: 0 })
+    expect(await mismatches(funko)).toEqual([])
+    expect(await mismatches(thrilljoy)).toEqual([])
+    expect(await n(`select count(*) n from public.copies where status = 'in_hand'`)).toBe(246 + 371)
+    // The one physical copy on two sites is named on both listings.
+    expect(await n(`select count(*) n from public.listing_copies lc join public.listings l on l.id = lc.listing_id where l.code in ('FKL-001','FKL-007')`)).toBe(2)
+
+    // ---- Both again: nothing new, nothing retired, nothing ended, every number still matches.
+    for (const file of [thrilljoy, funko]) {
+      const again = await sync(file.data)
+      expect(again.plan.summary.nothingNew).toBe(true)
+      expect(again.counts).toMatchObject({ copies_added: 0, copies_retired: 0, figures_added: 0, releases_added: 0, listings_added: 0, listings_ended: 0 })
+    }
+    expect(await mismatches(thrilljoy)).toEqual([])
+    expect(await mismatches(funko)).toEqual([])
+    expect(await n(`select count(*) n from public.copies`)).toBe(226 + 18 + 5 - 5 + 25 + 371)
+    expect(await n(`select count(*) n from (select code from public.copies group by owner_id, code having count(*) > 1) d`)).toBe(0)
+
+    // A listing changed in the app after a sync is left alone by the next one.
+    await db.exec(`reset role; update public.listings set synced_at = synced_at - interval '1 hour', created_at = created_at - interval '1 hour' where code = 'FKL-002';`)
+    await db.exec(`select set_config('request.jwt.claim.sub', '${U1}', false); set role authenticated;`)
+    await q(`update public.listings set price_cents = 9999 where code = 'FKL-002'`)
+    const third = await sync(funko.data)
+    expect(third.counts.listings_left_as_edited).toBe(1)
+    expect(await n(`select price_cents n from public.listings where code = 'FKL-002'`)).toBe(9999)
+
+    // Someone who is not signed in cannot call it.
+    await db.exec(`reset role; select set_config('request.jwt.claim.sub', '', false); set role anon;`)
+    await expect(db.query(`select public.sync_batch('{}'::jsonb)`)).rejects.toThrow(/permission denied/)
+    await db.exec('reset role')
+    await db.close()
+    // The in-memory picture of the file agrees with what came out of the database.
+    expect(dbFromImport(funko.data).copies).toHaveLength(371)
+  }, 180_000)
+})

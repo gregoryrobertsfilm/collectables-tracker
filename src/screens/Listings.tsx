@@ -56,9 +56,9 @@ export function Listings() {
 
       {toReview > 0 ? (
         <Notice tone="warn">
-          {toReview} {toReview === 1 ? 'listing came' : 'listings came'} from screenshots and may be out of date.{' '}
+          {toReview} {toReview === 1 ? 'listing is' : 'listings are'} unconfirmed: {toReview === 1 ? 'it comes' : 'they come'} from old screenshots.{' '}
           <Link to="/listings/review" className="font-bold underline">
-            Review them
+            Confirm or remove {toReview === 1 ? 'it' : 'them'}
           </Link>
         </Notice>
       ) : null}
@@ -130,7 +130,7 @@ export function ListingRow({ view, back }: { view: ListingView; back: string }) 
         {view.isSet ? <Chip>Set</Chip> : null}
         {l.quantity > 1 ? <Chip>Quantity {l.quantity}</Chip> : null}
         {view.copyIds.length > 0 ? <Chip>Specific copy</Chip> : null}
-        {l.needs_review ? <Chip tone="warn">To review</Chip> : null}
+        {l.needs_review ? <Chip tone="warn">Unconfirmed</Chip> : null}
         {reminderDue ? <Chip tone="accent">Reminder{l.reminder_note ? `: ${l.reminder_note}` : ''}</Chip> : null}
       </div>
     </Link>

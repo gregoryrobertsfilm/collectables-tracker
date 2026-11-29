@@ -52,18 +52,20 @@ describe.skipIf(!present)("the double-listing check on Greg's real data", () => 
   })
 
   it('says where a figure is already listed and how many copies are free', () => {
-    // Draco Malfoy (Chase): 5 for sale, one flawed; one unit on eBay and one on Vinted.
+    // Draco Malfoy (Chase): 4 for sale, one flawed; one unit on eBay.
     const [check] = checkListing(catalogue, draft('Draco Malfoy (Chase)'))
-    expect(check.forSale).toBe(5)
-    expect(check.sound).toBe(4)
-    expect(check.listedElsewhere).toEqual({ eBay: 1, Vinted: 1 })
+    expect(check.forSale).toBe(4)
+    expect(check.sound).toBe(3)
+    expect(check.listedElsewhere).toEqual({ eBay: 1 })
     expect(check.freeBefore).toBe(3)
-    expect(check.line).toBe('Draco Malfoy (Chase): 5 for sale (1 with a flaw). Already listed on eBay and Vinted. 3 free to list.')
+    expect(check.line).toBe('Draco Malfoy (Chase): 4 for sale (1 with a flaw). Already listed on eBay. 3 free to list.')
+    // Tomie (Chase) is on both sites.
+    expect(checkListing(catalogue, draft('Tomie (Chase)'))[0].listedElsewhere).toEqual({ eBay: 1, Vinted: 1 })
     expect(check.warnings).toEqual([])
   })
 
   it('warns when listing more than there are sound copies free', () => {
-    // 4 sound copies, 2 already taken: 2 more is fine, 3 is too many.
+    // 3 sound copies, 1 already taken: 2 more is fine, 3 is too many.
     expect(checkListing(catalogue, draft('Draco Malfoy (Chase)', { quantity: 2 }))[0].tooMany).toBe(false)
     const [three] = checkListing(catalogue, draft('Draco Malfoy (Chase)', { quantity: 3 }))
     expect(three.tooMany).toBe(true)
@@ -80,11 +82,12 @@ describe.skipIf(!present)("the double-listing check on Greg's real data", () => 
   })
 
   it('does not count a listing against itself when it is being edited', () => {
-    const entry = figure('Draco Malfoy (Chase)')
+    const entry = figure('Tomie (Chase)')
     const ebay = entry.live.find((l) => l.platform === 'eBay')!
+    const before = checkListing(catalogue, draft('Tomie (Chase)'))[0].freeBefore
     const [check] = checkListing(catalogue, { id: ebay.listing.id, status: 'live', quantity: 1, figureIds: [entry.key], copyIds: [] })
     expect(check.listedElsewhere).toEqual({ Vinted: 1 })
-    expect(check.freeBefore).toBe(4)
+    expect(check.freeBefore).toBe(before + 1)
     expect(check.warnings).toEqual([])
   })
 
@@ -230,8 +233,8 @@ describe.skipIf(!present)("the double-listing check on Greg's real data", () => 
     const sets = catalogue.listings.filter((l) => l.isSet)
     expect(sets).toHaveLength(7)
     expect(listingName(catalogue, sets[0])).toMatch(/ \+ /)
-    expect(catalogue.listings.reduce((n, l) => n + (l.listing.status === 'live' ? listingUnits(l) : 0), 0)).toBe(44)
-    expect(catalogue.listings).toHaveLength(26)
+    expect(catalogue.listings.reduce((n, l) => n + (l.listing.status === 'live' ? listingUnits(l) : 0), 0)).toBe(41)
+    expect(catalogue.listings).toHaveLength(24)
   })
 
   it('links to a listing only through a safe https address', () => {
@@ -246,7 +249,7 @@ describe.skipIf(!present)("the double-listing check on Greg's real data", () => 
   })
 
   it('picks a copy to share between an eBay and a Vinted listing of the same figure', () => {
-    const entry = figure('Draco Malfoy (Chase)')
+    const entry = figure('Tomie (Chase)')
     const ebay = entry.live.find((l) => l.platform === 'eBay')!
     const vinted = entry.live.find((l) => l.platform === 'Vinted')!
     const picked = pickSharedCopies(catalogue, ebay, vinted)!

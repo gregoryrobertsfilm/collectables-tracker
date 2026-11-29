@@ -161,8 +161,9 @@ describe('parseWorkbook: a valid spreadsheet', () => {
   it('orders storage locations naturally (Bag 02 before Bag 10) and eBay before Vinted', () => {
     const data = okData()
     expect(data.storage_locations).toEqual([
-      { name: 'Bag 02', sort_order: 1 },
-      { name: 'Bag 10', sort_order: 2 },
+      // The Thrilljoy for-sale bags carry their app names.
+      { name: 'Thrilljoy Selling Bag 02', sort_order: 1 },
+      { name: 'Thrilljoy Selling Bag 10', sort_order: 2 },
     ])
     expect(data.platforms).toEqual([
       { name: 'eBay', sort_order: 1 },

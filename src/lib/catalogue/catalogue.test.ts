@@ -2,13 +2,10 @@ import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import readXlsxFile from 'read-excel-file/node'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { snapshotFromDb } from '../../data/inventory'
 import type { Db } from '../../data/types'
 import { nextCodes } from '../codes'
-import { startingDataChecks } from '../import/checks'
 import type { SheetRows } from '../import/model'
 import { parseWorkbook } from '../import/parse'
-import { computeStats } from '../inventory/stats'
 import { buildCatalogue, entryLabel, sealedKey, type Catalogue } from './build'
 import { applyFilter, emptyFilter, filterFor, fromQuery, tallyCopies, toggle, toQuery, valueLabel } from './filter'
 import { dbFromImport } from './from-import'
@@ -110,25 +107,21 @@ describe.skipIf(!present)("the catalogue built from Greg's real spreadsheet", ()
     return entry
   }
 
-  it('still passes every section 10 check when read through the in-memory tables', () => {
-    const rows = startingDataChecks(computeStats(snapshotFromDb(db)))
-    expect(rows.filter((r) => !r.ok)).toEqual([])
-  })
-
   it('has one entry per figure plus one per release with sealed boxes', () => {
-    expect(catalogue.entries.filter((e) => e.kind === 'figure')).toHaveLength(110)
+    expect(catalogue.entries.filter((e) => e.kind === 'figure')).toHaveLength(124)
     expect(catalogue.entries.filter((e) => e.kind === 'sealed').map((e) => e.key).sort()).toEqual([sealedKey('R-014'), sealedKey('R-051')])
   })
 
   it('adds up to the same totals as the section 10 table', () => {
     const sum = (pick: (e: (typeof catalogue.entries)[number]) => number) => catalogue.entries.reduce((n, e) => n + pick(e), 0)
-    expect(sum((e) => e.counts.owned)).toBe(226)
-    expect(sum((e) => e.counts.for_sale)).toBe(146)
+    expect(sum((e) => e.counts.owned)).toBe(246)
+    expect(sum((e) => e.counts.for_sale)).toBe(158)
     expect(sum((e) => e.counts.greg)).toBe(55)
-    expect(sum((e) => e.counts.kaitlyn)).toBe(25)
-    expect(sum((e) => e.listedUnits)).toBe(44)
-    expect(sum((e) => e.notListed)).toBe(102)
-    expect(catalogue.entries.filter((e) => e.overListed)).toEqual([])
+    expect(sum((e) => e.counts.kaitlyn)).toBe(33)
+    expect(sum((e) => e.listedUnits)).toBe(41)
+    expect(sum((e) => e.notListed)).toBe(118)
+    // The file flags Millie: listed for 3 on eBay with 2 for-sale copies recorded.
+    expect(catalogue.entries.filter((e) => e.overListed).map((e) => e.title)).toEqual(['Millie'])
   })
 
   it('shows where a figure is listed, per platform', () => {
@@ -175,12 +168,12 @@ describe.skipIf(!present)("the catalogue built from Greg's real spreadsheet", ()
   })
 
   it('hides figures with nothing owned unless asked', () => {
-    expect(applyFilter(catalogue.entries, emptyFilter())).toHaveLength(111)
-    expect(applyFilter(catalogue.entries, { ...emptyFilter(), includeUnowned: true })).toHaveLength(112)
+    expect(applyFilter(catalogue.entries, emptyFilter())).toHaveLength(125)
+    expect(applyFilter(catalogue.entries, { ...emptyFilter(), includeUnowned: true })).toHaveLength(126)
   })
 
   it('filters by owner and counts only the matching copies', () => {
-    for (const [bucket, expected] of [['for_sale', 146], ['greg', 55], ['kaitlyn', 25]] as const) {
+    for (const [bucket, expected] of [['for_sale', 158], ['greg', 55], ['kaitlyn', 33]] as const) {
       const matches = applyFilter(catalogue.entries, filterFor('bucket', bucket))
       expect(tallyCopies(matches).total).toBe(expected)
       expect(matches.every((m) => m.copies.every((c) => c.copy.bucket === bucket))).toBe(true)
@@ -188,25 +181,26 @@ describe.skipIf(!present)("the catalogue built from Greg's real spreadsheet", ()
   })
 
   it('filters by storage: each bag holds what the section 10 table says', () => {
-    for (const [bag, expected] of [['Bag 01', 26], ['Bag 05', 26], ['Bag 06', 16]] as const) {
+    for (const [bag, expected] of [['Thrilljoy Selling Bag 01', 25], ['Thrilljoy Selling Bag 05', 26], ['Thrilljoy Selling Bag 06', 28]] as const) {
       expect(tallyCopies(applyFilter(catalogue.entries, filterFor('storage', bag))).total).toBe(expected)
     }
     // Two bags together: either one.
-    const two = toggle(filterFor('storage', 'Bag 01'), 'storage', 'Bag 06')
-    expect(tallyCopies(applyFilter(catalogue.entries, two)).total).toBe(42)
-    // The two collections have no storage set.
-    expect(tallyCopies(applyFilter(catalogue.entries, filterFor('storage', 'none'))).total).toBe(80)
+    const two = toggle(filterFor('storage', 'Thrilljoy Selling Bag 01'), 'storage', 'Thrilljoy Selling Bag 06')
+    expect(tallyCopies(applyFilter(catalogue.entries, two)).total).toBe(53)
+    // Every copy has a storage location now: the two collections have their own.
+    expect(tallyCopies(applyFilter(catalogue.entries, filterFor('storage', 'none'))).total).toBe(0)
+    expect(tallyCopies(applyFilter(catalogue.entries, filterFor('storage', "Greg's personal collection bags"))).total).toBe(55)
   })
 
   it('checks owner and storage against the SAME copy', () => {
     // No copy in Greg's collection is in a bag, even though some figures have both kinds of copy.
-    const both = toggle(filterFor('bucket', 'greg'), 'storage', 'Bag 01')
+    const both = toggle(filterFor('bucket', 'greg'), 'storage', 'Thrilljoy Selling Bag 01')
     expect(applyFilter(catalogue.entries, both)).toEqual([])
   })
 
   it('filters by condition: flaw, no sleeve, loose, sealed', () => {
     expect(tallyCopies(applyFilter(catalogue.entries, filterFor('cond', 'flaw'))).total).toBe(5)
-    expect(tallyCopies(applyFilter(catalogue.entries, filterFor('cond', 'no_sleeve'))).total).toBe(5)
+    expect(tallyCopies(applyFilter(catalogue.entries, filterFor('cond', 'no_sleeve'))).total).toBe(8)
     expect(tallyCopies(applyFilter(catalogue.entries, filterFor('cond', 'loose'))).total).toBe(2)
     expect(tallyCopies(applyFilter(catalogue.entries, filterFor('cond', 'sealed'))).total).toBe(2)
   })
@@ -221,7 +215,7 @@ describe.skipIf(!present)("the catalogue built from Greg's real spreadsheet", ()
     expect(matches.every((m) => m.copies.every((c) => c.listed === 'no' && c.copy.bucket === 'for_sale'))).toBe(true)
     // Every for-sale Chase is either in this list or fully listed.
     const allChase = applyFilter(catalogue.entries, toggle(filterFor('bucket', 'for_sale'), 'variant', 'Chase'))
-    expect(tallyCopies(allChase).total).toBe(35)
+    expect(tallyCopies(allChase).total).toBe(42)
     expect(allChase.filter((m) => m.entry.notListed === 0).length + matches.length).toBe(allChase.length)
     // The copies shown are exactly the ones still to list.
     expect(tallyCopies(matches).total).toBe(allChase.reduce((n, m) => n + m.entry.notListed, 0))
@@ -232,22 +226,23 @@ describe.skipIf(!present)("the catalogue built from Greg's real spreadsheet", ()
     const vinted = applyFilter(catalogue.entries, filterFor('platform', 'Vinted'))
     // 14 eBay listings hold 28 units (three are two-figure sets, four are multi-quantity);
     // 12 Vinted listings hold 16 units (four are sets). Together: the 44 in the section 10 table.
-    expect(ebay.reduce((n, m) => n + (m.entry.listedByPlatform.eBay ?? 0), 0)).toBe(28)
-    expect(vinted.reduce((n, m) => n + (m.entry.listedByPlatform.Vinted ?? 0), 0)).toBe(16)
+    expect(ebay.reduce((n, m) => n + (m.entry.listedByPlatform.eBay ?? 0), 0)).toBe(27)
+    expect(vinted.reduce((n, m) => n + (m.entry.listedByPlatform.Vinted ?? 0), 0)).toBe(14)
     const notListed = applyFilter(catalogue.entries, filterFor('listed', 'no'))
-    expect(notListed.reduce((n, m) => n + m.entry.notListed, 0)).toBe(102)
+    expect(notListed.reduce((n, m) => n + m.entry.notListed, 0)).toBe(118)
     expect(notListed.every((m) => m.copies.length === m.entry.notListed)).toBe(true)
   })
 
-  it('"For sale, not listed" shows exactly the 102 copies that need listing', () => {
+  it('"For sale, not listed" shows exactly the copies that need listing', () => {
+    // 158 for sale. 41 units are listed, but Millie is listed for 3 with only 2 copies, so 40 copies are spoken for and 118 are not.
     const matches = applyFilter(catalogue.entries, filterFor('listed', 'no'))
-    expect(tallyCopies(matches)).toEqual({ total: 102, for_sale: 102, greg: 0, kaitlyn: 0 })
+    expect(tallyCopies(matches)).toEqual({ total: 118, for_sale: 118, greg: 0, kaitlyn: 0 })
     // ...and "Listed somewhere" shows exactly the 44 listed units.
-    expect(tallyCopies(applyFilter(catalogue.entries, filterFor('listed', 'yes'))).total).toBe(44)
+    expect(tallyCopies(applyFilter(catalogue.entries, filterFor('listed', 'yes'))).total).toBe(40)
     // Every for-sale copy is one or the other.
     const each = catalogue.entries.flatMap((e) => e.copies).filter((c) => c.copy.bucket === 'for_sale').map((c) => c.listed)
-    expect(each.filter((state) => state === 'no')).toHaveLength(102)
-    expect(each.filter((state) => state === 'attached' || state === 'assumed')).toHaveLength(44)
+    expect(each.filter((state) => state === 'no')).toHaveLength(118)
+    expect(each.filter((state) => state === 'attached' || state === 'assumed')).toHaveLength(40)
     expect(each.filter((state) => state === 'attached')).toHaveLength(1)
   })
 
@@ -318,10 +313,18 @@ describe.skipIf(!present)("the catalogue built from Greg's real spreadsheet", ()
 
   it('offers every license, variant, bag and platform as a filter', () => {
     expect(catalogue.facets.variant.map(([name]) => name)).toEqual(['Chase', 'Hero', 'Sealed'])
-    expect(catalogue.facets.storage.map(([name]) => name)).toEqual(['Bag 01', 'Bag 02', 'Bag 03', 'Bag 04', 'Bag 05', 'Bag 06'])
+    expect(catalogue.facets.storage.map(([name]) => name).filter((name) => name.startsWith('Thrilljoy'))).toEqual([
+      'Thrilljoy Selling Bag 01',
+      'Thrilljoy Selling Bag 02',
+      'Thrilljoy Selling Bag 03',
+      'Thrilljoy Selling Bag 04',
+      'Thrilljoy Selling Bag 05',
+      'Thrilljoy Selling Bag 06',
+    ])
+    expect(catalogue.facets.storage).toHaveLength(8)
     expect(catalogue.facets.platform.map(([name]) => name)).toEqual(['eBay', 'Vinted'])
     expect(catalogue.facets.license.length).toBeGreaterThan(50)
-    expect(catalogue.facets.brand).toEqual([['Thrilljoy PIX!', 111]])
+    expect(catalogue.facets.brand).toEqual([['Thrilljoy PIX!', 125]])
   })
 
   it('finds figures by name, other names, release, license and ID, typos included', () => {

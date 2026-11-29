@@ -28,14 +28,14 @@ export function ListingReview() {
         <Link to="/listings" className="inline-flex min-h-11 items-center text-sm font-semibold text-accent">
           ‹ Listings
         </Link>
-        <h1 className="text-2xl font-bold tracking-tight">Review these listings</h1>
+        <h1 className="text-2xl font-bold tracking-tight">Unconfirmed listings</h1>
         <p className="mt-1 text-ink-2">
-          These came from screenshots, so they may have changed. Open the site, check each one, and tell the app what’s true. Each one leaves this
-          list once you’ve checked it.
+          These come from old screenshots, so they may have sold or changed. Until you confirm or remove one, the app counts it as listed, to keep you
+          from double-listing. Check each on the site and tap what’s true.
         </p>
       </div>
       <p className="text-sm font-semibold" role="status">
-        {waiting.length === 0 ? 'All checked.' : `${waiting.length} left to check`}
+        {waiting.length === 0 ? 'All confirmed.' : `${waiting.length} left to confirm or remove`}
       </p>
       {waiting.length === 0 ? (
         <Card>
@@ -110,7 +110,7 @@ function ReviewCard({ view }: { view: ListingView }) {
       ) : null}
       <div className="mt-3 flex flex-col gap-2">
         <Button busy={busy} onClick={() => run(() => actions.updateListing(l.id, { needs_review: false }))}>
-          Still live, and this is right
+          Confirm: it’s still up
         </Button>
         {twin && shared ? (
           <Button
@@ -140,7 +140,7 @@ function ReviewCard({ view }: { view: ListingView }) {
           disabled={busy}
           onClick={() => run(() => actions.updateListing(l.id, { status: 'ended', ended_on: todayIso(), needs_review: false }))}
         >
-          It has ended or sold
+          Remove: it’s no longer up
         </Button>
       </div>
       {twin && shared ? (

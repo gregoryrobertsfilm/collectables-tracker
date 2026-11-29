@@ -1,225 +1,272 @@
-import { useRef, useState, type ChangeEvent } from 'react'
-import { Link } from 'react-router'
+import { useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { Button, Card, Notice } from '../components/ui'
-import { saveImport, type ImportCounts } from '../data/inventory'
 import { useData } from '../data/store'
-import { snapshotFromImport } from '../lib/import/checks'
+import { todayIso } from '../lib/form-values'
+import { compareWithApp, readFileChecks, type FileCheck } from '../lib/import/file-checks'
 import type { ImportData, ImportProblem } from '../lib/import/model'
 import { parseWorkbook } from '../lib/import/parse'
-import { ReaderUnavailableError, ReadTimeoutError, readSpreadsheetFile } from '../lib/import/read-xlsx'
-import { computeStats, type Stats } from '../lib/inventory/stats'
+import { readSpreadsheetFile, ReaderUnavailableError, ReadTimeoutError } from '../lib/import/read-xlsx'
+import { buildSync } from '../lib/import/sync'
 import { formatCents } from '../lib/money'
-import { supabase } from '../lib/supabase'
 
-type Step =
-  | { name: 'choose' }
-  | { name: 'reading'; fileName: string }
-  | { name: 'problems'; fileName: string; problems: ImportProblem[] }
-  | { name: 'ready'; fileName: string; data: ImportData; stats: Stats; notes: string[] }
-  | { name: 'saving'; fileName: string; data: ImportData; stats: Stats; notes: string[] }
-  | { name: 'done'; counts: ImportCounts }
+type Loaded = { fileName: string; data: ImportData; notes: string[]; checks: FileCheck[] }
+
+/** The two data files in the project folder. Offered only when the app runs on this Mac (never in the published app). */
+const LOCAL_FILES = ['Thrilljoy Starting Data for Claude Code - Greg.xlsx', 'Funko Starting Data for Claude Code - Greg.xlsx']
 
 /**
- * Loads a spreadsheet in the same layout as Greg's starting data file.
- * Nothing is saved until "Import" is pressed, and then it is all or nothing.
+ * Sync from a data file (brief, sections 4 and 10).
+ *
+ * Greg keeps his inventory in spreadsheets that he updates. Choosing one here shows what
+ * it would change, applies it in one all-or-nothing step, and then proves it worked by
+ * putting the file's own "Check: counts" table next to the same numbers from the app.
  */
 export function Import() {
-  const data = useData()
-  const { reload } = data
-  const existing = data.status === 'ready' ? { status: 'ready' as const, stats: data.stats, isEmpty: data.isEmpty } : { status: 'loading' as const }
-  const [step, setStep] = useState<Step>({ name: 'choose' })
-  // Where a problem happened decides where it is shown, so it is never off-screen on a phone.
-  const [error, setError] = useState<{ where: 'file' | 'save'; text: string } | null>(null)
+  const { db, status, actions } = useData()
   const input = useRef<HTMLInputElement>(null)
+  const [file, setFile] = useState<Loaded | null>(null)
+  const [problems, setProblems] = useState<ImportProblem[] | null>(null)
+  const [busy, setBusy] = useState<'read' | 'sync' | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [done, setDone] = useState<Record<string, number> | null>(null)
 
-  async function chooseFile(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0]
+  const plan = useMemo(() => (file && status === 'ready' ? buildSync(file.data, db, todayIso()) : null), [file, db, status])
+  const results = useMemo(() => (file && status === 'ready' ? compareWithApp(file.checks, db, file.data) : []), [file, db, status])
+  const wrong = results.filter((row) => !row.ok)
+
+  async function open(picked: File) {
+    setBusy('read')
+    setError(null)
+    setProblems(null)
+    setFile(null)
+    setDone(null)
+    try {
+      const sheets = await readSpreadsheetFile(picked)
+      const result = parseWorkbook(sheets, { fileName: picked.name })
+      if (!result.ok) setProblems(result.problems)
+      else setFile({ fileName: picked.name, data: result.data, notes: result.notes, checks: readFileChecks(sheets) })
+    } catch (problem) {
+      setError(
+        problem instanceof ReaderUnavailableError
+          ? 'The spreadsheet reader could not be downloaded. Check your connection and try again.'
+          : problem instanceof ReadTimeoutError
+            ? 'Reading the spreadsheet took too long. Try again.'
+            : 'That file could not be read. Choose an Excel file (.xlsx) in the same layout as your data files.',
+      )
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  function chooseFile(event: ChangeEvent<HTMLInputElement>) {
+    const picked = event.target.files?.[0]
     event.target.value = ''
-    if (!file) return
+    if (picked) void open(picked)
+  }
+
+  async function openLocal(name: string) {
     setError(null)
-    setStep({ name: 'reading', fileName: file.name })
     try {
-      const sheets = await readSpreadsheetFile(file)
-      const result = parseWorkbook(sheets, { fileName: file.name })
-      if (!result.ok) {
-        setStep({ name: 'problems', fileName: file.name, problems: result.problems })
-        return
-      }
-      setStep({
-        name: 'ready',
-        fileName: file.name,
-        data: result.data,
-        stats: computeStats(snapshotFromImport(result.data)),
-        notes: result.notes,
-      })
-    } catch (problem) {
-      setStep({ name: 'choose' })
-      setError({
-        where: 'file',
-        text:
-          problem instanceof ReaderUnavailableError
-            ? 'Couldn’t load the spreadsheet reader. Check your connection, or tap “Update now” if it is showing, then try again.'
-            : problem instanceof ReadTimeoutError
-              ? 'Reading that file took too long and was stopped. Try again; if it keeps happening, tell Claude.'
-              : 'That file could not be read. It needs to be an Excel file (.xlsx) in the same layout as your starting data.',
-      })
+      const response = await fetch(`/${encodeURIComponent(name)}`)
+      const type = response.headers.get('content-type') ?? ''
+      if (!response.ok || type.includes('text/html')) throw new Error('not found')
+      await open(new File([await response.blob()], name))
+    } catch {
+      setError(`“${name}” was not found in the project folder.`)
     }
   }
 
-  async function save() {
-    if (step.name !== 'ready' || !supabase) return
+  async function sync() {
+    if (!plan || busy) return
+    setBusy('sync')
     setError(null)
-    setStep({ ...step, name: 'saving' })
     try {
-      const counts = await saveImport(supabase, step.data)
-      // Read the new data in before saying "done", so the next screen is never briefly empty.
-      await reload()
-      setStep({ name: 'done', counts })
+      setDone(await actions.syncFromFile(plan.payload))
     } catch (problem) {
-      setStep({ ...step, name: 'ready' })
-      setError({ where: 'save', text: problem instanceof Error ? problem.message : 'The import failed. Nothing was changed.' })
+      setError(problem instanceof Error ? problem.message : 'The sync could not be saved. Nothing was changed.')
+    } finally {
+      setBusy(null)
     }
   }
-
-  const alreadyHasData = existing.status === 'ready' && !existing.isEmpty
 
   return (
     <div className="space-y-4">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">Import a spreadsheet</h1>
+        <h1 className="text-2xl font-bold tracking-tight">Sync from a data file</h1>
         <p className="mt-1 text-ink-2">
-          Loads an Excel file in the same layout as your starting data. You see what it contains first; nothing is
-          saved until you press Import.
+          Choose one of your data files. Rows are matched by their IDs: what is already here is updated, what is new is added, and nothing is ever added twice. Costs, sales and
+          anything else you typed in the app are kept.
         </p>
       </div>
 
-      {error?.where === 'file' ? <Notice tone="bad">{error.text}</Notice> : null}
+      <Card className="space-y-2">
+        <input ref={input} type="file" accept=".xlsx" className="sr-only" onChange={chooseFile} aria-label="Choose a data file" />
+        <Button busy={busy === 'read'} disabled={busy !== null || status !== 'ready'} onClick={() => input.current?.click()}>
+          Choose a data file
+        </Button>
+        {import.meta.env.DEV
+          ? LOCAL_FILES.map((name) => (
+              <Button key={name} variant="secondary" disabled={busy !== null || status !== 'ready'} onClick={() => void openLocal(name)}>
+                Open “{name.split(' Starting')[0]}” from the project folder
+              </Button>
+            ))
+          : null}
+        {status !== 'ready' ? <p className="text-sm text-ink-2">Waiting for your data to load…</p> : null}
+      </Card>
 
-      {step.name === 'done' ? (
-        <Card>
-          <h2 className="font-semibold">Imported</h2>
-          <p className="mt-1 text-ink-2">Everything in the file was saved.</p>
-          <CountList
-            rows={[
-              ['Releases', step.counts.releases],
-              ['Figures', step.counts.figures],
-              ['Copies (owned and sold)', step.counts.copies],
-              ['Listings', step.counts.listings],
-              ['Sales', step.counts.sales],
-            ]}
-          />
-          <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-            <Link
-              to="/check"
-              className="inline-flex min-h-12 items-center justify-center rounded-xl bg-accent px-4 text-base font-semibold text-accent-ink"
-            >
-              See the starting data check
-            </Link>
-            <Button variant="secondary" onClick={() => setStep({ name: 'choose' })}>
-              Import another file
-            </Button>
-          </div>
-        </Card>
-      ) : (
-        <Card>
-          <h2 className="font-semibold">1. Choose the file</h2>
-          {alreadyHasData && existing.status === 'ready' ? (
-            <div className="mt-2">
-              <Notice tone="warn">
-                Your database already holds {existing.stats.copiesOwned} copies. Importing adds to it. Records with IDs
-                that are already there are refused, and then nothing at all is saved.
-              </Notice>
-            </div>
-          ) : null}
-          {/* The button below is the control; this input only opens the file picker. */}
-          <input ref={input} type="file" accept=".xlsx" className="sr-only" tabIndex={-1} aria-hidden="true" onChange={chooseFile} />
-          <div className="mt-3">
-            <Button
-              variant={step.name === 'choose' ? 'primary' : 'secondary'}
-              busy={step.name === 'reading'}
-              disabled={step.name === 'saving'}
-              onClick={() => input.current?.click()}
-            >
-              {step.name === 'choose' ? 'Choose spreadsheet' : 'Choose a different file'}
-            </Button>
-          </div>
-          {'fileName' in step ? <p className="mt-2 break-all text-sm text-ink-2">{step.fileName}</p> : null}
-        </Card>
-      )}
+      {error ? <Notice tone="bad">{error}</Notice> : null}
 
-      {step.name === 'problems' ? (
+      {problems ? (
         <Card>
-          <h2 className="font-semibold">This file can’t be imported yet</h2>
-          <p className="mt-1 text-ink-2">
-            {step.problems.length === 1 ? 'One thing needs' : `${step.problems.length} things need`} fixing in the
-            spreadsheet. Nothing was saved.
-          </p>
-          <ul className="mt-3 space-y-2 text-sm">
-            {step.problems.slice(0, 50).map((problem, index) => (
-              <li key={index} className="rounded-lg bg-bad-soft px-3 py-2 text-bad">
-                <span className="font-semibold">
-                  {problem.tab}
-                  {problem.row ? `, row ${problem.row}` : ''}:
-                </span>{' '}
-                {problem.message}
+          <h2 className="font-semibold">This file can’t be synced yet</h2>
+          <p className="mt-1 text-sm text-ink-2">Nothing was changed. Fix these in the spreadsheet and choose it again.</p>
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-sm">
+            {problems.slice(0, 40).map((problem, index) => (
+              <li key={index}>
+                {problem.tab}
+                {problem.row ? `, row ${problem.row}` : ''}: {problem.message}
               </li>
             ))}
           </ul>
-          {step.problems.length > 50 ? <p className="mt-2 text-sm text-ink-2">…and {step.problems.length - 50} more.</p> : null}
+          {problems.length > 40 ? <p className="mt-1 text-sm text-ink-2">…and {problems.length - 40} more.</p> : null}
         </Card>
       ) : null}
 
-      {step.name === 'ready' || step.name === 'saving' ? (
-        <Card>
-          <h2 className="font-semibold">2. Check what’s in it</h2>
-          <CountList
-            rows={[
-              ['Brand', step.data.brands.map((b) => b.name).join(', ')],
-              ['Releases', step.data.releases.length],
-              ['Figures', step.data.figures.length],
-              ['Copies you own', step.stats.copiesOwned],
-              ['For sale / Greg’s / Kaitlyn’s', `${step.stats.forSale} / ${step.stats.gregs} / ${step.stats.kaitlyns}`],
-              ['Live listings', step.stats.liveListings],
-              ['Units on a live listing', step.stats.listedUnits],
-              ['For sale, not listed', step.stats.forSaleNotListed],
-              ['Sales (history)', step.stats.sales],
-              ['Net from those sales', formatCents(step.stats.netCents)],
-            ]}
-          />
-          {step.notes.length > 0 ? (
-            <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-ink-2">
-              {step.notes.map((note, index) => (
-                <li key={index}>{note}</li>
-              ))}
-            </ul>
-          ) : null}
-          <h2 className="mt-5 font-semibold">3. Save it</h2>
-          <p className="mt-1 text-sm text-ink-2">All of it is saved together. If anything is refused, nothing is saved.</p>
-          {error?.where === 'save' ? (
-            <div className="mt-3">
-              <Notice tone="bad">{error.text}</Notice>
+      {file && plan ? (
+        <>
+          <Card className="space-y-2">
+            <h2 className="font-semibold">{done ? 'Synced' : 'What this file changes'}</h2>
+            <p className="text-sm text-ink-2">{file.fileName}</p>
+            {done ? (
+              <Notice tone="good">
+                Done. {done.copies_added ?? 0} copies added, {done.copies_updated ?? 0} brought up to date, {done.copies_retired ?? 0} taken out of stock.{' '}
+                {done.listings_added ?? 0} listings added, {done.listings_updated ?? 0} brought up to date, {done.listings_ended ?? 0} ended
+                {done.listings_left_as_edited ? `, ${done.listings_left_as_edited} left as you changed ${done.listings_left_as_edited === 1 ? 'it' : 'them'} in the app` : ''}.
+              </Notice>
+            ) : (
+              <ul className="space-y-1 text-sm">
+                <li>
+                  <strong>Copies:</strong> {plan.summary.copies.add} to add, {plan.summary.copies.existing} already here (brought up to date)
+                </li>
+                <li>
+                  <strong>Figures:</strong> {plan.summary.figures.add} to add, {plan.summary.figures.existing} already here
+                </li>
+                {plan.summary.releases.add + plan.summary.releases.existing > 0 && !file.data.releases.every((r) => r.standalone) ? (
+                  <li>
+                    <strong>Releases:</strong> {plan.summary.releases.add} to add, {plan.summary.releases.existing} already here
+                  </li>
+                ) : null}
+                <li>
+                  <strong>Listings:</strong> {plan.summary.listings.add} to add, {plan.summary.listings.existing} already here
+                </li>
+                {plan.summary.renames.length > 0 ? (
+                  <li>
+                    <strong>Bags renamed:</strong> {plan.summary.renames.map((r) => `${r.old_name} → ${r.new_name}`).join(', ')}
+                  </li>
+                ) : null}
+              </ul>
+            )}
+            {!done && plan.summary.retiring.length > 0 ? (
+              <div>
+                <p className="text-sm font-semibold">
+                  {plan.summary.retiring.length} {plan.summary.retiring.length === 1 ? 'copy is' : 'copies are'} no longer in the file and will be taken out of stock (kept as history, not
+                  deleted):
+                </p>
+                <ul className="mt-1 list-disc pl-5 text-sm text-ink-2">
+                  {plan.summary.retiring.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {!done && plan.summary.retiringWithData.length > 0 ? (
+              <Notice tone="warn">
+                {plan.summary.retiringWithData.length === 1 ? 'One of those has' : `${plan.summary.retiringWithData.length} of those have`} something you entered in the app (a cost, a tag, or a place
+                on a listing): {plan.summary.retiringWithData.join('; ')}. Nothing you entered is deleted, but check this is what you want before syncing.
+              </Notice>
+            ) : null}
+            {!done && plan.summary.ending.length > 0 ? (
+              <div>
+                <p className="text-sm font-semibold">
+                  {plan.summary.ending.length} {plan.summary.ending.length === 1 ? 'listing is' : 'listings are'} no longer in the file and will be marked ended (kept as history):
+                </p>
+                <ul className="mt-1 list-disc pl-5 text-sm text-ink-2">
+                  {plan.summary.ending.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {plan.summary.salesNotInApp.length > 0 ? (
+              <Notice tone="info">
+                {plan.summary.salesNotInApp.length} {plan.summary.salesNotInApp.length === 1 ? 'sale in this file is' : 'sales in this file are'} not in the app. Sales are added by hand, so{' '}
+                {plan.summary.salesNotInApp.length === 1 ? 'it is' : 'they are'} not imported.
+              </Notice>
+            ) : null}
+            {file.notes.length > 0 ? (
+              <details className="text-sm text-ink-2">
+                <summary className="min-h-11 cursor-pointer py-2 font-semibold text-ink">Notes from reading the file ({file.notes.length})</summary>
+                <ul className="list-disc space-y-1 pl-5">
+                  {file.notes.map((note) => (
+                    <li key={note}>{note}</li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
+            {done ? null : (
+              <Button busy={busy === 'sync'} disabled={busy !== null} onClick={sync}>
+                {plan.summary.nothingNew ? 'Sync anyway (bring details up to date)' : 'Sync now'}
+              </Button>
+            )}
+          </Card>
+
+          <Card className="p-0!">
+            <div className="p-4">
+              <h2 className="font-semibold">Check: the file’s counts next to the app’s</h2>
+              {results.length === 0 ? (
+                <p className="mt-1 text-sm text-ink-2">This file has no “Check: counts” table on its “Read me” tab.</p>
+              ) : wrong.length === 0 ? (
+                <div className="mt-2">
+                  <Notice tone="good">All {results.length} numbers match.</Notice>
+                </div>
+              ) : (
+                <div className="mt-2">
+                  <Notice tone={done ? 'bad' : 'info'}>
+                    {wrong.length} of {results.length} numbers differ{done ? '. They are marked below.' : ' right now. That is expected before syncing: sync, and they should all match.'}
+                  </Notice>
+                </div>
+              )}
             </div>
-          ) : null}
-          <div className="mt-3">
-            <Button busy={step.name === 'saving'} onClick={save}>
-              Import into my database
-            </Button>
-          </div>
-        </Card>
+            {results.length > 0 ? (
+              <table className="w-full border-t border-line text-sm">
+                <thead>
+                  <tr className="text-left text-ink-2">
+                    <th className="px-4 py-2 font-medium">What is counted</th>
+                    <th className="px-2 py-2 text-right font-medium">File</th>
+                    <th className="px-2 py-2 text-right font-medium">App</th>
+                    <th className="px-4 py-2 text-right font-medium">Match</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {results.map((row) => (
+                    <tr key={row.label}>
+                      <td className="px-4 py-2">
+                        {row.label}
+                        {row.note ? <span className="block text-xs text-ink-3">{row.note}</span> : null}
+                      </td>
+                      <td className="px-2 py-2 text-right tabular-nums">{row.isMoney ? formatCents(row.expected) : row.expected}</td>
+                      <td className={`px-2 py-2 text-right tabular-nums ${row.ok ? '' : 'font-bold'}`}>{row.actual === null ? '?' : row.isMoney ? formatCents(row.actual) : row.actual}</td>
+                      <td className="px-4 py-2 text-right">
+                        <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${row.ok ? 'bg-good-soft text-good' : 'bg-warn-soft text-warn'}`}>{row.ok ? 'Yes' : 'No'}</span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : null}
+          </Card>
+        </>
       ) : null}
     </div>
-  )
-}
-
-function CountList({ rows }: { rows: Array<[string, string | number | undefined]> }) {
-  return (
-    <dl className="mt-3 divide-y divide-line text-sm">
-      {rows.map(([label, value]) => (
-        <div key={label} className="flex items-baseline justify-between gap-4 py-2">
-          <dt className="text-ink-2">{label}</dt>
-          <dd className="text-base font-semibold tabular-nums">{value ?? '—'}</dd>
-        </div>
-      ))}
-    </dl>
   )
 }

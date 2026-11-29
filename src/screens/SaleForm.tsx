@@ -6,6 +6,7 @@ import { Button, Card, Notice } from '../components/ui'
 import { useData, type SaleFields, type SalePatch } from '../data/store'
 import type { SaleStatus } from '../data/types'
 import { changedFields, moneyText, readMoney } from '../lib/form-values'
+import { entryLabel } from '../lib/catalogue/build'
 import { listingName } from '../lib/listings/check'
 import { formatCents, saleNet, saleProfit } from '../lib/money'
 import { saleRows, type SaleRow } from '../lib/sales/summary'
@@ -188,7 +189,7 @@ function Form({ row }: { row: SaleRow }) {
             return (
               <li key={copy.id}>
                 <Link to={entry ? `/figure/${encodeURIComponent(entry.key)}` : '/catalogue'} className="flex min-h-11 items-center justify-between gap-3 py-2">
-                  <span className="font-medium">{entry ? `${entry.title} (${entry.variant})` : 'Sealed blind box'}</span>
+                  <span className="font-medium">{entry ? entryLabel(entry) : 'Sealed blind box'}</span>
                   <span className="text-sm text-ink-2">{copy.code?.startsWith('SOLD-') ? 'Sold before the app' : (copy.code ?? '')}</span>
                 </Link>
               </li>

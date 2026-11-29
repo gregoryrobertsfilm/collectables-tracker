@@ -13,8 +13,7 @@ export function More() {
     ['/sales', 'Sales', ready ? `${db.sales.length} recorded` : 'Everything sold, and refunds'],
     ['/collections/greg', 'Collections', ready ? `Greg’s ${stats.gregs} · Kaitlyn’s ${stats.kaitlyns}` : 'Greg’s and Kaitlyn’s'],
     ['/not-listed', 'Not listed', ready ? `${stats.forSaleNotListed} for-sale copies to list` : 'For-sale copies that aren’t on a listing'],
-    ['/import', 'Import a spreadsheet', 'Load a batch in the same layout as your starting data'],
-    ['/check', 'Starting data check', 'The section 10 numbers against your database'],
+    ['/import', 'Sync from a data file', 'Load an updated spreadsheet and check its counts against the app'],
     ['/settings', 'Settings and account', 'Selling fees, reminders, sign out'],
   ]
   return (

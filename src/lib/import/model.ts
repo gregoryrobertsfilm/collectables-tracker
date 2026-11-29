@@ -22,6 +22,8 @@ export type ImportRelease = {
   box_number: string | null
   url: string | null
   notes: string | null
+  /** True for a figure that stands alone (Funko): its release exists only to hold it, and there is no Hero and Chase pairing. */
+  standalone: boolean
 }
 
 export type ImportFigure = {
@@ -31,6 +33,14 @@ export type ImportFigure = {
   variant: string
   how_to_tell: string | null
   other_names: string | null
+  /** The file's own label for a stand-alone figure ("Aaron Burr #02"). null = work it out from name and variant. */
+  label: string | null
+  box_number: string | null
+  pop_line: string | null
+  product_type: string | null
+  special_feature: string | null
+  stickers: string | null
+  sticker_info: string | null
 }
 
 export type ImportCopy = {
@@ -51,6 +61,12 @@ export type ImportCopy = {
   cost_cents: number | null
   status: CopyStatus
   source_note: string | null
+  /** Greg's grade for the box (Funko): Mint, Near mint, Very good ... */
+  box_condition: string | null
+  /** The case or protector, in Greg's words. */
+  protector_note: string | null
+  /** Something the recording left unclear, for Greg to check. */
+  check_note: string | null
 }
 
 export type ImportListing = {
@@ -98,6 +114,8 @@ export type ImportData = {
   file_name: string | null
   brands: Array<{ name: string }>
   storage_locations: Array<{ name: string; sort_order: number }>
+  /** Storage locations whose name in the app differs from the file ("Bag 01" is "Thrilljoy Selling Bag 01"). */
+  storage_renames: Array<{ old_name: string; new_name: string }>
   platforms: Array<{ name: string; sort_order: number }>
   releases: ImportRelease[]
   figures: ImportFigure[]

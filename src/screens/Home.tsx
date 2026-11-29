@@ -185,9 +185,9 @@ function Dashboard() {
 
       {listingsToReview > 0 ? (
         <Notice tone="warn">
-          {listingsToReview} Vinted {listingsToReview === 1 ? 'listing needs' : 'listings need'} a quick check, because they came from screenshots.{' '}
+          {listingsToReview} {listingsToReview === 1 ? 'listing is' : 'listings are'} unconfirmed (from old Vinted screenshots).{' '}
           <Link to="/listings/review" className="font-bold underline">
-            Review them
+            Confirm or remove {listingsToReview === 1 ? 'it' : 'them'}
           </Link>
         </Notice>
       ) : null}

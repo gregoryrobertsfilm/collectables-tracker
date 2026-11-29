@@ -84,7 +84,14 @@ function fieldsOf(entry: Entry): Field[] {
   if (cached) return cached
   const fields: Field[] = [
     { words: words(entry.kind === 'sealed' ? 'sealed blind box' : entry.title), weight: 5 },
-    { words: words(entry.figure?.other_names ?? ''), weight: 4 },
+    { words: words([entry.figure?.other_names ?? '', entry.figure?.label ? entry.figure.name : ''].join(' ')), weight: 4 },
+    // Funko: the box number ("1262", "02"), the Pop line, product type, special feature and stickers.
+    {
+      words: words(
+        [entry.figure?.box_number ?? '', entry.figure?.pop_line ?? '', entry.figure?.product_type ?? '', entry.figure?.special_feature ?? '', entry.figure?.stickers ?? ''].join(' '),
+      ),
+      weight: 3,
+    },
     { words: words(entry.release.name), weight: 3 },
     { words: words(entry.release.license ?? ''), weight: 3 },
     { words: words(entryTags(entry).join(' ')), weight: 3 },
