@@ -29,6 +29,8 @@ A private web app that is the single home for Greg's Thrilljoy PIX! figures (and
 14. **Keep his part tiny.** On 2026-11-26 he said the multi-step setup was exhausting and asked Claude to do it through his Chrome instead. Do everything possible for him (he is happy for Claude to use the Chrome extension on Supabase, GitHub and Cloudflare); design each step so what is left for him is one paste or one click; never hand him a list of manual steps when Claude could do them. Claude still may not type or handle passwords, keys or other secrets: for those, open the right page, fill in everything else, and leave him the single paste.
 15. Keep him informed during long jobs. He asked "What's going on?" when a session went quiet for a long stretch (2026-11-26).
 
+16. **Standing go-ahead for the rest of the six-step plan (Greg, 2026-11-30):** "Yes start it and stop asking me for approval each step, Do everything in the plan. I'm leaving my computer unattended in my apartment all day. So please just cannonball it for me." Until the plan (steps 5 and 6) is finished this replaces the waits in rules 2 and 6 and the "ask again" for each migration: build, review, apply the migration through his Chrome, test with throwaway records, publish to the preview, then go live, without stopping. Claude's reading of the limits (his words did not list them): it covers the approved plan only, not new ideas; rules 5, 9, 10, 11 and 13 still hold (no secrets, a backup exists and nothing existing is altered or deleted, commit everything, `npm run check` before every deploy, undo test changes); `git push` and starting a backup by hand still need his click. When the plan is done, go back to asking.
+
 ## Decisions already made (do not re-ask)
 
 | Topic | Decision | When |
