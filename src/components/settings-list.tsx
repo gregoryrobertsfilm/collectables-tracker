@@ -86,15 +86,36 @@ export function RowError({ runner, id }: { runner: Runner; id: string }) {
   )
 }
 
-/** The "Remove X?" step: what will happen, then yes or keep. */
-export function ConfirmRemove({ name, children, busy, disabled, onYes, onKeep }: { name: string; children: ReactNode; busy: boolean; disabled: boolean; onYes: () => void; onKeep: () => void }) {
+/**
+ * The "Remove X?" step: what will happen, then yes or keep. `question` and `yes` replace the
+ * two "remove" wordings for a step that lets go of something else (an earlier name: "Forget").
+ */
+export function ConfirmRemove({
+  name,
+  question = `Remove ${name}?`,
+  yes = 'Yes, remove it',
+  children,
+  busy,
+  disabled,
+  onYes,
+  onKeep,
+}: {
+  name: string
+  question?: string
+  yes?: string
+  children: ReactNode
+  busy: boolean
+  disabled: boolean
+  onYes: () => void
+  onKeep: () => void
+}) {
   return (
     <div className="mt-2 space-y-2 rounded-xl bg-surface-2 p-3">
-      <p className="break-words text-headline">Remove {name}?</p>
+      <p className="break-words text-headline">{question}</p>
       <p className="text-sm text-ink-2">{children}</p>
       <div className="flex flex-wrap gap-2">
         <Button variant="secondary" busy={busy} disabled={disabled} onClick={onYes}>
-          Yes, remove it
+          {yes}
         </Button>
         <Button variant="quiet" disabled={disabled} onClick={onKeep}>
           Keep it
@@ -119,6 +140,7 @@ export function NameRow({
   renameHint,
   remove,
   blocked,
+  below,
   maxLength = 40,
 }: {
   id: string
@@ -133,6 +155,8 @@ export function NameRow({
   remove?: { text: string; action: () => Promise<unknown> }
   /** Why it cannot be removed (or changed at all). */
   blocked?: ReactNode
+  /** Anything that needs the row's full width under the name and its buttons (a place's earlier names). Put away while renaming. */
+  below?: ReactNode
   maxLength?: number
 }) {
   const [asked, setMode] = useState<RowMode>('view')
@@ -231,6 +255,7 @@ export function NameRow({
           ) : null}
         </div>
       )}
+      {mode !== 'rename' && below ? below : null}
       {mode !== 'rename' && blocked ? <div className="mt-1 text-sm text-ink-3">{blocked}</div> : null}
       {mode === 'remove' && remove ? (
         <ConfirmRemove name={name} busy={mine} disabled={waiting} onYes={removeIt} onKeep={close}>

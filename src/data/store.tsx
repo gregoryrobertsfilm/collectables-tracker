@@ -15,6 +15,7 @@ import {
   earlierNameTaken,
   EXPENSE_COLUMNS,
   FIGURE_COLUMNS,
+  forgetStorageAlias,
   friendlyDataError,
   isNamed,
   LISTING_COLUMNS,
@@ -325,6 +326,11 @@ export type Actions = {
   renameStorageLocation: (id: string, name: string) => Promise<void>
   /** Removes a storage place that holds no copies. */
   deleteStorageLocation: (id: string) => Promise<void>
+  /**
+   * Lets go of one earlier name of a storage place, so another place can be given it. A data file that
+   * still uses the name then gets a new place of that name at the next sync (the screen says so first).
+   */
+  forgetEarlierName: (aliasId: string) => Promise<void>
   /** Renames a selling site (never eBay or Vinted) and rewrites saved filters that used the old name. */
   renamePlatform: (id: string, name: string) => Promise<void>
   /** Removes a selling site that has no listings and no sales (never eBay or Vinted). */
@@ -1511,6 +1517,12 @@ export function DataProvider({ children }: { children: ReactNode }) {
           loadedAt.current = 1
           await refresh().catch(() => setBehind(true))
         }
+      },
+
+      async forgetEarlierName(aliasId) {
+        // Already gone (a second tap, or the other device) is not an error: the row is simply dropped here too.
+        await forgetStorageAlias(client(), aliasId)
+        setDb((current) => ({ ...current, storageAliases: current.storageAliases.filter((alias) => alias.id !== aliasId) }))
       },
 
       async renamePlatform(id, rawName) {

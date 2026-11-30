@@ -5,6 +5,7 @@ import {
   countText,
   DEFAULT_VARIANTS,
   fillPreview,
+  forgetEarlierText,
   insertPlaceholder,
   isFixedSite,
   listedVariant,
@@ -201,6 +202,21 @@ describe('storage places', () => {
   it('gives each place its earlier names, by name', () => {
     expect(row('tub').earlier).toEqual(['Bag 02', 'Thrilljoy Selling Bag 02'])
     expect(row('s2').earlier).toEqual([])
+  })
+
+  it('gives each earlier name the id it is stored under, in the same order, so one can be let go', () => {
+    expect(row('tub').aliases).toEqual([
+      { id: 'a1', name: 'Bag 02' },
+      { id: 'a2', name: 'Thrilljoy Selling Bag 02' },
+    ])
+    expect(row('empty').aliases).toEqual([{ id: 'a3', name: 'Shoe box' }])
+    expect(row('s2').aliases).toEqual([])
+  })
+
+  it('says what forgetting an earlier name means before it is done', () => {
+    expect(forgetEarlierText('Blue tub', 'Bag 02')).toBe(
+      'If one of your data files still calls Blue tub by this name, the next sync will make a new place called Bag 02 and move those copies into it. Forget it only if no data file uses the name, such as one typed by mistake. The name can then be given to another place.',
+    )
   })
 
   it('says how much each holds, in one short line', () => {

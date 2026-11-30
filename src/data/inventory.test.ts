@@ -4,6 +4,7 @@ import {
   DataError,
   earlierNameOf,
   earlierNameTaken,
+  forgetStorageAlias,
   friendlyDataError,
   isNamed,
   LISTING_TEMPLATE_COLUMNS,
@@ -289,6 +290,41 @@ describe('isNamed: after a rename that got no answer, was it saved all the same?
     expect(await isNamed(fakeRow({ data: null }).client, 'storage_locations', 's-1', 'Closet')).toBe(false)
     expect(await isNamed(fakeRow({ error: { code: '42501', message: 'permission denied' } }).client, 'storage_locations', 's-1', 'Closet')).toBe(false)
     expect(await isNamed(fakeRow('offline').client, 'platforms', 'p-1', 'Closet')).toBe(false)
+  })
+})
+
+describe('forgetStorageAlias: letting go of one earlier name', () => {
+  /** Answers the removal of rows from a table, and notes what was asked. */
+  function fakeDelete(answer: { error?: Problem }) {
+    const asked: string[] = []
+    const client = {
+      from: (table: string) => ({
+        delete: () => ({
+          eq: async (column: string, value: string) => {
+            asked.push(`delete from ${table} where ${column}=${value}`)
+            return answer.error ? { data: null, error: answer.error } : { data: null, error: null }
+          },
+        }),
+      }),
+    }
+    return { client: client as unknown as SupabaseClient, asked }
+  }
+
+  it('removes that one row, by its id', async () => {
+    const { client, asked } = fakeDelete({})
+    await forgetStorageAlias(client, 'a-1')
+    expect(asked).toEqual(['delete from storage_aliases where id=a-1'])
+  })
+
+  it('a row that is already gone is not an error (the database removes nothing and says nothing)', async () => {
+    const { client } = fakeDelete({})
+    await expect(forgetStorageAlias(client, 'gone')).resolves.toBeUndefined()
+  })
+
+  it('says so in plain words when it could not be removed', async () => {
+    await expect(forgetStorageAlias(fakeDelete({ error: { message: 'TypeError: Failed to fetch' } }).client, 'a-1')).rejects.toThrow(/internet connection/)
+    const refused = forgetStorageAlias(fakeDelete({ error: { code: '42501', message: 'permission denied for table storage_aliases' } }).client, 'a-1')
+    await expect(refused).rejects.toBeInstanceOf(DataError)
   })
 })
 

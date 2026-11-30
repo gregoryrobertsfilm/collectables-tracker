@@ -173,6 +173,36 @@ describe('tidying what an empty placeholder leaves behind', () => {
     expect(fill('{exclusive} - {name}', values)).toBe('Aaron')
   })
 
+  it('removes a dash that touches the tag, where it starts or ends an HTML element beside an empty placeholder', () => {
+    // A dash bullet right after an opening tag or a line break: the line goes, as "- {exclusive}" does without tags.
+    expect(fill('<p>- {exclusive}</p>', values)).toBe('')
+    expect(fill('<li>– {feature}</li>', values)).toBe('')
+    expect(fill('<p class="note">— {exclusive}</p>', values)).toBe('')
+    expect(fill('<p>{name}</p>\n<p>- {exclusive}</p>\n<p>{license}</p>', values)).toBe('<p>Aaron</p>\n<p>Hamilton</p>')
+    expect(fill('{name}<br>- {exclusive}<br>{license}', values)).toBe('Aaron<br><br>Hamilton')
+    expect(fill('{name}<br/>- {exclusive}', values)).toBe('Aaron<br/>')
+    // A dash right before a closing tag or a line break.
+    expect(fill('<li>{exclusive} -</li>', values)).toBe('')
+    expect(fill('{name}<br>{exclusive} -<br>{license}', values)).toBe('Aaron<br><br>Hamilton')
+    expect(fill('<p><b>{name}</b> {license} ({exclusive} /)</p>', values)).toBe('<p><b>Aaron</b> Hamilton</p>')
+    // The same lines without tags, for comparison.
+    expect(fill('- {exclusive}', values)).toBe('')
+    expect(fill('{exclusive} -', values)).toBe('')
+    // A dash bullet that still has words after it stays, filled in or not.
+    expect(fill('<p>- {exclusive} {name}</p>', values)).toBe('<p>- Aaron</p>')
+    expect(fill('<p>- {name}</p>', values)).toBe('<p>- Aaron</p>')
+    expect(fill('{license}<br>- {exclusive} {name}<br>', values)).toBe('Hamilton<br>- Aaron<br>')
+    // So does a dash with words before it: he typed it there himself.
+    expect(fill('<p>{name} {exclusive} -</p>', values)).toBe('<p>Aaron -</p>')
+    // A closing tag before the dash is not the start of anything: the words before it carry on, as in "Aaron- ".
+    expect(fill('<b>{name}</b>- {exclusive}', values)).toBe('<b>Aaron</b>-')
+    expect(fill('{name}- {exclusive}', values)).toBe('Aaron-')
+    // Nor is an opening tag after the dash the end of anything.
+    expect(fill('{exclusive} -<b>{name}</b>', values)).toBe('-<b>Aaron</b>')
+    // A dash he typed with no placeholder beside it is never touched.
+    expect(fill('<p>-</p>\n<li>- </li>\n{name}<br>-<br>{license}', values)).toBe('<p>-</p>\n<li>- </li>\nAaron<br>-<br>Hamilton')
+  })
+
   it('takes out an element that its empty placeholders left with nothing inside, like empty brackets', () => {
     // An empty bullet or paragraph would show in the listing; the line goes, as "- {exclusive}" does without tags.
     expect(fill('<ul>\n<li>{exclusive}</li>\n<li>Limited to {edition}</li>\n<li>{variant} - {exclusive}</li>\n</ul>', values)).toBe('<ul>\n<li>Limited to 3,000</li>\n</ul>')

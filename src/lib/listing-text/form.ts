@@ -16,19 +16,25 @@ export const PACKAGE_NONE = ''
 /** The package choice "Type one for this figure…". Any other choice is a preset's id. */
 export const PACKAGE_CUSTOM = 'custom'
 
+/** The boxes of the hand-typed package. */
+type PackageBoxes = { pounds: string; ounces: string; length: string; width: string; height: string }
+
 /** What is typed in the form. Every value is the text in a box, exactly as typed. */
-export type TextFormState = Record<TextField, string> & {
-  /** The price and floor boxes for each selling site, by the site's id. */
-  prices: Record<string, { price: string; floor: string }>
-  /** PACKAGE_NONE, PACKAGE_CUSTOM, or a preset's id. */
-  preset: string
+export type TextFormState = Record<TextField, string> &
   /** The hand-typed package. Only used while `preset` is PACKAGE_CUSTOM. */
-  pounds: string
-  ounces: string
-  length: string
-  width: string
-  height: string
-}
+  PackageBoxes & {
+    /** The price and floor boxes for each selling site, by the site's id. */
+    prices: Record<string, { price: string; floor: string }>
+    /** PACKAGE_NONE, PACKAGE_CUSTOM, or a preset's id. */
+    preset: string
+    /**
+     * The preset's numbers that choosePackage itself last put in the package boxes, so it can
+     * tell them from numbers he saved or typed. Not there when the form opens (what the boxes
+     * hold then is his saved package), nor after it blanked the boxes (blank boxes need no
+     * remembering). Never saved.
+     */
+    filled?: PackageBoxes
+  }
 
 /**
  * What a save sends. The same shape as the store's ListingTextPatch: only the keys present
@@ -77,7 +83,6 @@ export function withPrice(state: TextFormState, platformId: string, box: 'price'
   return { ...state, prices: { ...state.prices, [platformId]: { ...(state.prices[platformId] ?? NO_PRICES), [box]: text } } }
 }
 
-type PackageBoxes = Pick<TextFormState, 'pounds' | 'ounces' | 'length' | 'width' | 'height'>
 const BOX_NAMES: Array<keyof PackageBoxes> = ['pounds', 'ounces', 'length', 'width', 'height']
 const BLANK_BOXES: PackageBoxes = { pounds: '', ounces: '', length: '', width: '', height: '' }
 
@@ -89,17 +94,21 @@ function presetBoxes(preset: PackagePreset): PackageBoxes {
 /**
  * The form with another package chosen. Choosing "Type one for this figure…" starts the
  * boxes from the choice he is leaving, so he only changes what differs: a preset's weight
- * and size, or blank after "No package set". Numbers he typed or changed himself are
- * never replaced. The boxes count as his own unless they are blank or still hold exactly
- * one of his presets' numbers (which is how they look when the form filled them in).
+ * and size, or blank after "No package set". Numbers he saved, typed or changed himself
+ * are never replaced: the boxes are only filled when they are blank or still hold exactly
+ * what this function last put there (`filled`). That is remembered, not guessed from the
+ * numbers, because a package he saved can have the same numbers as one of his presets.
  */
 export function choosePackage(db: Db, state: TextFormState, choice: string): TextFormState {
   if (choice !== PACKAGE_CUSTOM || state.preset === PACKAGE_CUSTOM) return { ...state, preset: choice }
   const holds = (boxes: PackageBoxes) => BOX_NAMES.every((name) => state[name].trim() === boxes[name])
-  const hisOwn = !holds(BLANK_BOXES) && !db.packagePresets.some((preset) => holds(presetBoxes(preset)))
-  if (hisOwn) return { ...state, preset: choice }
+  const hisOwn = !holds(BLANK_BOXES) && !(state.filled !== undefined && holds(state.filled))
+  // Once he has changed what the form put there, the boxes are his for good, even if he types the old numbers back.
+  if (hisOwn) return { ...state, preset: choice, filled: undefined }
   const from = db.packagePresets.find((p) => p.id === state.preset)
-  return { ...state, preset: choice, ...(from ? presetBoxes(from) : BLANK_BOXES) }
+  if (!from) return { ...state, preset: choice, ...BLANK_BOXES, filled: undefined }
+  const boxes = presetBoxes(from)
+  return { ...state, preset: choice, ...boxes, filled: boxes }
 }
 
 type PackageColumns = Pick<ListingText, 'package_preset_id' | 'weight_oz' | 'length_in' | 'width_in' | 'height_in'>

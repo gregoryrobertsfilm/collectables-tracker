@@ -638,9 +638,18 @@ declare
 begin
   -- (Not signed in, or not in the expected shape: the sync itself says so in its own words.)
   if uid is not null and jsonb_typeof(payload) = 'object' then
-    -- A rename under way at this very moment finishes first, and one that starts now waits
-    -- for this sync (rename_storage_location locks the place it renames).
-    perform 1 from public.storage_locations s where s.owner_id = uid order by s.id for update;
+    -- A rename or a removal under way at this very moment finishes first, and one that starts
+    -- now waits for this sync: rename_storage_location and delete_storage_location take FOR
+    -- UPDATE on their place, and that and this lock hold each other off. Two syncs at once
+    -- queue the same way.
+    --
+    -- FOR NO KEY UPDATE, not FOR UPDATE. Saving a copy with a different storage place (the
+    -- other device, at the same moment) locks the copy and then checks the place exists,
+    -- which takes FOR KEY SHARE on the place. FOR UPDATE is the one row lock that blocks
+    -- that check: the save would hold its copy and wait for the place while this sync holds
+    -- the place and waits for the copy, and Postgres would end one of them ("deadlock
+    -- detected"). This strength lets that check straight through.
+    perform 1 from public.storage_locations s where s.owner_id = uid order by s.id for no key update;
 
     select a.name, s.name into v_earlier, v_now
     from (

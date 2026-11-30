@@ -395,6 +395,58 @@ describe('what the hand-typed boxes show when he switches between choices', () =
     expect(boxes(pick(base, PACKAGE_NONE, PACKAGE_CUSTOM))).toEqual(['1', '4', '9.5', '6', '6'])
     expect(boxes(pick(base, 'p-hero', PACKAGE_CUSTOM))).toEqual(['1', '4', '9.5', '6', '6'])
   })
+
+  it('keeps a saved hand-typed package whose numbers happen to be the same as one of his presets', () => {
+    // How such a row comes about: on the preset, he chooses "type one" and saves without changing a number.
+    expect(sent(onHero, (s) => choosePackage(onHero, s, PACKAGE_CUSTOM))).toEqual({ package_preset_id: null, weight_oz: 14, length_in: 9, width_in: 6, height_in: 6 })
+    // Opened again, those numbers are his saved package, not something this form filled in.
+    const base = withSaved({ weight_oz: 14, length_in: 9, width_in: 6, height_in: 6 })
+    for (const away of [PACKAGE_NONE, 'p-chase', 'p-hero']) {
+      const back = pick(base, away, PACKAGE_CUSTOM)
+      expect(boxes(back)).toEqual(['', '14', '9', '6', '6'])
+      expect(sent(base, () => back)).toEqual({})
+    }
+    // Away and back twice over is no different.
+    expect(boxes(pick(base, PACKAGE_NONE, PACKAGE_CUSTOM, 'p-chase', PACKAGE_CUSTOM, PACKAGE_NONE, PACKAGE_CUSTOM))).toEqual(['', '14', '9', '6', '6'])
+  })
+
+  it('keeps numbers he typed himself that happen to be the same as a preset', () => {
+    // From "No package set" the boxes start blank; he types the Single Hero numbers by hand.
+    const typed: TextFormState = { ...pick(db, PACKAGE_CUSTOM), ounces: '14', length: '9', width: '6', height: '6' }
+    for (const away of [PACKAGE_NONE, 'p-chase']) {
+      expect(boxes(choosePackage(db, choosePackage(db, typed, away), PACKAGE_CUSTOM))).toEqual(['', '14', '9', '6', '6'])
+    }
+    // From the Hero preset the boxes start with its numbers; he changes them to the Chase preset's.
+    const retyped: TextFormState = { ...pick(onHero, PACKAGE_CUSTOM), pounds: '1', ounces: '8', length: '10', width: '8.5', height: '6' }
+    for (const away of [PACKAGE_NONE, 'p-hero']) {
+      expect(boxes(choosePackage(onHero, choosePackage(onHero, retyped, away), PACKAGE_CUSTOM))).toEqual(['1', '8', '10', '8.5', '6'])
+    }
+  })
+
+  it('treats the boxes as his for good once he has changed what the form put there', () => {
+    // Filled from Hero, changed to 15 oz, seen as his on the way back from Chase; then he types 14 again.
+    const changed = choosePackage(onHero, choosePackage(onHero, { ...pick(onHero, PACKAGE_CUSTOM), ounces: '15' }, 'p-chase'), PACKAGE_CUSTOM)
+    const typedBack: TextFormState = { ...changed, ounces: '14' }
+    for (const away of [PACKAGE_NONE, 'p-chase']) {
+      expect(boxes(choosePackage(onHero, choosePackage(onHero, typedBack, away), PACKAGE_CUSTOM))).toEqual(['', '14', '9', '6', '6'])
+    }
+  })
+
+  it('still replaces numbers the form filled in itself, after any number of switches', () => {
+    // Filled from Hero, then blank after "No package set", then filled from Chase: none of them were his.
+    expect(boxes(pick(onHero, PACKAGE_CUSTOM, PACKAGE_NONE, PACKAGE_CUSTOM, 'p-chase', PACKAGE_CUSTOM))).toEqual(['1', '8', '10', '8.5', '6'])
+    // Boxes he emptied himself are blank like any others: they start from the choice he is leaving.
+    const base = withSaved({ weight_oz: 14, length_in: 9, width_in: 6, height_in: 6 })
+    const emptied: TextFormState = { ...startState(base, DRACO), ounces: '', length: '', width: '', height: '' }
+    expect(boxes(choosePackage(base, choosePackage(base, emptied, 'p-chase'), PACKAGE_CUSTOM))).toEqual(['1', '8', '10', '8.5', '6'])
+  })
+
+  it('opens without anything marked as filled in by the form, and a text or price change does not disturb the mark', () => {
+    expect(startState(onHero, DRACO)).not.toHaveProperty('filled')
+    const filled = pick(onHero, PACKAGE_CUSTOM)
+    const busy = withPrice({ ...filled, ebay_title: 'New title' }, 'ebay', 'price', '20')
+    expect(boxes(choosePackage(onHero, choosePackage(onHero, busy, 'p-chase'), PACKAGE_CUSTOM))).toEqual(['1', '8', '10', '8.5', '6'])
+  })
 })
 
 describe('a target that is gone', () => {

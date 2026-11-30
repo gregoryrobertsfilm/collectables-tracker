@@ -114,6 +114,8 @@ export type StorageRow = {
   past: number
   /** Names the place used to have, which his data files may still use. */
   earlier: string[]
+  /** The same earlier names in the same order, each with the id it is stored under (what "Forget" lets go of). */
+  aliases: Array<{ id: string; name: string }>
 }
 
 /** His storage places, in order, with what each holds and its earlier names. */
@@ -121,16 +123,11 @@ export function storageRows(db: Db): StorageRow[] {
   return [...db.storageLocations].sort(byOrder).map((place) => {
     const copies = db.copies.filter((copy) => copy.storage_location_id === place.id)
     const held = copies.filter((copy) => IN_STOCK.has(copy.status)).length
-    return {
-      id: place.id,
-      name: place.name,
-      held,
-      past: copies.length - held,
-      earlier: db.storageAliases
-        .filter((alias) => alias.storage_location_id === place.id)
-        .map((alias) => alias.name)
-        .sort(byText),
-    }
+    const aliases = db.storageAliases
+      .filter((alias) => alias.storage_location_id === place.id)
+      .map((alias) => ({ id: alias.id, name: alias.name }))
+      .sort((a, b) => byText(a.name, b.name))
+    return { id: place.id, name: place.name, held, past: copies.length - held, earlier: aliases.map((alias) => alias.name), aliases }
   })
 }
 
@@ -160,6 +157,15 @@ export function storageCanRemove(row: StorageRow): boolean {
 export function storageRemoveText(row: StorageRow): string {
   const names = row.earlier.length > 0 ? ` Its earlier ${row.earlier.length === 1 ? 'name' : 'names'} (${row.earlier.join(', ')}) ${row.earlier.length === 1 ? 'goes' : 'go'} with it.` : ''
   return `Nothing is stored there.${names} If one of your data files still names this place, the next sync adds it again.`
+}
+
+/**
+ * Said before one earlier name is let go ("Forget"). The earlier name is the only thing that
+ * ties a data file's old name to the renamed place, so without it a file that still uses the
+ * name gets a place of that name made again at the next sync, with its copies moved there.
+ */
+export function forgetEarlierText(place: string, earlier: string): string {
+  return `If one of your data files still calls ${place} by this name, the next sync will make a new place called ${earlier} and move those copies into it. Forget it only if no data file uses the name, such as one typed by mistake. The name can then be given to another place.`
 }
 
 /* ---------- selling sites ---------- */

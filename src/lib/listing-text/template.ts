@@ -92,7 +92,7 @@ export function wrongKindPlaceholders(text: string, kind: ListingTextKind): stri
 
 /** Separators that count wherever they stand. */
 const SEPARATORS = ',|•·'
-/** Separators that only count standing alone, with a space (or the line's edge) on each side: "A - B", never "Spider-Man". */
+/** Separators that only count standing alone, with a space (or an edge: the line's, a bracket's, an HTML element's) on each side: "A - B", never "Spider-Man". */
 const LONE_SEPARATORS = '-–—/~'
 
 type Side = { kind: 'edge' } | { kind: 'text' } | { kind: 'separator'; at: number }
@@ -128,6 +128,8 @@ function lookLeft(line: string, from: number): Side {
   if (LONE_SEPARATORS.includes(char)) {
     const before = at === 0 ? ' ' : line[at - 1]
     if (before === ' ' || before === EMPTY || before === '(' || before === '[') return { kind: 'separator', at }
+    // Standing first inside an HTML element ("<p>- {exclusive}</p>", "<br>- {exclusive}") is standing at an edge too.
+    if (before === '>' && ELEMENT_OPENS_HERE.test(line.slice(0, at))) return { kind: 'separator', at }
   }
   return { kind: 'text' }
 }
@@ -149,6 +151,8 @@ function lookRight(line: string, from: number): Side {
   if (LONE_SEPARATORS.includes(char)) {
     const after = at === line.length - 1 ? ' ' : line[at + 1]
     if (after === ' ' || after === EMPTY || after === ')' || after === ']') return { kind: 'separator', at }
+    // Standing last inside an HTML element ("<li>{exclusive} -</li>", "{exclusive} -<br>") is standing at an edge too.
+    if (after === '<' && ELEMENT_CLOSES_HERE.test(line.slice(at + 1))) return { kind: 'separator', at }
   }
   return { kind: 'text' }
 }

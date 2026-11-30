@@ -11,7 +11,7 @@ import { More } from './More'
 import { PackagePresets } from './PackagePresets'
 import { SellingSites } from './SellingSites'
 import { Settings } from './Settings'
-import { StoragePlaces } from './StoragePlaces'
+import { ForgetQuestion, StoragePlaces } from './StoragePlaces'
 import { Variants } from './Variants'
 
 /**
@@ -83,15 +83,16 @@ describe('Storage places', () => {
   it('lists each place in order with how many copies it holds and its earlier names', () => {
     const { text } = screen()
     expect(ascending(order(text, 'Blue tub', 'Old shelf', 'Spare box'))).toBe(true)
-    expect(text).toContain('Blue tub 2 copies Earlier names: Bag 02, Thrilljoy Selling Bag 02')
+    expect(text).toContain('Blue tub 2 copies')
+    expect(text).toContain('Earlier names Bag 02 Forget Thrilljoy Selling Bag 02 Forget')
     expect(text).toContain('Old shelf Empty now · 1 sold from here')
     expect(text).toContain('Spare box Empty')
   })
 
-  it('says each count once: a row is its name, one count line, earlier names, the link and its buttons', () => {
+  it('says each count once: a row is its name, one count line, the link, its buttons, then its earlier names', () => {
     const { text } = screen()
     // The whole of the row for a place that holds copies, up to the next place's name.
-    expect(text).toContain('Blue tub 2 copies Earlier names: Bag 02, Thrilljoy Selling Bag 02 See these copies Rename Old shelf')
+    expect(text).toContain('Blue tub 2 copies See these copies Rename Earlier names Bag 02 Forget Thrilljoy Selling Bag 02 Forget Old shelf')
     expect(text.match(/2 copies/g)).toHaveLength(1)
     expect(text.match(/1 sold/g)).toHaveLength(1)
     // No sentence on any row about why it cannot be removed.
@@ -112,8 +113,33 @@ describe('Storage places', () => {
     expect(text).toContain('the next sync puts those copies in the renamed place instead of making the old one again')
     // A name that is refused when he renames or adds a place is explained here, where he is looking.
     expect(text).toContain('An earlier name stays with its place: no other place can be given that name, or the next sync would put the wrong copies in it.')
-    expect(text).toContain('Removing a place frees its earlier names.')
+    // There is a way out: one earlier name can be let go, without removing the place.
+    expect(text).toContain('To free a name, tap Forget beside it. Removing a place frees its earlier names too.')
     expect(text).toContain('To add a place, choose “New location…”')
+  })
+
+  it('offers Forget beside each earlier name, and only there', () => {
+    const { html } = screen()
+    for (const name of ['Bag 02', 'Thrilljoy Selling Bag 02']) expect(html).toMatch(new RegExp(`<button[^>]*aria-label="Forget the earlier name ${name}"[^>]*>Forget</button>`))
+    expect(html.match(/aria-label="Forget the earlier name /g)).toHaveLength(2)
+    // Nothing is asked, and nothing is let go, until he taps one.
+    expect(html).not.toContain('Yes, forget it')
+    // One place with one earlier name: the heading is singular.
+    const one = draw('/settings/storage', 'settings/storage', <StoragePlaces />, { ...db, storageAliases: [{ id: 'a9', storage_location_id: 'spare', name: 'Shoe box' }] })
+    expect(one.text).toContain('Spare box Empty Rename Remove Earlier name Shoe box Forget')
+    expect(one.html.match(/aria-label="Forget the earlier name /g)).toHaveLength(1)
+  })
+
+  it('asks before forgetting an earlier name, saying what the next sync would then do', () => {
+    const text = renderToStaticMarkup(<ForgetQuestion place="Blue tub" name="Bag 02" busy={false} disabled={false} onYes={() => {}} onKeep={() => {}} />)
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+    expect(text).toContain('Forget the earlier name Bag 02?')
+    expect(text).toContain('If one of your data files still calls Blue tub by this name, the next sync will make a new place called Bag 02 and move those copies into it.')
+    expect(text).toContain('Forget it only if no data file uses the name, such as one typed by mistake.')
+    expect(text).toContain('Yes, forget it')
+    expect(text).toContain('Keep it')
+    expect(text).not.toContain('Remove')
   })
 
   it('offers Rename on every place, and Remove only on an empty one', () => {

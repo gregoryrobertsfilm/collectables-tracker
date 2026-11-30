@@ -130,6 +130,16 @@ export function earlierNameOf(db: Pick<Db, 'storageLocations' | 'storageAliases'
 export const earlierNameTaken = (was: { place: string; earlier: string }) =>
   `${was.place} used to be called ${was.earlier}, and a data file may still use that name for it. Choose another name.`
 
+/**
+ * Lets go of ONE earlier name of a storage place by removing its row, so the name is free for
+ * another place. A row that is already gone (a second tap, or the other device) is not an
+ * error. The place itself and its other earlier names are not touched.
+ */
+export async function forgetStorageAlias(client: SupabaseClient, aliasId: string): Promise<void> {
+  const { error } = await client.from('storage_aliases').delete().eq('id', aliasId)
+  if (error) throw new DataError(friendlyDataError(error), error)
+}
+
 /** `fallbackColumns`: read with these instead when a column in `columns` does not exist yet (the app published a moment before its migration). */
 type Options = { optional?: boolean; fallbackColumns?: string }
 

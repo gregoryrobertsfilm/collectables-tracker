@@ -1,4 +1,5 @@
 import { PGlite } from '@electric-sql/pglite'
+import { pageinspect } from '@electric-sql/pglite/contrib/pageinspect'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
@@ -24,9 +25,11 @@ type Row = Record<string, any> // oxlint-disable-line typescript/no-explicit-any
 
 describe('the database changes, rehearsed on a throwaway database', () => {
   it('apply cleanly, and saving listings behaves', async () => {
-    const db = new PGlite()
+    // (pageinspect comes with Postgres. It is here only so a test can read which lock a function left on a row.)
+    const db = new PGlite({ extensions: { pageinspect } })
     // What Supabase provides and the migrations rely on.
     await db.exec(`
+      create schema inspect; create extension pageinspect schema inspect;
       create role anon nologin; create role authenticated nologin; create role service_role nologin;
       create schema auth;
       create table auth.users (id uuid primary key);
@@ -934,6 +937,31 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     await raises('an earlier name points at one place only, whatever the capitals', () => q(`insert into public.storage_aliases (storage_location_id, name) values ($1, 'bag 02')`, [ltBag1]), /duplicate key|unique/)
     await raises('an earlier name cannot be blank', () => q(`insert into public.storage_aliases (storage_location_id, name) values ($1, ' ')`, [ltBag1]), /check/)
 
+    // One earlier name can be let go by removing its row (the signed-in user's own rows only). A name typed on
+    // the wrong place and then put back stays that place's earlier name; once its row is gone the name is free
+    // for another place. (Tried inside a transaction and undone, so the places stay as the checks below expect.)
+    await db.exec('begin')
+    await ltRename(ltTub, 'Wrong row')
+    await ltRename(ltTub, 'Spare tub')
+    const ltSlip = await one(`select id from public.storage_aliases where name = 'Wrong row'`)
+    ok('a name typed on the wrong place and put back is that place\'s earlier name', (await ltEarlier(ltTub)) === 'Wrong row' && (await ltCount('storage_aliases')) === 5)
+    await db.exec('savepoint lt_slip')
+    await raises('and is refused for another place', () => ltRename(ltBag2, 'wrong row'), /^Spare tub used to be called Wrong row, and a data file may still use that name for it\. Choose another name\.$/)
+    await db.exec('rollback to savepoint lt_slip')
+    await as(U2)
+    await q('delete from public.storage_aliases where id = $1', [ltSlip])
+    await as(U1)
+    ok('another user cannot remove my earlier name', (await ltEarlier(ltTub)) === 'Wrong row' && (await ltCount('storage_aliases')) === 5)
+    await q('delete from public.storage_aliases where id = $1', [ltSlip])
+    ok('I can remove one earlier name, and only that one', (await ltEarlier(ltTub)) === '' && (await ltCount('storage_aliases')) === 4 && (await ltEarlier(ltBag1)) === 'Shelf A' && (await ltPlace(ltTub)) === 'Spare tub')
+    await q('delete from public.storage_aliases where id = $1', [ltSlip])
+    ok('removing one that is already gone is not an error', (await ltCount('storage_aliases')) === 4)
+    await ltRename(ltBag2, 'wrong  row')
+    ok('the freed name is then accepted for another place', (await ltPlace(ltBag2)) === 'wrong row' && (await ltEarlier(ltBag2)) === 'Bag 02 | Top shelf', `${await ltPlace(ltBag2)} / ${await ltEarlier(ltBag2)}`)
+    await db.exec('rollback')
+    await as(U1)
+    ok('that was only tried, then undone', (await ltPlace(ltBag2)) === 'Top shelf' && (await ltEarlier(ltBag2)) === 'Bag 02' && (await ltEarlier(ltTub)) === '' && (await ltCount('storage_aliases')) === 4)
+
     // --- sync_file: sync_batch behind one check. A sync worked out on a device that had not heard of a rename is refused.
     // Here: "Bag 01" (earlier name Shelf A), "Top shelf" (earlier name Bag 02), "Spare tub", "Garage" (earlier names Hall closet, nnn…).
     const ltSync = async (payload: Row): Promise<Row> => (await q('select public.sync_file($1::jsonb) as counts', [JSON.stringify(payload)]))[0].counts
@@ -971,6 +999,43 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     await raises('a sync that is not in the expected shape is refused as before', () => q(`select public.sync_file('[]'::jsonb)`), /expected shape/)
     ok('the places are as they were', (await ltPlaces()) === ltPlacesBefore, await ltPlaces())
     await q(`update public.copies set storage_location_id = null where id = $1`, [ltKept2])
+
+    // Which lock a function leaves on my storage places, read from the rows themselves while its transaction
+    // is still open (this database has one connection, so two devices at once cannot be acted out).
+    //   'update'         FOR UPDATE: holds off everything, the check a copy save makes on its storage place included.
+    //   'no key update'  holds off a rename, a removal and another sync, and lets that check through.
+    const ltLocks = async (run: () => Promise<unknown>): Promise<string> => {
+      await db.exec('begin')
+      try {
+        await run()
+        // Reading a row's header is for the database's owner only. (Undone with the transaction.)
+        await db.exec('reset role')
+        const rows = await q(`
+          select s.name,
+            case when h.t_xmax::text <> pg_current_xact_id()::xid::text or (h.t_infomask & 128) = 0 then 'none'
+                 when (h.t_infomask & 80) = 80 then 'share'
+                 when (h.t_infomask & 64) = 64 and (h.t_infomask2 & 8192) <> 0 then 'update'
+                 when (h.t_infomask & 64) = 64 then 'no key update'
+                 when (h.t_infomask & 16) = 16 then 'key share'
+                 else 'none' end as held
+          from public.storage_locations s
+          cross join lateral inspect.heap_page_items(inspect.get_raw_page('public.storage_locations', (s.ctid::text::point)[0]::int)) h
+          where h.lp = (s.ctid::text::point)[1]::int and s.owner_id = $1
+          order by lower(s.name)`, [U1])
+        return rows.map((r) => `${r.name}: ${r.held}`).join(' | ')
+      } finally {
+        await db.exec('rollback')
+        await as(U1)
+      }
+    }
+    const ltSyncLocks = await ltLocks(() => ltSync({ file_name: 'locks.xlsx', storage_locations: [] }))
+    ok('a sync holds every storage place with the lock that lets a copy save on the other device through (it cannot then deadlock with one)',
+      ltSyncLocks === 'Bag 01: no key update | Garage: no key update | Spare tub: no key update | Top shelf: no key update', ltSyncLocks)
+    // The same name again changes nothing, so what is left on the row is only the lock the function took.
+    const ltRenameLocks = await ltLocks(() => ltRename(ltBag2, 'Top shelf'))
+    ok('a rename takes the full lock on its own place only, which a sync under way holds off (and which holds off a sync)',
+      ltRenameLocks === 'Bag 01: none | Garage: none | Spare tub: none | Top shelf: update', ltRenameLocks)
+    ok('and looking at the locks changed nothing', (await ltPlaces()) === ltPlacesBefore && (await ltCount('import_runs', `file_name = 'locks.xlsx'`)) === 0, await ltPlaces())
 
     // The app (buildSync) and the database (sync_file) must agree on which storage names count. For each
     // case: the plan worked out from up-to-date data is let through, and the plan a device would work out
