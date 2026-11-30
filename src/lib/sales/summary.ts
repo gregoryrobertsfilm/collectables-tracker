@@ -1,13 +1,17 @@
 import type { Catalogue, ListingView } from '../catalogue/build'
 import { entryLabel } from '../catalogue/build'
 import type { Copy, Db, Sale, Task } from '../../data/types'
+import { NO_FILTER, netOf, saleLines, summarise, type MoneySummary, type SaleLine } from '../ledger/ledger'
 import { daysSince } from '../listings/check'
-import { saleNet, saleProfit, sumCents, type Cents } from '../money'
+import { sumCents, type Cents } from '../money'
 
 /**
  * Sales as the screens show them, and the home screen's reminders and month figures.
- * All money comes from lib/money.ts; nothing is worked out here except by calling it.
+ * Every amount comes from the ledger (lib/ledger/ledger.ts), which shares a sale's money
+ * across its copies, so Home, the Sales log and the Money screen can never disagree.
  */
+
+export { netOf }
 
 export type SaleRow = {
   sale: Sale
@@ -16,18 +20,19 @@ export type SaleRow = {
   name: string
   copies: Copy[]
   net: Cents
-  /** Net minus cost when EVERY copy has a cost; null = cost unknown. */
+  /**
+   * Net minus cost when EVERY copy has a cost; null = at least one cost is unknown, no copy
+   * is recorded, or the sale was refunded (a refunded sale has no profit).
+   */
   profit: Cents | null
-}
-
-export function netOf(sale: Sale): Cents {
-  return saleNet({
-    salePrice: sale.sale_price_cents,
-    shippingCharged: sale.shipping_charged_cents,
-    platformFee: sale.platform_fee_cents,
-    labelCost: sale.label_cost_cents,
-    otherCost: sale.other_cost_cents,
-  })
+  /**
+   * Profit on just the copies that have a cost entered (each one's share of the net minus
+   * its cost), for a bundle where only some costs are known: "profit $4.00 on 1 of 2
+   * copies". null when no copy has a cost. The same as `profit` when every copy has one.
+   */
+  profitKnown: Cents | null
+  /** How many of `copies` have a cost entered. Zero for a refunded sale. */
+  copiesWithCost: number
 }
 
 /** Every sale, newest first; sales with no date recorded go last. */
@@ -42,6 +47,12 @@ export function saleRows(db: Db, catalogue: Catalogue): SaleRow[] {
     list.push(copy)
     copiesBySale.set(row.sale_id, list)
   }
+  const linesBySale = new Map<string, SaleLine[]>()
+  for (const line of saleLines(db)) {
+    const list = linesBySale.get(line.sale.id) ?? []
+    list.push(line)
+    linesBySale.set(line.sale.id, list)
+  }
   return db.sales
     .map((sale): SaleRow => {
       const copies = copiesBySale.get(sale.id) ?? []
@@ -52,17 +63,18 @@ export function saleRows(db: Db, catalogue: Catalogue): SaleRow[] {
         counts.set(label, (counts.get(label) ?? 0) + 1)
       }
       const name = [...counts].map(([label, count]) => (count > 1 ? `${label} ×${count}` : label)).join(' + ') || 'No copy recorded'
-      const net = netOf(sale)
+      // The ledger's lines for this sale: one per copy, none for a refunded sale.
+      const known = (linesBySale.get(sale.id) ?? []).filter((line) => line.profit !== null)
+      const profitKnown = known.length > 0 ? sumCents(known.map((line) => line.profit)) : null
       return {
         sale,
         platform: platformName.get(sale.platform_id) ?? 'Unknown',
         name,
         copies,
-        net,
-        profit: saleProfit(
-          net,
-          copies.map((copy) => copy.cost_cents),
-        ),
+        net: netOf(sale),
+        profit: copies.length > 0 && known.length === copies.length ? profitKnown : null,
+        profitKnown,
+        copiesWithCost: known.length,
       }
     })
     .sort((a, b) => {
@@ -81,32 +93,19 @@ export function monthName(month: string, withYear = true): string {
   return new Date(year, number - 1, 1).toLocaleString('en-US', withYear ? { month: 'long', year: 'numeric' } : { month: 'long' })
 }
 
-export type MonthFigures = {
-  /** How many sales counted (refunded ones never do). */
-  sales: number
-  /** Total net received. */
-  net: Cents
-  /** Profit on sales where every copy has a cost. */
-  profitKnown: Cents
-  salesWithCost: number
-  /** Net from sales where a cost is unknown: proceeds, not profit. */
-  proceedsUnknown: Cents
-  salesWithoutCost: number
-}
+/**
+ * A month's money, per sold copy: net received, profit on the copies with a cost entered
+ * (`profitKnown` on `copiesWithCost` copies), proceeds from the copies without one
+ * (`proceedsUnknown`), supplies and the bottom line. The same figures the Money screen shows.
+ */
+export type MonthFigures = MoneySummary
 
-/** The figures for one month ("2026-11"). Sales with no date recorded are in no month. */
-export function monthFigures(rows: SaleRow[], month: string): MonthFigures {
-  const mine = rows.filter((row) => row.sale.status !== 'refunded' && row.sale.sold_on !== null && row.sale.sold_on.startsWith(month))
-  const known = mine.filter((row) => row.profit !== null)
-  const unknown = mine.filter((row) => row.profit === null)
-  return {
-    sales: mine.length,
-    net: sumCents(mine.map((row) => row.net)),
-    profitKnown: sumCents(known.map((row) => row.profit)),
-    salesWithCost: known.length,
-    proceedsUnknown: sumCents(unknown.map((row) => row.net)),
-    salesWithoutCost: unknown.length,
-  }
+/**
+ * The figures for one month ("2026-11"), straight from the ledger. Refunded sales count
+ * for nothing; sales with no date recorded are in no month.
+ */
+export function monthFigures(db: Db, month: string): MonthFigures {
+  return summarise(db, saleLines(db), NO_FILTER, { kind: 'month', month })
 }
 
 export type OpenTask = { task: Task; listing: ListingView | null; sale: SaleRow | null }

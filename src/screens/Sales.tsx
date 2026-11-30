@@ -104,6 +104,16 @@ export function Sales() {
   )
 }
 
+/**
+ * A sale's profit in a few words. Profit exists only for a copy with a cost entered, so a
+ * bundle with some costs missing says how many copies the figure covers.
+ */
+function profitText(row: SaleRow): string {
+  if (row.profit !== null) return `profit ${formatCents(row.profit)}`
+  if (row.profitKnown === null) return 'cost unknown'
+  return `profit ${formatCents(row.profitKnown)} on ${row.copiesWithCost} of ${row.copies.length} copies`
+}
+
 export function SaleLine({ row, back }: { row: SaleRow; back: string }) {
   const { catalogue } = useData()
   const refunded = row.sale.status === 'refunded'
@@ -128,7 +138,7 @@ export function SaleLine({ row, back }: { row: SaleRow; back: string }) {
           </span>
           <Chip tone={row.sale.status === 'to_ship' ? 'accent' : refunded ? 'bad' : undefined}>{SALE_STATUS_LABEL[row.sale.status]}</Chip>
           {row.sale.needs_review ? <Chip tone="warn">To check</Chip> : null}
-          {refunded ? null : <span className="text-sm text-ink-2">{row.profit === null ? 'cost unknown' : `profit ${formatCents(row.profit)}`}</span>}
+          {refunded ? null : <span className="text-sm text-ink-2">{profitText(row)}</span>}
         </div>
       </div>
     </Link>

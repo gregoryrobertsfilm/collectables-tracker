@@ -17,7 +17,7 @@ const NAV: NavItem[] = [
   { to: '/catalogue', label: 'Catalogue', icon: IconList, end: false, match: ['/catalogue', '/figure'] },
   { to: '/listings', label: 'Listings', icon: IconTag, end: false, match: ['/listing', '/not-listed'] },
   { to: '/quick', label: 'Quick', icon: IconPlusCircle, end: false, match: ['/quick', '/add', '/sell'] },
-  { to: '/more', label: 'More', icon: IconMore, end: false, match: ['/more', '/collections', '/settings', '/import', '/check', '/sale', '/purchase', '/expense'] },
+  { to: '/more', label: 'More', icon: IconMore, end: false, match: ['/more', '/collections', '/settings', '/import', '/check', '/sale', '/purchase', '/expense', '/money', '/export'] },
 ]
 
 export function AppShell() {
@@ -35,8 +35,8 @@ export function AppShell() {
   // The number on the Home tab: listings to take down, plus sales waiting to be shipped.
   const toDo = status === 'ready' ? db.tasks.filter((task) => task.done_at === null).length + db.sales.filter((sale) => sale.status === 'to_ship').length : 0
 
-  // The picture-led screens get a wider page on a computer; forms and lists stay narrow so they are easy to read.
-  const wide = pathname === '/' || pathname === '/catalogue' || pathname.startsWith('/collections')
+  // The picture-led screens, and Money with its chart and table side by side, get a wider page on a computer; forms and lists stay narrow so they are easy to read.
+  const wide = pathname === '/' || pathname === '/catalogue' || pathname === '/money' || pathname.startsWith('/collections')
   const width = wide ? 'max-w-5xl' : 'max-w-3xl'
   const updateReady = useUpdateReady()
 

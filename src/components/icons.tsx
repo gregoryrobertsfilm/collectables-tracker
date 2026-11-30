@@ -187,3 +187,15 @@ export const IconSupplies = (p: Props) => (
     <path d="M4 8.5l8 4 8-4M12 12.5V20" />
   </Icon>
 )
+export const IconChart = (p: Props) => (
+  <Icon {...p}>
+    <path d="M4 20h16" />
+    <path d="M7 20v-6M12 20V6M17 20v-9.5" />
+  </Icon>
+)
+export const IconDownload = (p: Props) => (
+  <Icon {...p}>
+    <path d="M12 4v10.5M7.5 10.5 12 15l4.5-4.5" />
+    <path d="M5 16.5v2A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5v-2" />
+  </Icon>
+)

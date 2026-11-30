@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 import { useAuth } from '../auth/auth-context'
 import { friendlyAuthError } from '../auth/messages'
-import { IconChevronRight, IconSync } from '../components/icons'
+import { IconChevronRight, IconDownload, IconSync } from '../components/icons'
 import { Button, Card, Notice, PageHeader } from '../components/ui'
 import { supabase } from '../lib/supabase'
 import { SellingSettings } from './SellingSettings'
@@ -65,6 +65,13 @@ export function Settings() {
             <Link to="/import" className="press flex min-h-14 items-center gap-3 px-4 py-3 font-semibold text-accent">
               <IconSync size={22} />
               <span className="flex-1">Sync from a data file</span>
+              <IconChevronRight size={20} className="text-ink-3" />
+            </Link>
+          </li>
+          <li>
+            <Link to="/export" className="press flex min-h-14 items-center gap-3 px-4 py-3 font-semibold text-accent">
+              <IconDownload size={22} />
+              <span className="flex-1">Export your data</span>
               <IconChevronRight size={20} className="text-ink-3" />
             </Link>
           </li>

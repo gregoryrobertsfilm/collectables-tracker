@@ -11,6 +11,7 @@ import { AddCopies } from './screens/AddCopies'
 import { Catalogue } from './screens/Catalogue'
 import { Collections } from './screens/Collections'
 import { ExpenseForm } from './screens/ExpenseForm'
+import { ExportData } from './screens/ExportData'
 import { FigurePage } from './screens/FigurePage'
 import { Home } from './screens/Home'
 import { Import } from './screens/Import'
@@ -18,6 +19,7 @@ import { ListingForm } from './screens/ListingForm'
 import { ListingReview } from './screens/ListingReview'
 import { Listings } from './screens/Listings'
 import { MarkSold } from './screens/MarkSold'
+import { Money } from './screens/Money'
 import { More } from './screens/More'
 import { NotListed } from './screens/NotListed'
 import { PurchaseForm } from './screens/PurchaseForm'
@@ -84,6 +86,8 @@ function AuthGate() {
               <Route path="purchase/:id" element={<Loaded><PurchaseForm /></Loaded>} />
               <Route path="expense/new" element={<Loaded><ExpenseForm /></Loaded>} />
               <Route path="expense/:id" element={<Loaded><ExpenseForm /></Loaded>} />
+              <Route path="money" element={<Loaded><Money /></Loaded>} />
+              <Route path="export" element={<Loaded><ExportData /></Loaded>} />
               <Route path="settings" element={<Settings />} />
               <Route path="import" element={<Import />} />
               <Route path="check" element={<Navigate to="/import" replace />} />

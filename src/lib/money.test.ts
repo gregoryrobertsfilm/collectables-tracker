@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { bpToPercentText, estimateFee, formatCents, formatCentsOrUnknown, percentOf, percentToBp, profit, saleNet, saleProfit, splitEvenly, sumCents, timesCents, toCents, type FeePreset } from './money'
+import { allocate, bpToPercentText, estimateFee, formatCents, formatCentsOrUnknown, percentOf, percentToBp, profit, saleNet, saleProfit, splitEvenly, sumCents, timesCents, toCents, type FeePreset } from './money'
 
 describe('toCents: reading dollar amounts exactly', () => {
   it('reads ordinary amounts', () => {
@@ -299,5 +299,95 @@ describe('timesCents: a price for several units', () => {
     expect(() => timesCents(1000, 1.5)).toThrow()
     expect(() => timesCents(10.5, 2)).toThrow()
     expect(() => timesCents(1000, -1)).toThrow()
+  })
+})
+
+describe('allocate: sharing an amount in proportion', () => {
+  it('shares in proportion to the weights and always adds back up to the total', () => {
+    expect(allocate(1000, [1, 1])).toEqual([500, 500])
+    expect(allocate(1000, [3, 1])).toEqual([750, 250])
+    expect(allocate(1000, [2000, 1000])).toEqual([667, 333])
+    expect(allocate(100, [1, 1, 1])).toEqual([34, 33, 33])
+    // The odd cent goes to the part that was furthest from a whole cent, not simply the first.
+    expect(allocate(100, [1, 2])).toEqual([33, 67])
+    expect(allocate(101, [1, 1, 2])).toEqual([25, 25, 51])
+    expect(allocate(0, [5, 7])).toEqual([0, 0])
+  })
+
+  it('gives a tie for the odd cent to the earlier part', () => {
+    expect(allocate(1, [1, 1])).toEqual([1, 0])
+    expect(allocate(2, [1, 1, 1])).toEqual([1, 1, 0])
+    expect(allocate(5, [1, 1, 1, 1])).toEqual([2, 1, 1, 1])
+  })
+
+  it('gives nothing to a part with no weight', () => {
+    expect(allocate(1000, [0, 5])).toEqual([0, 1000])
+    expect(allocate(999, [1, 0, 1])).toEqual([500, 0, 499])
+    expect(allocate(1, [0, 0, 7])).toEqual([0, 0, 1])
+  })
+
+  it('shares evenly when every weight is zero', () => {
+    expect(allocate(1000, [0, 0, 0])).toEqual([334, 333, 333])
+    expect(allocate(-1000, [0, 0, 0])).toEqual([-334, -333, -333])
+    expect(allocate(0, [0])).toEqual([0])
+  })
+
+  it('gives one part the whole amount', () => {
+    expect(allocate(1234, [99])).toEqual([1234])
+    expect(allocate(1234, [0])).toEqual([1234])
+    expect(allocate(-1234, [5])).toEqual([-1234])
+  })
+
+  it('shares a negative amount as the mirror image of the positive one', () => {
+    expect(allocate(-1000, [3, 1])).toEqual([-750, -250])
+    expect(allocate(-100, [1, 1, 1])).toEqual([-34, -33, -33])
+    expect(allocate(-100, [1, 2])).toEqual([-33, -67])
+    expect(allocate(-1, [1, 1])).toEqual([-1, 0])
+  })
+
+  it('never produces negative zero', () => {
+    const parts = [...allocate(-1, [1, 1, 1]), ...allocate(-5, [0, 1]), ...allocate(0, [1, 2]), ...allocate(-0, [1, 2]), ...allocate(-2, [0, 0, 0])]
+    for (const part of parts) expect(Object.is(part, -0)).toBe(false)
+  })
+
+  it('is exact for many totals and weights: adds up, and no part is more than a cent from its true share', () => {
+    // A small repeatable random-number maker, so a failure can be reproduced.
+    let seed = 20261130
+    const next = (below: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      return seed % below
+    }
+    for (let round = 0; round < 2000; round++) {
+      const count = 1 + next(6)
+      const weights = Array.from({ length: count }, () => (next(5) === 0 ? 0 : next(20000)))
+      const total = next(400000) - 100000
+      const parts = allocate(total, weights)
+      expect(parts).toHaveLength(count)
+      expect(sumCents(parts)).toBe(total)
+      const weightSum = weights.reduce((sum, weight) => sum + weight, 0)
+      if (weightSum === 0) continue
+      parts.forEach((part, i) => {
+        expect(Number.isInteger(part)).toBe(true)
+        expect(Math.abs(part - (total * weights[i]) / weightSum)).toBeLessThan(1)
+        if (weights[i] === 0) expect(part).toBe(0)
+        if (total >= 0) expect(part).toBeGreaterThanOrEqual(0)
+        else expect(part).toBeLessThanOrEqual(0)
+      })
+    }
+  })
+
+  it('stays exact when the amounts are very large', () => {
+    // 90,071,992,547,409.91 dollars: the product total x weight is far beyond what a plain number holds exactly.
+    const big = 9007199254740991
+    expect(allocate(big, [1, 1])).toEqual([4503599627370496, 4503599627370495])
+    expect(sumCents(allocate(big, [big, big - 1, 12345]))).toBe(big)
+  })
+
+  it('refuses nonsense', () => {
+    expect(() => allocate(1000, [])).toThrow()
+    expect(() => allocate(1000, [1, -1])).toThrow()
+    expect(() => allocate(1000, [1, 0.5])).toThrow()
+    expect(() => allocate(1000, [1, Number.NaN])).toThrow()
+    expect(() => allocate(10.5, [1, 1])).toThrow()
   })
 })

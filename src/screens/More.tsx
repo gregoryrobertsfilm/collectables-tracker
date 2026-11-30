@@ -1,8 +1,11 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
-import { IconChevronRight, IconGear, IconHeart, IconReceipt, IconSold, IconSync, IconTag } from '../components/icons'
+import { IconChart, IconChevronRight, IconDownload, IconGear, IconHeart, IconReceipt, IconSold, IconSync, IconTag } from '../components/icons'
 import { Card, PageHeader } from '../components/ui'
 import { useData } from '../data/store'
+import { todayIso } from '../lib/form-values'
+import { formatCents } from '../lib/money'
+import { monthFigures, monthName } from '../lib/sales/summary'
 
 type Row = { to: string; title: string; detail: string; icon: ReactNode }
 
@@ -19,6 +22,9 @@ export function More() {
     ready && purchases + supplies > 0
       ? `${purchases} ${purchases === 1 ? 'purchase' : 'purchases'} · ${supplies} supply ${supplies === 1 ? 'expense' : 'expenses'}`
       : 'What you paid for figures and supplies'
+  // This month's net received, from the same ledger the Money screen and Home read.
+  const month = todayIso().slice(0, 7)
+  const money = ready ? `${monthName(month, false)} so far: ${formatCents(monthFigures(db, month).net)} net received` : 'Net received, profit, supplies and stock value'
   const groups: Array<{ label: string; rows: Row[] }> = [
     {
       label: 'Selling',
@@ -29,7 +35,10 @@ export function More() {
     },
     {
       label: 'Money',
-      rows: [{ to: '/purchases', title: 'Purchases and supplies', detail: spending, icon: <IconReceipt size={22} /> }],
+      rows: [
+        { to: '/money', title: 'Money', detail: money, icon: <IconChart size={22} /> },
+        { to: '/purchases', title: 'Purchases and supplies', detail: spending, icon: <IconReceipt size={22} /> },
+      ],
     },
     {
       label: 'Collection',
@@ -37,7 +46,10 @@ export function More() {
     },
     {
       label: 'Data',
-      rows: [{ to: '/import', title: 'Sync from a data file', detail: 'Load an updated spreadsheet and check its counts against the app', icon: <IconSync size={22} /> }],
+      rows: [
+        { to: '/import', title: 'Sync from a data file', detail: 'Load an updated spreadsheet and check its counts against the app', icon: <IconSync size={22} /> },
+        { to: '/export', title: 'Export your data', detail: 'Download everything, or one year’s sales, as spreadsheet files', icon: <IconDownload size={22} /> },
+      ],
     },
     {
       label: 'App',

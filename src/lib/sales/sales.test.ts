@@ -221,25 +221,77 @@ describe.skipIf(!present)("marking things sold, on Greg's real data", () => {
     expect(rows.find((row) => row.sale.code === 'S-003')!.name).toBe('Zak Bagans (Hero) ×2')
   })
 
-  it('works out a month: net for everything, profit only where the cost is known', () => {
-    const rows = saleRows(db, catalogue)
-    const november = monthFigures(rows, '2026-11')
-    // The 13 dated eBay sales. The four undated Vinted sales ($120.00) are in no month.
-    expect(november).toEqual({ sales: 13, net: 38151, profitKnown: 0, salesWithCost: 0, proceedsUnknown: 38151, salesWithoutCost: 13 })
-    expect(monthFigures(rows, '2026-10').sales).toBe(0)
+  it('works out a month per sold copy: net for everything, profit only where the cost is known', () => {
+    const november = monthFigures(db, '2026-11')
+    // The 13 dated eBay sales (14 copies: one sale was of two). The four undated Vinted sales ($120.00) are in no month.
+    expect(november).toEqual({
+      sales: 13,
+      copiesSold: 14,
+      net: 38151,
+      profitKnown: 0,
+      copiesWithCost: 0,
+      costOfKnown: 0,
+      proceedsUnknown: 38151,
+      copiesWithoutCost: 14,
+      salesWithoutCopy: 0,
+      supplies: 0,
+      supplyCount: 0,
+      bottomLine: 38151,
+      undated: { sales: 4, net: 12000 },
+      leftOut: { sales: 0, net: 0 },
+    })
+    expect(monthFigures(db, '2026-10').sales).toBe(0)
 
-    // Give the copy on S-001 a cost of $5.00: that sale becomes profit, the rest stay proceeds.
-    const s001 = rows.find((row) => row.sale.code === 'S-001')!
+    // Give the copy on S-001 a cost of $5.00: that copy becomes profit, the rest stay proceeds.
+    const s001 = saleRows(db, catalogue).find((row) => row.sale.code === 'S-001')!
     const costed: Db = { ...db, copies: db.copies.map((copy) => (copy.id === s001.copies[0].id ? { ...copy, cost_cents: 500 } : copy)) }
-    const after = monthFigures(saleRows(costed, buildCatalogue(costed)), '2026-11')
+    const after = monthFigures(costed, '2026-11')
     expect(after.net).toBe(38151)
-    expect(after.salesWithCost).toBe(1)
+    expect(after.copiesWithCost).toBe(1)
+    expect(after.copiesWithoutCost).toBe(13)
     expect(after.profitKnown).toBe(s001.net - 500)
     expect(after.proceedsUnknown).toBe(38151 - s001.net)
+    expect(after.bottomLine).toBe(38151 - 500)
 
     // A refunded sale counts for nothing.
     const refunded: Db = { ...db, sales: db.sales.map((sale) => (sale.code === 'S-001' ? { ...sale, status: 'refunded' } : sale)) }
-    expect(monthFigures(saleRows(refunded, buildCatalogue(refunded)), '2026-11').net).toBe(38151 - s001.net)
+    expect(monthFigures(refunded, '2026-11').net).toBe(38151 - s001.net)
+    expect(monthFigures(refunded, '2026-11').sales).toBe(12)
+
+    // The month card and the sales log come from the same lines, so they always agree.
+    const rows = saleRows(costed, buildCatalogue(costed)).filter((row) => row.sale.status !== 'refunded' && row.sale.sold_on?.startsWith('2026-11'))
+    expect(rows.reduce((sum, row) => sum + row.net, 0)).toBe(after.net)
+    expect(rows.reduce((sum, row) => sum + (row.profitKnown ?? 0), 0)).toBe(after.profitKnown)
+    expect(rows.reduce((sum, row) => sum + row.copiesWithCost, 0)).toBe(after.copiesWithCost)
+  })
+
+  it('a sale of two copies with only one cost known shows the profit on that one copy', () => {
+    const before = saleRows(db, catalogue).find((row) => row.sale.code === 'S-003')!
+    expect(before.copies).toHaveLength(2)
+    expect([before.profit, before.profitKnown, before.copiesWithCost]).toEqual([null, null, 0])
+    // The net is shared between the two copies; the first (by code) takes the odd cent.
+    const shares = [Math.ceil(before.net / 2), Math.floor(before.net / 2)]
+    const [first, second] = [...before.copies].sort((a, b) => a.code!.localeCompare(b.code!, 'en', { numeric: true }))
+
+    // One cost entered: no whole-sale profit, but the profit on that copy is known.
+    const one: Db = { ...db, copies: db.copies.map((copy) => (copy.id === second.id ? { ...copy, cost_cents: 500 } : copy)) }
+    const half = saleRows(one, buildCatalogue(one)).find((row) => row.sale.code === 'S-003')!
+    expect(half.profit).toBeNull()
+    expect(half.profitKnown).toBe(shares[1] - 500)
+    expect(half.copiesWithCost).toBe(1)
+
+    // Both entered: the whole sale's profit is its net minus both costs.
+    const both: Db = { ...db, copies: db.copies.map((copy) => (copy.id === first.id ? { ...copy, cost_cents: 700 } : copy.id === second.id ? { ...copy, cost_cents: 500 } : copy)) }
+    const whole = saleRows(both, buildCatalogue(both)).find((row) => row.sale.code === 'S-003')!
+    expect(whole.profit).toBe(before.net - 1200)
+    expect(whole.profitKnown).toBe(before.net - 1200)
+    expect(whole.copiesWithCost).toBe(2)
+
+    // Refunded: no profit of any kind.
+    const refunded: Db = { ...both, sales: both.sales.map((sale) => (sale.code === 'S-003' ? { ...sale, status: 'refunded' } : sale)) }
+    const gone = saleRows(refunded, buildCatalogue(refunded)).find((row) => row.sale.code === 'S-003')!
+    expect([gone.profit, gone.profitKnown, gone.copiesWithCost]).toEqual([null, null, 0])
+    expect(gone.net).toBe(before.net)
   })
 
   it('finds what the home screen should remind him of', () => {

@@ -130,6 +130,46 @@ export function splitEvenly(total: Cents, parts: number): Cents[] {
 }
 
 /**
+ * Shares a total in proportion to a list of weights, so the parts add up to the total
+ * exactly: a sale's net across its copies in proportion to each copy's share of the price.
+ *
+ *   allocate(1000, [3, 1]) -> [750, 250]      allocate(100, [1, 1, 1]) -> [34, 33, 33]
+ *
+ * Each part is its exact share rounded down, then the cents left over go one each to the
+ * parts that lost the most by rounding down (the earlier part wins a tie), so no part is
+ * ever a whole cent away from its true share. A part with no weight gets nothing. When
+ * every weight is zero there is no proportion to follow, so the total is shared evenly.
+ * A negative total is shared as the mirror image of the positive one.
+ *
+ * Weights are whole numbers that are not negative (cents, usually). Works for any size of
+ * amount: the multiplication is done with exact big whole numbers.
+ */
+export function allocate(total: Cents, weights: number[]): Cents[] {
+  assertCents(total)
+  if (weights.length === 0) throw new Error('Must share across at least one part')
+  for (const weight of weights) {
+    if (!Number.isSafeInteger(weight) || weight < 0) throw new Error(`A weight must be a whole number that is not negative, got ${weight}`)
+  }
+  const weightSum = weights.reduce((sum, weight) => sum + BigInt(weight), 0n)
+  if (weightSum === 0n) return splitEvenly(total, weights.length)
+
+  const sign = total < 0 ? -1 : 1
+  const abs = BigInt(Math.abs(total))
+  const parts = weights.map((weight, index) => {
+    const product = abs * BigInt(weight)
+    return { index, cents: Number(product / weightSum), lost: product % weightSum }
+  })
+  let left = Math.abs(total) - parts.reduce((sum, part) => sum + part.cents, 0)
+  // Largest loss first; between equal losses, the earlier part.
+  for (const part of [...parts].sort((a, b) => (a.lost === b.lost ? a.index - b.index : a.lost > b.lost ? -1 : 1))) {
+    if (left === 0) break
+    part.cents += 1
+    left -= 1
+  }
+  return parts.map((part) => withSign(sign, part.cents))
+}
+
+/**
  * Works out a percentage of an amount, rounded to the nearest cent (halves round up).
  * The rate is given in hundredths of a percent so it stays a whole number: 13.6% -> 1360.
  */

@@ -88,7 +88,7 @@ function Dashboard({ today }: { today: string }) {
   const month = today.slice(0, 7)
   const rows = useMemo(() => saleRows(db, catalogue), [db, catalogue])
   const home = useMemo(() => homeReminders(db, catalogue, rows, today), [db, catalogue, rows, today])
-  const figures = useMemo(() => monthFigures(rows, month), [rows, month])
+  const figures = useMemo(() => monthFigures(db, month), [db, month])
   const listingsToReview = catalogue.listings.filter((view) => view.listing.needs_review && view.listing.status === 'live').length
 
   return (
@@ -382,6 +382,12 @@ function TaskCard({ item }: { item: OpenTask }) {
 /* ---------- 3. This month's money: the one dark card ---------- */
 
 function MonthCard({ name, month }: { name: string; month: MonthFigures }) {
+  const copies = (count: number) => `${count} ${count === 1 ? 'copy' : 'copies'}`
+  // What the "cost unknown" money came from: copies with no cost entered, and sales with no copy recorded.
+  const unknownFrom = [
+    month.copiesWithoutCost > 0 ? `${copies(month.copiesWithoutCost)} with no cost entered` : null,
+    month.salesWithoutCopy > 0 ? `${month.salesWithoutCopy} ${month.salesWithoutCopy === 1 ? 'sale' : 'sales'} with no copy recorded` : null,
+  ].filter((part) => part !== null)
   return (
     <section className="rounded-2xl bg-hero px-5 pb-1 pt-5 text-hero-ink lift-card">
       <h2 className="text-xs font-semibold uppercase tracking-[0.06em] text-hero-ink-2">{name} so far</h2>
@@ -395,21 +401,25 @@ function MonthCard({ name, month }: { name: string; month: MonthFigures }) {
         </div>
         <div className="min-w-0 flex-1 basis-32">
           <dt className="text-sm text-hero-ink-2">Profit</dt>
-          <dd className="flex min-h-[2.375rem] items-end text-title tabular-nums">{month.salesWithCost > 0 ? formatCents(month.profitKnown) : 'Cost unknown'}</dd>
-          <dd className="text-sm text-hero-ink-2">
-            {month.salesWithCost > 0 ? `on ${month.salesWithCost} ${month.salesWithCost === 1 ? 'sale' : 'sales'} with a cost entered` : 'no sold copy has a cost entered'}
-          </dd>
+          <dd className="flex min-h-[2.375rem] items-end text-title tabular-nums">{month.copiesWithCost > 0 ? formatCents(month.profitKnown) : 'Cost unknown'}</dd>
+          <dd className="text-sm text-hero-ink-2">{month.copiesWithCost > 0 ? `on ${copies(month.copiesWithCost)} with a cost entered` : 'no sold copy has a cost entered'}</dd>
         </div>
       </dl>
-      {month.salesWithoutCost > 0 && month.salesWithCost > 0 ? (
+      {unknownFrom.length > 0 && month.copiesWithCost > 0 ? (
         <p className="mt-3 text-sm text-hero-ink-2">
-          Another {formatCents(month.proceedsUnknown)} came from {month.salesWithoutCost} {month.salesWithoutCost === 1 ? 'sale' : 'sales'} where the cost is unknown: proceeds, not profit.
+          Another {formatCents(month.proceedsUnknown)} came from {unknownFrom.join(' and ')}: proceeds, not profit.
         </p>
       ) : null}
-      <Link to="/sales" className="mt-3 flex min-h-12 items-center justify-between gap-3 border-t border-hero-ink-2/25 font-semibold text-hero-ink active:opacity-70">
-        All sales
-        <IconChevronRight size={20} />
-      </Link>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-x-6 border-t border-hero-ink-2/25">
+        <Link to="/sales" className="flex min-h-12 items-center gap-1 font-semibold text-hero-ink active:opacity-70">
+          All sales
+          <IconChevronRight size={20} />
+        </Link>
+        <Link to="/money" className="flex min-h-12 items-center gap-1 font-semibold text-hero-ink active:opacity-70">
+          Money dashboard
+          <IconChevronRight size={20} />
+        </Link>
+      </div>
     </section>
   )
 }
