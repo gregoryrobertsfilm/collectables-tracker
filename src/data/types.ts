@@ -135,7 +135,11 @@ export type Sale = {
   needs_review: boolean
 }
 
-export type SaleCopy = { sale_id: string; copy_id: string }
+/**
+ * A copy sold on a sale. `price_cents` is this copy's share of the sale price when he split
+ * it by hand; blank (or missing, in data that never had it) means an even split.
+ */
+export type SaleCopy = { sale_id: string; copy_id: string; price_cents?: number | null }
 
 /**
  * A picture of a figure. The files are in the private "photos" storage bucket; `path` is

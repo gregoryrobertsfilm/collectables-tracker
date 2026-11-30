@@ -1,4 +1,4 @@
-import { BUCKETS, type Bucket, type Copy, type Db, type Sale, type SaleCopy } from '../../data/types'
+import { BUCKETS, type Bucket, type Copy, type Db, type Sale } from '../../data/types'
 import { allocate, profit, saleNet, splitEvenly, sumCents, type Cents } from '../money'
 
 /**
@@ -186,12 +186,6 @@ export type SaleLine = {
   profit: Cents | null
 }
 
-/**
- * A row of sale_copies. A later step stores a hand-typed share of the sale price on it
- * (`price_cents`); until then the column does not exist and the price is split evenly.
- */
-type SaleCopyRow = SaleCopy & { price_cents?: number | null }
-
 /** Net for a sale = sale price + shipping the buyer paid - platform fee - label cost - any other cost. */
 export function netOf(sale: Sale): Cents {
   return saleNet({
@@ -204,7 +198,7 @@ export function netOf(sale: Sale): Cents {
 }
 
 /** By code the way a person reads it (C-9 before C-10), copies with no code last, then by id. */
-function byCodeThenId(a: Copy, b: Copy): number {
+export function byCodeThenId(a: Pick<Copy, 'id' | 'code'>, b: Pick<Copy, 'id' | 'code'>): number {
   if (a.code !== b.code) {
     if (a.code === null) return 1
     if (b.code === null) return -1
@@ -219,7 +213,7 @@ function byCodeThenId(a: Copy, b: Copy): number {
  * one (if they do not add up to the sale price they are used as proportions, so the shares
  * always add up to the price); otherwise an even split, the first copies taking the odd cents.
  */
-function priceShares(salePrice: Cents, stored: Array<number | null | undefined>): Cents[] {
+export function priceShares(salePrice: Cents, stored: Array<number | null | undefined>): Cents[] {
   const typed = stored.every((cents) => typeof cents === 'number' && Number.isSafeInteger(cents) && cents >= 0)
   if (!typed) return splitEvenly(salePrice, stored.length)
   const shares = stored as number[]
@@ -241,7 +235,7 @@ export function saleLines(db: Db): SaleLine[] {
   const copyById = new Map(db.copies.map((copy) => [copy.id, copy]))
   const brandOfRelease = new Map(db.releases.map((release) => [release.id, release.brand_id]))
   const soldBySale = new Map<string, Array<{ copy: Copy; stored: number | null | undefined }>>()
-  for (const row of db.saleCopies as SaleCopyRow[]) {
+  for (const row of db.saleCopies) {
     const copy = copyById.get(row.copy_id)
     if (!copy) continue
     const list = soldBySale.get(row.sale_id) ?? []

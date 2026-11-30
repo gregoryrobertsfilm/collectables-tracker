@@ -6,8 +6,9 @@ import type { SyncPayload } from '../lib/import/sync'
 import { computeStats, type Stats } from '../lib/inventory/stats'
 import { preparePicture } from '../lib/photos/resize'
 import { PHOTO_BUCKET, rememberLocalPicture } from '../lib/photos/urls'
+import type { SaleShare } from '../lib/sales/split'
 import { supabase } from '../lib/supabase'
-import { COPY_COLUMNS, DataError, EXPENSE_COLUMNS, FIGURE_COLUMNS, friendlyDataError, LISTING_COLUMNS, loadAll, PHOTO_COLUMNS, PLATFORM_COLUMNS, RELEASE_COLUMNS, SALE_COLUMNS, snapshotFromDb } from './inventory'
+import { COPY_COLUMNS, DataError, EXPENSE_COLUMNS, FIGURE_COLUMNS, friendlyDataError, LISTING_COLUMNS, loadAll, PHOTO_COLUMNS, PLATFORM_COLUMNS, RELEASE_COLUMNS, SALE_COLUMNS, SALE_COPY_COLUMNS, snapshotFromDb } from './inventory'
 import {
   EMPTY_DB,
   type AppSettings,
@@ -145,6 +146,8 @@ export type NewSale = Omit<SaleFields, 'needs_review' | 'status'> & {
   take_down_listing_ids: string[]
   /** Today's date here (YYYY-MM-DD), used to date a listing that this sale closes when the sale has no date. */
   today: string
+  /** The sale price split across the copies by hand: one share per copy, adding up to the price. Left out = an even split. */
+  price_shares?: SaleShare[] | null
 }
 
 export type SalePatch = Partial<SaleFields>
@@ -217,6 +220,8 @@ export type Actions = {
   recordSale: (input: NewSale) => Promise<string>
   /** Changes a sale. Only the fields given are written. */
   updateSale: (id: string, patch: SalePatch) => Promise<void>
+  /** Stores how a sale's price is split across its copies (one share per copy, adding up to the price). An empty list goes back to an even split. */
+  setSaleSplit: (id: string, shares: SaleShare[]) => Promise<void>
   /** Reverses a sale: it stays in the log as refunded and its copies go back in stock. */
   refundSale: (id: string) => Promise<void>
   /** Ticks a take-down task off: 'ended' = the listing was taken down, 'kept' = it stays up for another copy. */
@@ -730,7 +735,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
             latest.current.sales.map((sale) => sale.code),
             1,
           )[0]
-          return client().rpc('record_sale', { payload: { ...input, code } })
+          const { price_shares: shares, ...sale } = input
+          // With a split, the sale and its split are saved in one step: both or neither.
+          return shares && shares.length > 0
+            ? client().rpc('record_sale_split', { payload: { ...sale, code }, shares })
+            : client().rpc('record_sale', { payload: { ...sale, code } })
         })
         await reloadAfterWrite()
         return id
@@ -750,6 +759,19 @@ export function DataProvider({ children }: { children: ReactNode }) {
           if (readProblem || !data) throw new Error('read failed')
           const row = data as unknown as Sale
           setDb((current) => ({ ...current, sales: current.sales.map((sale) => (sale.id === id ? row : sale)) }))
+        } catch {
+          await reloadAfterWrite()
+        }
+      },
+
+      async setSaleSplit(id, shares) {
+        const { error: problem } = await client().rpc('set_sale_split', { sale: id, shares })
+        if (problem) fail(problem)
+        try {
+          const { data, error: readProblem } = await client().from('sale_copies').select(SALE_COPY_COLUMNS).eq('sale_id', id)
+          if (readProblem || !data) throw new Error('read failed')
+          const rows = data as unknown as Db['saleCopies']
+          setDb((current) => ({ ...current, saleCopies: [...current.saleCopies.filter((row) => row.sale_id !== id), ...rows] }))
         } catch {
           await reloadAfterWrite()
         }
