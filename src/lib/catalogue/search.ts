@@ -4,7 +4,8 @@ import { entryTags, type Entry } from './build'
  * Search that forgives typos.
  *
  * The words typed are matched against a figure's name, the other names Greg uses for it,
- * its release name, its license, its tags and its IDs. EVERY word typed must be found
+ * its release name, its license, its tags, its IDs, and who signed or authenticated a
+ * signed copy of it. EVERY word typed must be found
  * somewhere (so "draco chase" finds the Draco Malfoy Chase, not every Chase).
  * A word counts as found when it is the start of a word, sits inside a word, or is a
  * near miss: one wrong, missing, extra or swapped letter (two for long words).
@@ -95,6 +96,8 @@ function fieldsOf(entry: Entry): Field[] {
     { words: words(entry.release.name), weight: 3 },
     { words: words(entry.release.license ?? ''), weight: 3 },
     { words: words(entryTags(entry).join(' ')), weight: 3 },
+    // Signed copies: who signed and who authenticated ("thornton", "jsa").
+    { words: words(entry.copies.flatMap((c) => (c.signature ? [c.signature.signed_by, c.signature.authenticated_by ?? ''] : [])).join(' ')), weight: 3 },
     { words: words([entry.variant ?? '', entry.release.exclusive ?? '', entry.brand].join(' ')), weight: 2 },
     { words: words([entry.figure?.code ?? '', entry.release.code ?? '', ...entry.copies.map((c) => c.copy.code ?? '')].join(' ')), weight: 1 },
     { words: words(entry.figure?.how_to_tell ?? ''), weight: 1 },
@@ -116,6 +119,7 @@ function automaticTagWords(entry: Entry): string {
     if (view.copy.boxed === false) out.push('loose')
     if (view.copy.boxed !== false && view.copy.has_sleeve === false) out.push('no sleeve nosleeve')
     if (view.copy.status === 'incoming') out.push('incoming on its way')
+    if (view.signature) out.push('signed autographed autograph')
   }
   for (const platform of Object.keys(entry.listedByPlatform)) out.push(platform, 'listed')
   if (entry.notListed > 0) out.push('unlisted not listed')

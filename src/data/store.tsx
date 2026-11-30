@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { buildCatalogue, type Catalogue } from '../lib/catalogue/build'
 import { nextCodes } from '../lib/codes'
+import type { Links } from '../lib/import/links'
 import type { SyncPayload } from '../lib/import/sync'
 import { computeStats, type Stats } from '../lib/inventory/stats'
 import { preparePicture } from '../lib/photos/resize'
@@ -10,14 +11,20 @@ import type { SaleShare } from '../lib/sales/split'
 import { supabase } from '../lib/supabase'
 import {
   COPY_COLUMNS,
+  countLinks,
   DataError,
   earlierNameOf,
   earlierNameTaken,
   EXPENSE_COLUMNS,
   FIGURE_COLUMNS,
+  figureChange,
   forgetStorageAlias,
   friendlyDataError,
+  GONE,
+  HUNT_COLUMNS,
+  huntRow,
   isNamed,
+  linksInPlace,
   LISTING_COLUMNS,
   LISTING_TEMPLATE_COLUMNS,
   LISTING_TEXT_COLUMNS,
@@ -32,7 +39,9 @@ import {
   RELEASE_COLUMNS,
   SALE_COLUMNS,
   SALE_COPY_COLUMNS,
-  sendSync,
+  saveNewRelease,
+  saveSignature,
+  sendLinkedSync,
   snapshotFromDb,
   STORAGE_ALIAS_COLUMNS,
   VARIANT_COLUMNS,
@@ -43,10 +52,12 @@ import {
   type AppSettings,
   type Bucket,
   type Copy,
+  type CopySignature,
   type CopyStatus,
   type Db,
   type Expense,
   type Figure,
+  type HuntItem,
   type Listing,
   type ListingCopy,
   type ListingFigure,
@@ -85,11 +96,18 @@ export type CopyPatch = Partial<
   Pick<Copy, 'figure_id' | 'bucket' | 'storage_location_id' | 'boxed' | 'has_sleeve' | 'has_coa' | 'in_protector' | 'flaw' | 'condition_note' | 'cost_cents' | 'status'>
 >
 
+/** The fields of a figure that only a figure on its own (a Pop) uses. */
+export type StandaloneFigureFields = Pick<Figure, 'label' | 'box_number' | 'pop_line' | 'product_type' | 'special_feature' | 'stickers' | 'sticker_info'>
+
+/**
+ * A change to a figure: only the fields given are written. A data-file sync puts the file's
+ * name, variant, label and box details back on a figure that came from a file.
+ */
 export type FigurePatch = Partial<
-  Pick<Figure, 'est_value_cents' | 'est_value_checked_on' | 'target_price_cents' | 'floor_price_cents' | 'other_names' | 'how_to_tell' | 'notes'>
+  Pick<Figure, 'name' | 'variant' | 'est_value_cents' | 'est_value_checked_on' | 'target_price_cents' | 'floor_price_cents' | 'other_names' | 'how_to_tell' | 'notes'> & StandaloneFigureFields
 >
 
-export type ReleasePatch = Partial<Pick<Release, 'name' | 'license' | 'edition_size' | 'exclusive' | 'barcode' | 'url' | 'notes'>>
+export type ReleasePatch = Partial<Pick<Release, 'name' | 'license' | 'edition_size' | 'exclusive' | 'barcode' | 'box_number' | 'url' | 'notes'>>
 
 export type NewCopies = {
   release_id: string
@@ -117,7 +135,15 @@ export type NewRelease = {
   barcode: string | null
   box_number: string | null
   url: string | null
-  figures: Array<{ name: string; variant: string }>
+  /** True for a figure on its own (a Pop): the release is only the container of its one figure. Left out = a Hero and Chase release. */
+  standalone?: boolean
+  /**
+   * The release's id, made up once by the form (as for an expense), so saving twice (a retry on a weak
+   * signal) adds it only once. Each figure carries one of its own for the same reason.
+   */
+  new_id?: string
+  /** Each figure may carry the fields a figure on its own uses (its label, box number, Pop line and so on). */
+  figures: Array<{ name: string; variant: string; new_id?: string } & Partial<StandaloneFigureFields>>
 }
 
 /** A listing as the listing form hands it over. Amounts are whole cents; dates are YYYY-MM-DD or null. */
@@ -244,6 +270,12 @@ export type ListingTextPatch = Partial<
   prices?: Array<{ platform_id: string; price_cents?: number | null; floor_cents?: number | null }>
 }
 
+/** What is recorded about a signed copy. */
+export type SignatureFields = Pick<CopySignature, 'signed_by' | 'authenticated_by' | 'signed_count'>
+
+/** Everything about a hunt list item that can be typed. Prices are whole cents; a blank is null, never zero. */
+export type HuntFields = Pick<HuntItem, 'name' | 'brand_id' | 'figure_id' | 'target_price_cents' | 'max_price_cents' | 'notes' | 'found_on'>
+
 export type ListingTemplateFields = Pick<ListingTemplate, 'ebay_title' | 'ebay_description' | 'vinted_title' | 'vinted_description'>
 
 export type PackagePresetFields = Pick<PackagePreset, 'name' | 'weight_oz' | 'length_in' | 'width_in' | 'height_in'>
@@ -268,8 +300,20 @@ export type Actions = {
   /**
    * Makes the app match a data file, by ID, in one all-or-nothing step. Returns what the database changed.
    * Refused, with the data read again, when the sync was worked out before this device heard of a renamed storage place.
+   *
+   * `links`: records added by hand that are the same real things as records in the file. They take the
+   * file's IDs first, in the same step, so the sync updates them instead of adding them a second time.
+   * The payload must have been worked out as if the links were already in place (`applyLinks`).
+   * Left out or empty: a plain sync. If the database cannot link yet, this fails; it never syncs without the links.
    */
-  syncFromFile: (payload: SyncPayload) => Promise<Record<string, number>>
+  syncFromFile: (payload: SyncPayload, links?: Links | null) => Promise<Record<string, number>>
+  /**
+   * Reads everything from the database again and hands back the data just read. Unlike `reload` it FAILS
+   * (throws) when the read fails, so the caller knows it is not looking at the latest. For the sync screen:
+   * a sync is worked out from the data this device holds, matches by ID and cannot be undone, so it must be
+   * worked out from what the database holds now, not from what was read minutes or hours ago.
+   */
+  readAgain: () => Promise<Db>
   /** Marks copies sold: the sale, the copies, the listing's quantity and any take-down tasks, in one step. */
   recordSale: (input: NewSale) => Promise<string>
   /** Changes a sale. Only the fields given are written. */
@@ -298,8 +342,23 @@ export type Actions = {
   /** Removes a copy that was added by mistake. Refused by the database if it has ever been sold or put on a listing. */
   deleteCopy: (id: string) => Promise<void>
   addCopies: (input: NewCopies) => Promise<Copy[]>
-  updateFigure: (id: string, patch: FigurePatch) => Promise<void>
+  /**
+   * Records who signed a copy, who authenticated it and how many were signed, or changes that. null removes the record (the copy is not signed).
+   * `changed` names the boxes he changed. Given, only those are written to a record that is already there, so a phone
+   * that has not caught up cannot undo a change made on the computer. Left out, everything on the form is written.
+   */
+  saveCopySignature: (copyId: string, fields: SignatureFields | null, changed?: Array<keyof SignatureFields>) => Promise<void>
+  /**
+   * Changes a figure. Only the fields given are written. A name or a variant cannot be made blank.
+   * Gives back the figure as the database saved it (null when there was nothing to send), so the
+   * Details form can make a Pop's label follow the row as it really is, not as this device remembered it.
+   */
+  updateFigure: (id: string, patch: FigurePatch) => Promise<Figure | null>
   updateRelease: (id: string, patch: ReleasePatch) => Promise<void>
+  /**
+   * Adds a release with its figures: a Hero and Chase release, or (with `standalone`) one figure on its own, such as a Pop.
+   * With `new_id` on the release and on each figure (made up once by the form), saving twice adds them only once.
+   */
   addRelease: (input: NewRelease) => Promise<{ release: Release; figures: Figure[] }>
   /** Adds a missing Hero or Chase to a release that already exists. */
   addFigure: (releaseId: string, name: string, variant: string) => Promise<Figure>
@@ -335,6 +394,11 @@ export type Actions = {
   renamePlatform: (id: string, name: string) => Promise<void>
   /** Removes a selling site that has no listings and no sales (never eBay or Vinted). */
   deletePlatform: (id: string) => Promise<void>
+  /** Adds a figure to the hunt list. new_id is made up once by the form, so saving twice (a retry on a weak signal) adds it only once. */
+  addHuntItem: (input: HuntFields & { new_id: string }) => Promise<HuntItem>
+  /** Changes a hunt list item. Only the fields given are written ("Got it" sends only the day it was found). */
+  updateHuntItem: (id: string, patch: Partial<HuntFields>) => Promise<void>
+  deleteHuntItem: (id: string) => Promise<void>
 }
 
 export type DataState = {
@@ -375,9 +439,6 @@ function client(): SupabaseClient {
   if (!supabase) throw new DataError('The app is not connected to its database.', null)
   return supabase
 }
-
-/** "Gone" means another device removed or changed the record since this one last looked. */
-const GONE = 'That record has changed or been removed on another device. The app has refreshed; please look again.'
 
 /** A name as it is stored: ends trimmed, runs of spaces made one. */
 const cleanName = (raw: string) => raw.trim().replace(/\s+/g, ' ')
@@ -735,6 +796,12 @@ export function DataProvider({ children }: { children: ReactNode }) {
       putSavedFilters(await rewriteSavedFilters(client(), latest.current.savedFilters, (query) => renameInSavedQuery(query, group, oldName, newName), { readFirst: true }))
     }
 
+    /** The figure or the brand a hunt list item points at was removed on the other device. */
+    async function huntLinkGone(problem: DbError): Promise<never> {
+      await refresh().catch(() => {})
+      throw new DataError('The figure or brand this was linked to is no longer in the app. The app has refreshed; please look again.', problem)
+    }
+
     return {
       async createPurchase(input) {
         checkPurchase(input.total_cents, input.copies, input.new_copies)
@@ -907,10 +974,24 @@ export function DataProvider({ children }: { children: ReactNode }) {
         }))
       },
 
-      async syncFromFile(payload) {
-        // Refused when it was worked out before this device heard of a renamed storage place: the data
-        // is then read again, so the sync screen shows the plan afresh and the next tap sends the right one.
-        const counts = await sendSync(client(), payload, refresh)
+      async readAgain() {
+        await refresh()
+        return latest.current
+      },
+
+      async syncFromFile(payload, links) {
+        // Refused when it was worked out before this device heard of a renamed storage place, or when a
+        // record chosen to be linked has changed: the data is then read again, so the sync screen shows
+        // the plan afresh and the next tap sends the right one. With no links this is the plain sync.
+        let counts: Record<string, number>
+        try {
+          counts = await sendLinkedSync(client(), links, payload, refresh, (sent) => linksInPlace(latest.current, sent))
+        } catch (problem) {
+          // No answer at all while linking (the connection dropped): it may have gone through. Read again,
+          // so the list of links on the sync screen shows what is true before he tries once more.
+          if (countLinks(links) > 0 && noAnswer(problem)) await refresh().catch(() => {})
+          throw problem
+        }
         await reloadAfterWrite()
         return counts
       },
@@ -1103,6 +1184,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
           copies: current.copies.filter((copy) => copy.id !== id),
           copyTags: current.copyTags.filter((row) => row.copy_id !== id),
           purchaseCopies: current.purchaseCopies.filter((row) => row.copy_id !== id),
+          // Its signature record goes with it, as it does in the database.
+          copySignatures: current.copySignatures.filter((row) => row.copy_id !== id),
         }))
       },
 
@@ -1125,9 +1208,26 @@ export function DataProvider({ children }: { children: ReactNode }) {
         return saved
       },
 
+      async saveCopySignature(copyId, fields, changed) {
+        const forget = () => setDb((current) => ({ ...current, copySignatures: current.copySignatures.filter((row) => row.copy_id !== copyId) }))
+        if (fields === null) {
+          // Not signed: the record is removed. Already gone (a second tap, or the other device) is not an error.
+          const { error: problem } = await client().from('copy_signatures').delete().eq('copy_id', copyId)
+          if (problem) fail(problem)
+          forget()
+          return
+        }
+        // Only what he changed is written to a record that is already there; a new one takes the whole form.
+        const known = latest.current.copySignatures.some((item) => item.copy_id === copyId)
+        const signature = await saveSignature(client(), copyId, fields, { changed, known, reread: refresh })
+        if (signature) setDb((current) => ({ ...current, copySignatures: [...current.copySignatures.filter((item) => item.copy_id !== copyId), signature] }))
+      },
+
       async updateFigure(id, patch) {
-        if (Object.keys(patch).length === 0) return
-        const { data, error: problem } = await client().from('figures').update(patch).eq('id', id).select(FIGURE_COLUMNS).maybeSingle()
+        if (Object.keys(patch).length === 0) return null
+        // A name or a variant cannot be made blank; the fields of a figure on its own are tidied.
+        const change = figureChange(patch)
+        const { data, error: problem } = await client().from('figures').update(change).eq('id', id).select(FIGURE_COLUMNS).maybeSingle()
         if (problem) fail(problem)
         if (!data) {
           await refresh().catch(() => {})
@@ -1135,6 +1235,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         }
         const saved = data as Figure
         setDb((current) => ({ ...current, figures: current.figures.map((figure) => (figure.id === id ? saved : figure)) }))
+        return saved
       },
 
       async updateRelease(id, patch) {
@@ -1151,34 +1252,10 @@ export function DataProvider({ children }: { children: ReactNode }) {
       },
 
       async addRelease(input) {
-        const name = input.name.trim()
-        if (!name) throw new DataError('The release needs a name.', null)
-        const figureInputs = input.figures.map((f) => ({ name: f.name.trim(), variant: f.variant.trim() })).filter((f) => f.name && f.variant)
-        if (figureInputs.length === 0) throw new DataError('Add at least one figure (a Hero or a Chase) to the release.', null)
-        const { figures: _figures, ...releaseFields } = input
-        const release = await withFreshCodes<Release>(() => {
-          const code = nextCodes('AR', 3, latest.current.releases.map((r) => r.code), 1)[0]
-          return client()
-            .from('releases')
-            .insert({ ...releaseFields, name, code })
-            .select(RELEASE_COLUMNS)
-            .single()
-        })
-        let figures: Figure[]
-        try {
-          figures = await withFreshCodes<Figure[]>(() => {
-            const codes = nextCodes('AF', 3, latest.current.figures.map((f) => f.code), figureInputs.length)
-            const rows = figureInputs.map((f, i) => ({ release_id: release.id, code: codes[i], name: f.name, variant: f.variant }))
-            return client().from('figures').insert(rows).select(FIGURE_COLUMNS)
-          })
-        } catch (problem) {
-          // Do not leave a release with no figures behind. If even that fails, keep it in
-          // memory so it is at least visible and its figures can be added from the Add screen.
-          const cleanup = await client().from('releases').delete().eq('id', release.id)
-          if (cleanup.error) setDb((current) => ({ ...current, releases: [...current.releases, release] }))
-          throw problem
-        }
-        setDb((current) => ({ ...current, releases: [...current.releases, release], figures: [...current.figures, ...figures] }))
+        // Saved once however often the button is tapped: see saveNewRelease.
+        const { release, figures } = await saveNewRelease(client(), input, () => latest.current, refresh)
+        // (A read in between may have put them in memory already.)
+        setDb((current) => ({ ...current, releases: putById(current.releases, release), figures: figures.reduce(putById, current.figures) }))
         return { release, figures }
       },
 
@@ -1597,6 +1674,51 @@ export function DataProvider({ children }: { children: ReactNode }) {
           platforms: current.platforms.filter((site) => site.id !== id),
           listingTextPrices: current.listingTextPrices.filter((price) => price.platform_id !== id),
         }))
+      },
+
+      async addHuntItem(input) {
+        const { new_id: newId, ...fields } = input
+        const row = huntRow(fields)
+        let { data, error: problem } = await client()
+          .from('hunt_items')
+          .insert({ id: newId, ...row })
+          .select(HUNT_COLUMNS)
+          .single()
+        if (problem?.code === '23505') {
+          // This item was already saved by an earlier try whose answer never arrived:
+          // store what is on the form now, instead of adding it a second time.
+          ;({ data, error: problem } = await client().from('hunt_items').update(row).eq('id', newId).select(HUNT_COLUMNS).single())
+        }
+        if (problem) {
+          if (problem.code === '23503') await huntLinkGone(problem)
+          fail(problem)
+        }
+        const saved = data as unknown as HuntItem
+        setDb((current) => ({ ...current, huntItems: putById(current.huntItems, saved) }))
+        return saved
+      },
+
+      async updateHuntItem(id, patch) {
+        const change = huntRow(patch)
+        if (Object.keys(change).length === 0) return
+        const { data, error: problem } = await client().from('hunt_items').update(change).eq('id', id).select(HUNT_COLUMNS).maybeSingle()
+        if (problem) {
+          if (problem.code === '23503') await huntLinkGone(problem)
+          fail(problem)
+        }
+        if (!data) {
+          await refresh().catch(() => {})
+          throw new DataError(GONE, null)
+        }
+        const saved = data as unknown as HuntItem
+        setDb((current) => ({ ...current, huntItems: putById(current.huntItems, saved) }))
+      },
+
+      async deleteHuntItem(id) {
+        // Already removed (a second tap, or the other device) is not an error.
+        const { error: problem } = await client().from('hunt_items').delete().eq('id', id)
+        if (problem) fail(problem)
+        setDb((current) => ({ ...current, huntItems: current.huntItems.filter((item) => item.id !== id) }))
       },
     }
   }, [setDb, refresh, putSavedFilters])

@@ -132,5 +132,8 @@ export function dbFromImport(data: ImportData): Db {
     packagePresets: [],
     variants: [],
     storageAliases: [],
+    // Not in a data file either: the hunt list and signed copies are made in the app.
+    huntItems: [],
+    copySignatures: [],
   }
 }

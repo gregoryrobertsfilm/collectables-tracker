@@ -1,9 +1,10 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
-import { IconChart, IconChevronRight, IconDownload, IconGear, IconHeart, IconReceipt, IconSold, IconSync, IconTag } from '../components/icons'
+import { IconChart, IconChevronRight, IconDownload, IconGear, IconHeart, IconReceipt, IconSearch, IconSold, IconSync, IconTag } from '../components/icons'
 import { Card, PageHeader } from '../components/ui'
 import { useData } from '../data/store'
 import { todayIso } from '../lib/form-values'
+import { wantedCount } from '../lib/hunt/hunt'
 import { formatCents } from '../lib/money'
 import { monthFigures, monthName } from '../lib/sales/summary'
 
@@ -25,6 +26,9 @@ export function More() {
   // This month's net received, from the same ledger the Money screen and Home read.
   const month = todayIso().slice(0, 7)
   const money = ready ? `${monthName(month, false)} so far: ${formatCents(monthFigures(db, month).net)} net received` : 'Net received, profit, supplies and stock value'
+  // How many figures he is still looking for.
+  const wanted = ready ? wantedCount(db) : 0
+  const hunting = wanted > 0 ? `${wanted} still wanted` : 'Figures you are looking for, and what you would pay'
   const groups: Array<{ label: string; rows: Row[] }> = [
     {
       label: 'Selling',
@@ -42,7 +46,10 @@ export function More() {
     },
     {
       label: 'Collection',
-      rows: [{ to: '/collections/greg', title: 'Collections', detail: ready ? `Greg’s ${stats.gregs} · Kaitlyn’s ${stats.kaitlyns}` : 'Greg’s and Kaitlyn’s', icon: <IconHeart size={22} /> }],
+      rows: [
+        { to: '/collections/greg', title: 'Collections', detail: ready ? `Greg’s ${stats.gregs} · Kaitlyn’s ${stats.kaitlyns}` : 'Greg’s and Kaitlyn’s', icon: <IconHeart size={22} /> },
+        { to: '/hunt', title: 'Hunt list', detail: hunting, icon: <IconSearch size={22} /> },
+      ],
     },
     {
       label: 'Data',

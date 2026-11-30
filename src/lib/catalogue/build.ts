@@ -1,5 +1,5 @@
 import { groupBy } from '../../data/inventory'
-import type { Bucket, Copy, Db, Figure, Listing, Photo, Release, Sale } from '../../data/types'
+import type { Bucket, Copy, CopySignature, Db, Figure, Listing, Photo, Release, Sale } from '../../data/types'
 import { reserveFigure } from '../inventory/stats'
 import { saleNet, type Cents } from '../money'
 
@@ -14,6 +14,8 @@ export type CopyView = {
   storage: string | null
   /** Custom tags on this particular copy. */
   tags: string[]
+  /** Who signed this copy, who authenticated it and how many were signed. null = not a signed copy. */
+  signature: CopySignature | null
   /** Live listings this exact copy has been attached to. */
   attachedTo: ListingView[]
   /**
@@ -163,10 +165,14 @@ export function buildCatalogue(db: Db): Catalogue {
     salesByFigure.set(figureId, perSale)
   }
 
+  // Signed copies: one row per signed copy.
+  const signatureOfCopy = new Map(db.copySignatures.map((row) => [row.copy_id, row]))
+
   const toView = (copy: Copy): CopyView => ({
     copy,
     storage: copy.storage_location_id === null ? null : (storageName.get(copy.storage_location_id) ?? null),
     tags: (copyTags.get(copy.id) ?? []).filter(Boolean).sort(byText),
+    signature: signatureOfCopy.get(copy.id) ?? null,
     attachedTo: liveByCopy.get(copy.id) ?? [],
     listed: copy.bucket === 'for_sale' && OWNED.has(copy.status) ? 'no' : 'na',
   })

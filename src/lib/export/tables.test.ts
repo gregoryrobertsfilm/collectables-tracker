@@ -237,6 +237,19 @@ const db: Db = {
     { id: 'sa-2', storage_location_id: 'st-2', name: 'Top shelf' },
     { id: 'sa-1', storage_location_id: 'st-2', name: 'Bookcase' },
   ],
+  huntItems: [
+    // Found, and added first: it still comes after the ones he is looking for.
+    { id: 'h-3', name: 'Draco Malfoy (Chase)', brand_id: 'b-tj', figure_id: 'F-002', target_price_cents: 4000, max_price_cents: 6000, notes: null, found_on: '2026-11-28', created_at: '2026-11-01T12:00:00Z' },
+    // Just a name: no brand, no figure, no prices. The name looks like a formula.
+    { id: 'h-2', name: '=Batman "1989", flocked', brand_id: null, figure_id: null, target_price_cents: null, max_price_cents: null, notes: 'Any condition,\nboxed or not', found_on: null, created_at: '2026-11-25T12:00:00Z' },
+    // Linked to a figure he owns two copies of; a target of nothing at all is a real 0.00, the maximum is not set.
+    { id: 'h-1', name: 'Draco Malfoy (Hero)', brand_id: 'b-tj', figure_id: 'F-001', target_price_cents: 0, max_price_cents: null, notes: null, found_on: null, created_at: '2026-11-20T12:00:00Z' },
+  ],
+  copySignatures: [
+    { copy_id: 'FKC-001', signed_by: 'Lin-Manuel Miranda', authenticated_by: 'JSA', signed_count: 250 },
+    // Only the signer is known. The copy has since been sold: the record stays with it.
+    { copy_id: 'C-0002', signed_by: '@tomfelton', authenticated_by: null, signed_count: null },
+  ],
 }
 const catalogue = buildCatalogue(db)
 
@@ -294,6 +307,7 @@ describe('the full export', () => {
       'listing-templates.csv',
       'package-presets.csv',
       'variants.csv',
+      'hunt-list.csv',
     ])
   })
 
@@ -324,6 +338,7 @@ describe('the full export', () => {
       'listing-templates.csv': 2,
       'package-presets.csv': 2,
       'variants.csv': 3,
+      'hunt-list.csv': 3,
     })
   })
 
@@ -379,6 +394,24 @@ describe('the full export', () => {
     })
     expect(rowWhere(copies, 'Code', 'C-0004')).toMatchObject({ Figure: 'Sealed blind box', Release: 'PIX! Bloo', Owner: 'Greg’s collection', 'Stored in': 'Shelf', 'On a live listing': '', 'Figure id': '' })
     expect(rowWhere(copies, 'Code', 'FKC-001')).toMatchObject({ Figure: 'Aaron Burr #02', Brand: 'Funko', Owner: 'Kaitlyn’s collection', 'Box condition': 'Mint', 'To check': 'To check' })
+  })
+
+  it('says who signed a signed copy, and leaves the three cells empty for a copy that is not signed', () => {
+    const copies = read('copies.csv')
+    // The three columns sit together, after the other notes about the copy and before its cost.
+    const at = copies.headers.indexOf('Signed by')
+    expect(copies.headers.slice(at - 1, at + 4)).toEqual(['To check', 'Signed by', 'Authenticated by', 'Number signed', 'Cost paid'])
+    expect(rowWhere(copies, 'Code', 'FKC-001')).toMatchObject({ 'Signed by': 'Lin-Manuel Miranda', 'Authenticated by': 'JSA', 'Number signed': '250' })
+    // Only the signer known: the other two are empty, never 0. A name that looks like a formula is guarded.
+    expect(rowWhere(copies, 'Code', 'C-0002')).toMatchObject({ Status: 'Sold', 'Signed by': "'@tomfelton", 'Authenticated by': '', 'Number signed': '' })
+    for (const code of ['C-0001', 'C-0003', 'C-0004', 'C-0010', 'C-0011']) {
+      expect(rowWhere(copies, 'Code', code)).toMatchObject({ 'Signed by': '', 'Authenticated by': '', 'Number signed': '' })
+    }
+    // A signature whose copy is no longer in the app has no row to sit on, and adds none.
+    const orphaned: Db = { ...db, copySignatures: [...db.copySignatures, { copy_id: 'C-9999', signed_by: 'Nobody', authenticated_by: null, signed_count: 1 }] }
+    const made = named(exportEverything(orphaned, buildCatalogue(orphaned), '2026-11-30'), 'copies.csv')
+    expect(made.rows).toBe(7)
+    expect(made.text).not.toContain('Nobody')
   })
 
   it('leaves an unknown cost blank, never 0', () => {
@@ -607,6 +640,77 @@ describe('the full export', () => {
     ])
   })
 
+  it('lists the hunt list: what is still wanted first, then what was found, with prices in dollars', () => {
+    const hunt = read('hunt-list.csv')
+    expect(hunt.headers).toEqual(['Name', 'Brand', 'Status', 'Target price', 'Most you would pay', 'Notes', 'Found on', 'Figure in the catalogue', 'Copies owned now', 'Added on', 'Figure code', 'Hunt id', 'Figure id', 'Brand id'])
+    // Wanted before found; within each, in the order they were added.
+    expect(hunt.rows.map((row) => [row['Hunt id'], row.Status])).toEqual([
+      ['h-1', 'Wanted'],
+      ['h-2', 'Wanted'],
+      ['h-3', 'Found'],
+    ])
+    // Linked to a catalogue figure: its name, its code and how many copies are owned today. A price of nothing is 0.00; one not set is empty.
+    expect(rowWhere(hunt, 'Hunt id', 'h-1')).toEqual({
+      Name: 'Draco Malfoy (Hero)',
+      Brand: 'Thrilljoy',
+      Status: 'Wanted',
+      'Target price': '0.00',
+      'Most you would pay': '',
+      Notes: '',
+      'Found on': '',
+      'Figure in the catalogue': 'Draco Malfoy (Hero)',
+      'Copies owned now': '2',
+      'Added on': '2026-11-20',
+      'Figure code': 'F-001',
+      'Hunt id': 'h-1',
+      'Figure id': 'F-001',
+      'Brand id': 'b-tj',
+    })
+    // Just a name: nothing to count, so the count is empty, not 0. The name is shown, never run; the note keeps its line break.
+    expect(rowWhere(hunt, 'Hunt id', 'h-2')).toEqual({
+      Name: '\'=Batman "1989", flocked',
+      Brand: '',
+      Status: 'Wanted',
+      'Target price': '',
+      'Most you would pay': '',
+      Notes: 'Any condition,\nboxed or not',
+      'Found on': '',
+      'Figure in the catalogue': '',
+      'Copies owned now': '',
+      'Added on': '2026-11-25',
+      'Figure code': '',
+      'Hunt id': 'h-2',
+      'Figure id': '',
+      'Brand id': '',
+    })
+    // Found: the day, and both prices. He owns no copy of the Chase today (the one he had was sold).
+    expect(rowWhere(hunt, 'Hunt id', 'h-3')).toMatchObject({ Status: 'Found', 'Target price': '40.00', 'Most you would pay': '60.00', 'Found on': '2026-11-28', 'Figure in the catalogue': 'Draco Malfoy (Chase)', 'Copies owned now': '0', 'Added on': '2026-11-01', 'Figure code': 'F-002' })
+    expect(total(hunt, 'Target price')).toBe(4000)
+  })
+
+  it('still lists a hunt list item whose figure or brand is no longer there', () => {
+    const orphaned: Db = { ...db, huntItems: [{ ...db.huntItems[0], id: 'h-gone', figure_id: 'F-999', brand_id: 'b-999', found_on: null }] }
+    const made = exportEverything(orphaned, buildCatalogue(orphaned), '2026-11-30')
+    expect(table(named(made, 'hunt-list.csv')).rows).toEqual([
+      {
+        Name: 'Draco Malfoy (Chase)',
+        Brand: '',
+        Status: 'Wanted',
+        'Target price': '40.00',
+        'Most you would pay': '60.00',
+        Notes: '',
+        'Found on': '',
+        'Figure in the catalogue': '',
+        'Copies owned now': '',
+        'Added on': '2026-11-01',
+        'Figure code': '',
+        'Hunt id': 'h-gone',
+        'Figure id': 'F-999',
+        'Brand id': 'b-999',
+      },
+    ])
+  })
+
   it('still lists a saved text whose figure, release, preset or site is no longer there', () => {
     const orphaned: Db = {
       ...db,
@@ -627,7 +731,7 @@ describe('the full export', () => {
 
   it('still makes every file, headings only, when the app is empty', () => {
     const empty = exportEverything(EMPTY_DB, buildCatalogue(EMPTY_DB), '2026-11-30')
-    expect(empty).toHaveLength(21)
+    expect(empty).toHaveLength(22)
     for (const file of empty.slice(1)) {
       expect(file.rows).toBe(0)
       expect(parseCsv(file.text)).toHaveLength(1)
@@ -648,7 +752,7 @@ describe('the full export', () => {
   })
 
   it('counts what there is to export', () => {
-    expect(exportCounts(db)).toEqual({ releases: 3, figures: 3, copiesOwned: 4, copiesSold: 3, listings: 2, sales: 4, purchases: 1, supplies: 1, pictures: 1 })
+    expect(exportCounts(db)).toEqual({ releases: 3, figures: 3, copiesOwned: 4, copiesSold: 3, listings: 2, sales: 4, purchases: 1, supplies: 1, pictures: 1, hunt: 3 })
   })
 })
 

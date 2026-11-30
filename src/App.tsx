@@ -14,6 +14,8 @@ import { ExpenseForm } from './screens/ExpenseForm'
 import { ExportData } from './screens/ExportData'
 import { FigurePage } from './screens/FigurePage'
 import { Home } from './screens/Home'
+import { Hunt } from './screens/Hunt'
+import { HuntForm } from './screens/HuntForm'
 import { Import } from './screens/Import'
 import { ListingForm } from './screens/ListingForm'
 import { ListingReview } from './screens/ListingReview'
@@ -94,6 +96,9 @@ function AuthGate() {
               <Route path="purchase/:id" element={<Loaded><PurchaseForm /></Loaded>} />
               <Route path="expense/new" element={<Loaded><ExpenseForm /></Loaded>} />
               <Route path="expense/:id" element={<Loaded><ExpenseForm /></Loaded>} />
+              <Route path="hunt" element={<Loaded><Hunt /></Loaded>} />
+              <Route path="hunt/new" element={<Loaded><HuntForm /></Loaded>} />
+              <Route path="hunt/:id" element={<Loaded><HuntForm /></Loaded>} />
               <Route path="money" element={<Loaded><Money /></Loaded>} />
               <Route path="export" element={<Loaded><ExportData /></Loaded>} />
               <Route path="settings" element={<Settings />} />

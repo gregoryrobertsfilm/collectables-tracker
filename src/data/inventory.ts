@@ -1,8 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { nextCodes } from '../lib/codes'
+import type { Links } from '../lib/import/links'
 import type { Snapshot } from '../lib/inventory/stats'
-import { DEFAULT_SETTINGS, type AppSettings, type Db, type ListingText, type PackagePreset } from './types'
+import { plainDate } from '../lib/ledger/ledger'
+import { DEFAULT_SETTINGS, type AppSettings, type CopySignature, type Db, type Figure, type ListingText, type PackagePreset, type Release } from './types'
 // Types only: nothing of the store is loaded here.
-import type { ListingTextPatch, ListingTextTarget } from './store'
+import type { FigurePatch, HuntFields, ListingTextPatch, ListingTextTarget, NewRelease, SignatureFields, StandaloneFigureFields } from './store'
 
 /**
  * Reading from and writing to the database. Screens never talk to Supabase directly;
@@ -36,6 +39,9 @@ export const LISTING_TEMPLATE_COLUMNS = 'id, brand_id, kind, ebay_title, ebay_de
 export const PACKAGE_PRESET_COLUMNS = 'id, name, weight_oz, length_in, width_in, height_in, sort_order'
 export const VARIANT_COLUMNS = 'id, name, sort_order'
 export const STORAGE_ALIAS_COLUMNS = 'id, storage_location_id, name'
+// The hunt list and signed copies (migration 0012).
+export const HUNT_COLUMNS = 'id, name, brand_id, figure_id, target_price_cents, max_price_cents, notes, found_on, created_at'
+export const COPY_SIGNATURE_COLUMNS = 'copy_id, signed_by, authenticated_by, signed_count'
 
 /** A weight or a size as a number. The database may hand a decimal over as text ("9.50"); null stays null (not set). */
 function numberOrNull(value: unknown): number | null {
@@ -76,6 +82,286 @@ export function listingTextPayload(target: ListingTextTarget, patch: ListingText
   return payload
 }
 
+// ---------------------------------------------------------------------------------------
+// What is checked and tidied before a figure, a signature or a hunt list item is saved.
+// Each throws a DataError in plain words; nothing is sent to the database when it does.
+// ---------------------------------------------------------------------------------------
+
+/** A name as it is stored: ends trimmed, runs of spaces made one. */
+const tidyName = (raw: string) => raw.trim().replace(/\s+/g, ' ')
+
+const STANDALONE_FIGURE_KEYS = ['label', 'box_number', 'pop_line', 'product_type', 'special_feature', 'stickers', 'sticker_info'] as const
+
+/**
+ * The fields only a figure on its own (a Pop) uses, tidied: ends trimmed, and nothing but
+ * spaces is "not written" (null), so a cleared label can never leave a figure with a blank
+ * name on screen. Only the fields given are looked at.
+ */
+export function standaloneFigureFields(input: Partial<StandaloneFigureFields>): Partial<StandaloneFigureFields> {
+  const out: Partial<StandaloneFigureFields> = {}
+  for (const key of STANDALONE_FIGURE_KEYS) {
+    const value = input[key]
+    if (value !== undefined) out[key] = value === null ? null : value.trim() || null
+  }
+  return out
+}
+
+/** A change to a figure as it is sent: only the fields given, a name or a variant never blank. */
+export function figureChange(patch: FigurePatch): FigurePatch {
+  const { name, variant, label, box_number, pop_line, product_type, special_feature, stickers, sticker_info, ...rest } = patch
+  const change: FigurePatch = { ...rest, ...standaloneFigureFields({ label, box_number, pop_line, product_type, special_feature, stickers, sticker_info }) }
+  if (name !== undefined) {
+    change.name = name.trim()
+    if (!change.name) throw new DataError('A figure needs a name.', null)
+  }
+  if (variant !== undefined) {
+    change.variant = variant.trim()
+    if (!change.variant) throw new DataError('A figure needs a variant, such as Hero, Chase or Standard.', null)
+  }
+  return change
+}
+
+/**
+ * The figures of a new release as they are saved (the release's id and each figure's ID are
+ * added by the store). A Hero and Chase release gives a name and a variant per figure, as
+ * before; a figure on its own (`standalone`) also carries its label, box number, Pop line
+ * and so on. A figure with no name or no variant is left out; a release must be left with
+ * at least one, and a figure on its own with exactly one.
+ *
+ * A figure's `new_id` (made up once by the form) becomes its `id`, so saving the same form
+ * again never makes the figure a second time. It is kept only when every figure has one:
+ * rows saved together must name the same fields.
+ */
+export function newFigureRows(input: Pick<NewRelease, 'standalone' | 'figures'>): Array<{ id?: string; name: string; variant: string } & Partial<StandaloneFigureFields>> {
+  const named = input.figures.filter((figure) => figure.name.trim() && figure.variant.trim())
+  const withIds = named.length > 0 && named.every((figure) => figure.new_id)
+  const figures = named.map(({ name, variant, new_id, ...more }) => ({ ...(withIds ? { id: new_id } : {}), name: name.trim(), variant: variant.trim(), ...standaloneFigureFields(more) }))
+  if (figures.length === 0) throw new DataError(input.standalone ? 'The figure needs a name.' : 'Add at least one figure (a Hero or a Chase) to the release.', null)
+  // A figure on its own is exactly that: its release is only the container of the one figure.
+  if (input.standalone && figures.length > 1) throw new DataError('A figure on its own cannot hold a second figure. Add the other one as its own figure.', null)
+  // Rows saved together must name the same fields: one a figure leaves out is "not written" (null).
+  const extra = STANDALONE_FIGURE_KEYS.filter((key) => figures.some((figure) => key in figure))
+  return figures.map((figure) => ({ ...figure, ...Object.fromEntries(extra.map((key) => [key, figure[key] ?? null])) }))
+}
+
+/** What is recorded about a signed copy, checked and tidied. */
+export function signatureRow(fields: SignatureFields): SignatureFields {
+  const signedBy = tidyName(fields.signed_by)
+  if (!signedBy) throw new DataError('Type who signed it.', null)
+  const count = fields.signed_count
+  if (count !== null && (!Number.isInteger(count) || count < 1)) throw new DataError('How many were signed should be a whole number above 0, or left blank.', null)
+  return { signed_by: signedBy, authenticated_by: fields.authenticated_by === null ? null : tidyName(fields.authenticated_by) || null, signed_count: count }
+}
+
+/**
+ * What is written when a signature record that is already there is changed: only the
+ * boxes he changed (`changed`), so a phone that has not caught up cannot undo what was
+ * typed on the computer ("Authenticated by" filled in there stays when only "How many
+ * were signed" is changed here). With no `changed` (the copy is being marked as signed for
+ * the first time) everything on the form was typed by him, and all of it is sent.
+ */
+export function signatureChange(fields: SignatureFields, changed?: ReadonlyArray<keyof SignatureFields>): Partial<SignatureFields> {
+  const row = signatureRow(fields)
+  if (!changed) return row
+  const out: Partial<SignatureFields> = {}
+  if (changed.includes('signed_by')) out.signed_by = row.signed_by
+  if (changed.includes('authenticated_by')) out.authenticated_by = row.authenticated_by
+  if (changed.includes('signed_count')) out.signed_count = row.signed_count
+  return out
+}
+
+/** "Gone" means another device removed or changed the record since this one last looked. */
+export const GONE = 'That record has changed or been removed on another device. The app has refreshed; please look again.'
+export const SIGNED_COPY_GONE = 'That copy is no longer in the app. The app has refreshed; please look again.'
+
+type Problem = { code?: string; message?: string }
+
+/**
+ * True when the database turned a new signature away because its copy is not there (or is
+ * not his): "missing" (23503), or the rule that a signature's copy must be the signed-in
+ * user's own (row-level security), which is asked before the database looks for the copy.
+ */
+export const signedCopyMissing = (problem: Problem): boolean => problem.code === '23503' || (problem.code === '42501' && /row-level security/i.test(problem.message ?? ''))
+
+/**
+ * Records who signed a copy, or changes that. Returns the record as the database now holds
+ * it, or null when there was nothing to write (`changed` names no box).
+ *
+ *  - `known`: this device already holds a signature record for the copy. Then only the
+ *    boxes he changed are written (`signatureChange`).
+ *  - Otherwise the record is added. If one turns out to be there already (recorded a moment
+ *    ago on another device, or by an earlier try whose answer never arrived), it is changed
+ *    instead: a copy has one signature record at most, and it is found by the copy.
+ * When the record or the copy has gone, the data is read again (`reread`) and a DataError
+ * says so.
+ */
+export async function saveSignature(
+  client: SupabaseClient,
+  copyId: string,
+  fields: SignatureFields,
+  options: { changed?: ReadonlyArray<keyof SignatureFields>; known: boolean; reread: () => Promise<unknown> },
+): Promise<CopySignature | null> {
+  const row = signatureRow(fields)
+  const change = signatureChange(fields, options.changed)
+  const table = () => client.from('copy_signatures')
+  const update = (values: Partial<SignatureFields>) => table().update(values).eq('copy_id', copyId).select(COPY_SIGNATURE_COLUMNS).maybeSingle()
+  const failed = (problem: Problem): never => {
+    throw new DataError(friendlyDataError(problem), problem)
+  }
+  if (options.known) {
+    if (Object.keys(change).length === 0) return null
+    const { data, error } = await update(change)
+    if (error) failed(error)
+    if (data) return data as unknown as CopySignature
+    // Removed on the other device since this one last looked: recorded afresh, below.
+  }
+  const { data, error } = await table()
+    .insert({ copy_id: copyId, ...row })
+    .select(COPY_SIGNATURE_COLUMNS)
+    .single()
+  if (!error) return data as unknown as CopySignature
+  if (error.code === '23505') {
+    const again = await update(Object.keys(change).length > 0 ? change : row)
+    if (again.error) failed(again.error)
+    if (again.data) return again.data as unknown as CopySignature
+    await options.reread().catch(() => {})
+    throw new DataError(GONE, null)
+  }
+  if (signedCopyMissing(error)) {
+    // The copy itself was removed on the other device.
+    await options.reread().catch(() => {})
+    throw new DataError(SIGNED_COPY_GONE, error)
+  }
+  return failed(error)
+}
+
+/**
+ * Adds a release with its figures (the Add screen: a Hero and Chase release, or a figure on
+ * its own such as a Pop). Returns both as the database now holds them.
+ *
+ * The form makes up the release's id and each figure's id once (`new_id`), so tapping the
+ * button again after "can't reach the database" never makes a second one. The first try may
+ * have reached the database although its answer was lost: a record with that id that is
+ * already there (in `memory()`, which is read again whenever an id or an ID turns out to be
+ * taken, and after a save that got no answer) is brought up to date with what is on the form
+ * now, instead of being added again. A twin made this way would later look like two
+ * hand-made figures to the sync screen, which then links neither.
+ *
+ * Without `new_id` (an older caller) it saves as it always did.
+ */
+export async function saveNewRelease(
+  client: SupabaseClient,
+  input: NewRelease,
+  memory: () => Pick<Db, 'releases' | 'figures'>,
+  reread: () => Promise<unknown>,
+): Promise<{ release: Release; figures: Figure[] }> {
+  const name = input.name.trim()
+  if (!name) throw new DataError(input.standalone ? 'The figure needs a name.' : 'The release needs a name.', null)
+  // The figures as they are saved: a Hero and a Chase by name and variant, or the one figure of a
+  // release on its own with its label, box number and the rest.
+  const figureRows = newFigureRows(input)
+  const { figures: _figures, new_id: releaseId, ...releaseFields } = input
+  const releaseRow = { ...releaseFields, name }
+
+  type Result = { data: unknown; error: Problem | null }
+  /** Runs a save that uses "next ID" codes. An id or an ID that is taken: read again and try once more. No answer: read again, so what did land is in memory for the next try. */
+  async function attempt<T>(save: () => PromiseLike<Result>): Promise<T> {
+    let result = await save()
+    if (result.error?.code === '23505') {
+      await reread()
+      result = await save()
+    }
+    if (result.error) {
+      if (!result.error.code) await reread().catch(() => {})
+      throw new DataError(friendlyDataError(result.error), result.error)
+    }
+    return result.data as T
+  }
+
+  const release = await attempt<Release>(async () => {
+    if (releaseId && memory().releases.some((item) => item.id === releaseId)) {
+      // Saved by an earlier try: store what is on the form now.
+      const result = await client.from('releases').update(releaseRow).eq('id', releaseId).select(RELEASE_COLUMNS).maybeSingle()
+      if (result.error || result.data) return result
+      // Memory was a step behind: an earlier try's release was removed again after its figure was refused. Added afresh, below.
+    }
+    const code = nextCodes('AR', 3, memory().releases.map((item) => item.code), 1)[0]
+    return client
+      .from('releases')
+      .insert({ ...(releaseId ? { id: releaseId } : {}), ...releaseRow, code })
+      .select(RELEASE_COLUMNS)
+      .single()
+  })
+
+  let figures: Figure[]
+  try {
+    figures = await attempt<Figure[]>(async () => {
+      const here = new Set(memory().figures.map((item) => item.id))
+      const saved = new Map<string, Figure>()
+      // Figures an earlier try already saved: store what is on the form now.
+      for (const { id, ...fields } of figureRows) {
+        if (id === undefined || !here.has(id)) continue
+        const result = await client.from('figures').update(fields).eq('id', id).select(FIGURE_COLUMNS).single()
+        if (result.error) return { data: null, error: result.error }
+        saved.set(id, result.data as unknown as Figure)
+      }
+      const fresh = figureRows.filter((row) => row.id === undefined || !saved.has(row.id))
+      let added: Figure[] = []
+      if (fresh.length > 0) {
+        const codes = nextCodes('AF', 3, memory().figures.map((item) => item.code), fresh.length)
+        const result = await client
+          .from('figures')
+          .insert(fresh.map((row, i) => ({ release_id: release.id, code: codes[i], ...row })))
+          .select(FIGURE_COLUMNS)
+        if (result.error) return { data: null, error: result.error }
+        added = (result.data ?? []) as unknown as Figure[]
+      }
+      // In the order of the form.
+      const addedById = new Map(added.map((figure) => [figure.id, figure]))
+      const inOrder = figureRows.map((row) => (row.id === undefined ? undefined : (saved.get(row.id) ?? addedById.get(row.id))))
+      return { data: inOrder.every((figure) => figure !== undefined) ? inOrder : added, error: null }
+    })
+  } catch (problem) {
+    const noAnswer = problem instanceof DataError && typeof problem.cause === 'object' && problem.cause !== null && !(problem.cause as Problem).code
+    if (!noAnswer) {
+      // Refused: do not leave a release with no figures behind. If it cannot be removed, read
+      // again so that it is at least in memory (and is found, not made again, by the next try).
+      const cleanup = await client.from('releases').delete().eq('id', release.id)
+      if (cleanup.error) await reread().catch(() => {})
+    }
+    throw problem
+  }
+  return { release, figures }
+}
+
+/** A hunt list item as it is sent, checked and tidied. Only the fields given are looked at (and sent). */
+export function huntRow(input: Partial<HuntFields>): Partial<HuntFields> {
+  const out: Partial<HuntFields> = {}
+  if (input.name !== undefined) {
+    out.name = tidyName(input.name)
+    if (!out.name) throw new DataError('Type the name of the figure you are looking for.', null)
+  }
+  if (input.brand_id !== undefined) out.brand_id = input.brand_id || null
+  if (input.figure_id !== undefined) out.figure_id = input.figure_id || null
+  for (const [key, label] of [
+    ['target_price_cents', 'The target price'],
+    ['max_price_cents', 'The most you would pay'],
+  ] as const) {
+    const cents = input[key]
+    if (cents === undefined) continue
+    // A blank price is "not set" (null) and stays that way. An amount of 0 is allowed and is kept as 0.
+    if (cents !== null && (!Number.isInteger(cents) || cents < 0)) throw new DataError(`${label} must be an amount of zero or more, or left blank.`, null)
+    out[key] = cents
+  }
+  if (input.notes !== undefined) out.notes = input.notes?.trim() || null
+  if (input.found_on !== undefined) {
+    // null = still looking. Otherwise a real day, year 2000 or later (the database's rule too).
+    if (input.found_on !== null && plainDate(input.found_on) === null) throw new DataError('Check the date it was found.', null)
+    out.found_on = input.found_on
+  }
+  return out
+}
+
 /**
  * Sends a data-file sync to the database and gives back its counts.
  *
@@ -94,6 +380,66 @@ export async function sendSync(client: SupabaseClient, payload: unknown, reread:
     throw new DataError(friendlyDataError(result.error), result.error)
   }
   return (result.data ?? {}) as Record<string, number>
+}
+
+/** How many records a set of links names. None means the sync goes as a plain one. */
+export function countLinks(links: Partial<Links> | null | undefined): number {
+  return (links?.releases?.length ?? 0) + (links?.figures?.length ?? 0) + (links?.copies?.length ?? 0)
+}
+
+/** Said when links were chosen and the database function that applies them is not there yet. Never a silent plain sync: that would add the twins. */
+export const LINKING_NOT_READY = 'Linking needs a database update that has not been applied yet. Untick the links, or tell Claude.'
+
+/**
+ * Sends a data-file sync together with the records added by hand that are to take the file's
+ * IDs first (`sync_file_linked`: the IDs and the sync happen in one step, or neither does).
+ * With no links at all it is a plain `sendSync`, exactly as before.
+ *
+ *  - The function is not in the database yet (the app published before migration 0012): it
+ *    fails with LINKING_NOT_READY. It does NOT fall back to a plain sync, which would add
+ *    each linked record a second time.
+ *  - The database refuses on purpose: `reread` is run before the error is thrown, as
+ *    `sendSync` does, so the screen works everything out again from the latest data.
+ *  - It refuses because a record "is already linked to a data file": that is what a second
+ *    try says when the first one got through and only its answer was lost (the IDs and the
+ *    sync are one step, so both happened). After the re-read, `landed` is asked whether
+ *    every link is in place; if so the same sync is sent once more as a plain one, which
+ *    changes nothing it has already done and gives the counts back, instead of an error
+ *    for something that worked.
+ */
+export async function sendLinkedSync(
+  client: SupabaseClient,
+  links: Partial<Links> | null | undefined,
+  payload: unknown,
+  reread: () => Promise<unknown>,
+  landed: (links: Links) => boolean = () => false,
+): Promise<Record<string, number>> {
+  if (!links || countLinks(links) === 0) return sendSync(client, payload, reread)
+  const sent: Links = { releases: links.releases ?? [], figures: links.figures ?? [], copies: links.copies ?? [] }
+  const result = await client.rpc('sync_file_linked', { links: sent, payload })
+  if (result.error) {
+    if (result.error.code === 'PGRST202') throw new DataError(LINKING_NOT_READY, result.error)
+    if (result.error.code === 'P0001') {
+      const read = await reread().then(
+        () => true,
+        () => false,
+      )
+      if (read && /already linked to a data file/.test(result.error.message ?? '') && landed(sent)) return sendSync(client, payload, reread)
+    }
+    throw new DataError(friendlyDataError(result.error), result.error)
+  }
+  return (result.data ?? {}) as Record<string, number>
+}
+
+type Coded = { id: string; code: string | null }
+
+/** True when every record the links name carries the file's ID it was to take. */
+export function linksInPlace(db: { releases: Coded[]; figures: Coded[]; copies: Coded[] }, links: Links): boolean {
+  const inPlace = (rows: Coded[], list: Links['releases']) => {
+    const codeOf = new Map(rows.map((row) => [row.id.toLowerCase(), row.code]))
+    return list.every((link) => codeOf.get(link.id.toLowerCase()) === link.code)
+  }
+  return inPlace(db.releases, links.releases) && inPlace(db.figures, links.figures) && inPlace(db.copies, links.copies)
 }
 
 /**
@@ -197,6 +543,8 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     packagePresets,
     variants,
     storageAliases,
+    huntItems,
+    copySignatures,
   ] = await Promise.all([
     fetchAll<Db['brands'][number]>(client, 'brands', named, ['sort_order', 'id']),
     fetchAll<Db['storageLocations'][number]>(client, 'storage_locations', named, ['sort_order', 'id']),
@@ -254,6 +602,9 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     fetchAll<Db['packagePresets'][number]>(client, 'package_presets', PACKAGE_PRESET_COLUMNS, ['sort_order', 'id'], { optional: true }),
     fetchAll<Db['variants'][number]>(client, 'variants', VARIANT_COLUMNS, ['sort_order', 'id'], { optional: true }),
     fetchAll<Db['storageAliases'][number]>(client, 'storage_aliases', STORAGE_ALIAS_COLUMNS, ['id'], { optional: true }),
+    // Optional again: the tables of migration 0012.
+    fetchAll<Db['huntItems'][number]>(client, 'hunt_items', HUNT_COLUMNS, ['id'], { optional: true }),
+    fetchAll<Db['copySignatures'][number]>(client, 'copy_signatures', COPY_SIGNATURE_COLUMNS, ['copy_id'], { optional: true }),
   ])
   return {
     brands,
@@ -283,7 +634,20 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     packagePresets: packagePresets.map(packagePresetFromRow),
     variants,
     storageAliases,
+    huntItems: unlinkMissingFigures(huntItems, figures),
+    copySignatures,
   }
+}
+
+/**
+ * Hunt list items as memory holds them: an item that points at a figure which is not in
+ * memory (it was removed on the other device between the two reads) no longer points at
+ * it, exactly as the database leaves it when a figure is removed. Items that are fine are
+ * handed back as the same objects.
+ */
+export function unlinkMissingFigures(huntItems: Db['huntItems'], figures: Array<{ id: string }>): Db['huntItems'] {
+  const known = new Set(figures.map((figure) => figure.id))
+  return huntItems.map((item) => (item.figure_id !== null && !known.has(item.figure_id) ? { ...item, figure_id: null } : item))
 }
 
 /** The at-a-glance numbers work from a plain snapshot; this builds one from what is in memory. */

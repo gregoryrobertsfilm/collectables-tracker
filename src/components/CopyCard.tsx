@@ -1,15 +1,17 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { useData, type CopyPatch } from '../data/store'
 import { BUCKET_LABEL, BUCKET_SHORT, BUCKETS, type Bucket, type CopyStatus, type Db, type Figure, type Purchase } from '../data/types'
 import { figureLabel, type CopyView, type Entry } from '../lib/catalogue/build'
 import { conditionLine } from '../lib/catalogue/condition'
 import { resolveStorage } from '../lib/catalogue/copies'
+import { readSignature, SIGNATURE_NAME_MAX, signatureBoxes, signatureLine, type SignatureBoxes } from '../lib/copies/signature'
 import { changedFields, fromTri, moneyText, readMoney, toTri, type Tri } from '../lib/form-values'
 import { reserveFigure } from '../lib/inventory/stats'
 import { formatCents } from '../lib/money'
 import { purchaseByCopy } from '../lib/purchases/plan'
 import { Chip, TagLink } from './catalogue-ui'
+import { reportSaveProblem, saveCopyAndSignature, signatureSave } from './copy-save'
 import { SelectBox, StoragePicker, TagEditor, TextBox, TriBox, type StorageChoice } from './forms'
 import { Button, Notice, Segmented } from './ui'
 
@@ -47,6 +49,11 @@ export function CopyChips({ view }: { view: CopyView }) {
       {copy.status === 'incoming' ? (
         <TagLink group="cond" value="incoming">
           On its way
+        </TagLink>
+      ) : null}
+      {view.signature ? (
+        <TagLink group="cond" value="signed">
+          Signed
         </TagLink>
       ) : null}
       {copy.flaw ? (
@@ -129,6 +136,14 @@ function PurchaseLinks({ views }: { views: CopyView[] }) {
   )
 }
 
+/**
+ * Where a failed Save is told when the editor that made it is no longer on the page (the
+ * page shows it above the copies), with the copies that Save was about. null is said after
+ * a Save of those copies that went through: it clears what was said before about them, and
+ * only about them (see pageProblemAfter).
+ */
+type OnProblem = (message: string | null, copyIds: string[]) => void
+
 /** The look of a copy's card: white, lifted off the page by a soft shadow. */
 const CARD = 'rounded-2xl bg-surface p-4 lift-card'
 
@@ -136,7 +151,7 @@ const CARD = 'rounded-2xl bg-surface p-4 lift-card'
  * One physical copy: its details, a one-tap owner switch, and an editor.
  * `nested` draws it as a plain row inside a group's card (a card inside a card would be clutter).
  */
-export function CopyCard({ entry, view, figures, nested = false }: { entry: Entry; view: CopyView; figures: Figure[]; nested?: boolean }) {
+export function CopyCard({ entry, view, figures, nested = false, onProblem }: { entry: Entry; view: CopyView; figures: Figure[]; nested?: boolean; onProblem?: OnProblem }) {
   const { actions } = useData()
   const navigate = useNavigate()
   const { copy } = view
@@ -178,6 +193,7 @@ export function CopyCard({ entry, view, figures, nested = false }: { entry: Entr
       </div>
       <div className="mt-2.5 space-y-0.5 text-sm text-ink-2">
         <p>{conditionLine(view)}</p>
+        {view.signature ? <p>{signatureLine(view.signature)}</p> : null}
         {copy.condition_note ? <p>Note: {copy.condition_note}</p> : null}
         {copy.protector_note ? <p>Case: {copy.protector_note}</p> : null}
         {copy.check_note ? <p className="font-medium text-warn">To check: {copy.check_note}</p> : null}
@@ -255,7 +271,7 @@ export function CopyCard({ entry, view, figures, nested = false }: { entry: Entr
           {editing ? 'Close' : 'Edit this copy'}
         </Button>
       </div>
-      {editing ? <CopyEditor views={[view]} figures={figures} onDone={() => setEditing(false)} /> : null}
+      {editing ? <CopyEditor views={[view]} figures={figures} onDone={() => setEditing(false)} onProblem={onProblem} /> : null}
     </li>
   )
 }
@@ -263,8 +279,11 @@ export function CopyCard({ entry, view, figures, nested = false }: { entry: Entr
 /**
  * Edits one copy, or several identical copies at once. Only the fields that were actually
  * changed are saved, so a change made on another device to some other field is not undone.
+ *
+ * One copy at a time can also be marked as signed (who signed it, who authenticated it,
+ * how many were signed). That is kept in a record of its own, saved with the same Save.
  */
-export function CopyEditor({ views, figures, onDone }: { views: CopyView[]; figures: Figure[]; onDone: () => void }) {
+export function CopyEditor({ views, figures, onDone, onProblem }: { views: CopyView[]; figures: Figure[]; onDone: () => void; onProblem?: OnProblem }) {
   const { actions, db } = useData()
   const navigate = useNavigate()
   const first = views[0].copy
@@ -282,15 +301,37 @@ export function CopyEditor({ views, figures, onDone }: { views: CopyView[]; figu
   const [cost, setCost] = useState(moneyText(first.cost_cents))
   const [status, setStatus] = useState<CopyStatus>(first.status)
   const [which, setWhich] = useState(first.figure_id ?? SEALED)
+  // The "Signed" boxes, for one copy only. Unticking keeps what was typed, in case it was a slip.
+  const signature = views[0].signature
+  // The signature as it was when the editor opened. What he changed is measured against this, not against
+  // memory as it is now: memory can be read again while the editor is open, and a change made on his other
+  // device in the meantime is not his to undo.
+  const [openedSignature] = useState(() => views[0].signature)
+  const [signed, setSigned] = useState<SignatureBoxes>(() => signatureBoxes(signature))
+  const setSignedBox = (box: 'signed_by' | 'authenticated_by' | 'signed_count') => (value: string) => setSigned((current) => ({ ...current, [box]: value }))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [confirmRemove, setConfirmRemove] = useState(false)
+  // False once this editor has left the page, which the first of the two saves below can cause (see reportSaveProblem).
+  const open = useRef(true)
+  useEffect(() => {
+    open.current = true
+    return () => {
+      open.current = false
+    }
+  }, [])
 
   async function save() {
     if (busy) return
     const money = readMoney(cost, 'Cost paid')
     if (!money.ok) {
       setError(money.message)
+      return
+    }
+    // Checked before anything is saved, so a slip in the "Signed" boxes never leaves half a save behind.
+    const autograph = many ? null : readSignature(signed)
+    if (autograph && !autograph.ok) {
+      setError(autograph.message)
       return
     }
     setBusy(true)
@@ -310,13 +351,24 @@ export function CopyEditor({ views, figures, onDone }: { views: CopyView[]; figu
         figure_id: which === SEALED ? null : which,
       }
       const patch = changedFields(first, after)
-      if (many) await actions.updateCopies(views.map((v) => v.copy.id), patch)
-      else await actions.updateCopy(first.id, patch)
+      // The signature is saved only when he changed it here, and only the boxes he changed (the store writes just those).
+      const newSignature = autograph && autograph.ok ? signatureSave(openedSignature, signature, autograph.fields) : null
+      const savedSomething = await saveCopyAndSignature({
+        saveCopy: () => (many ? actions.updateCopies(views.map((v) => v.copy.id), patch) : actions.updateCopy(first.id, patch)),
+        saveSignature: newSignature ? () => actions.saveCopySignature(first.id, newSignature.fields, newSignature.changed) : null,
+        copyChanged: Object.keys(patch).length > 0,
+        moving: patch.figure_id !== undefined,
+        removing: newSignature?.fields === null,
+      })
+      // The page's notice about an earlier Save left half done comes down only now that something really was
+      // saved. A Save with nothing changed sends nothing, and a Save that fails says so itself: neither clears it.
+      if (savedSomething) onProblem?.(null, views.map((v) => v.copy.id))
       onDone()
       // If the copy was moved to another figure, follow it.
       if (!many && patch.figure_id !== undefined) navigate(patch.figure_id ? `/figure/${encodeURIComponent(patch.figure_id)}` : '/catalogue?f=cond%3Asealed')
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : 'That change could not be saved.')
+      const message = problem instanceof Error ? problem.message : 'That change could not be saved.'
+      reportSaveProblem(message, { open: open.current, code: first.code, show: setError, lift: onProblem ? (text) => onProblem(text, views.map((v) => v.copy.id)) : undefined })
     } finally {
       setBusy(false)
     }
@@ -385,6 +437,43 @@ export function CopyEditor({ views, figures, onDone }: { views: CopyView[]; figu
         />
       ) : null}
       {!many ? (
+        <fieldset className="min-w-0 space-y-3">
+          <legend className="text-sm font-medium text-ink-2">Signed</legend>
+          <label className="flex min-h-11 items-center gap-3">
+            <input
+              type="checkbox"
+              className="size-5 shrink-0 accent-[var(--color-accent)]"
+              checked={signed.signed}
+              onChange={(e) => setSigned((current) => ({ ...current, signed: e.target.checked }))}
+            />
+            <span>This copy is signed</span>
+          </label>
+          {signed.signed ? (
+            <>
+              <TextBox label="Signed by" value={signed.signed_by} onChange={setSignedBox('signed_by')} maxLength={SIGNATURE_NAME_MAX} placeholder="For example Lin-Manuel Miranda" />
+              <TextBox
+                label="Authenticated by"
+                value={signed.authenticated_by}
+                onChange={setSignedBox('authenticated_by')}
+                maxLength={SIGNATURE_NAME_MAX}
+                placeholder="For example JSA. Leave blank if nobody did"
+              />
+              <TextBox
+                label="How many were signed"
+                value={signed.signed_count}
+                onChange={setSignedBox('signed_count')}
+                inputMode="numeric"
+                placeholder="Leave blank if not known"
+                hint="How many copies were signed in all, for example 250."
+              />
+            </>
+          ) : openedSignature && signature ? (
+            // Only when the tick was on as the editor opened: unticking is then his own doing, and a Save takes the signature off.
+            <p className="text-sm text-ink-3">Saving takes “{signatureLine(signature)}” off this copy.</p>
+          ) : null}
+        </fieldset>
+      ) : null}
+      {!many ? (
         <>
           <SelectBox
             label="Which figure is this?"
@@ -438,7 +527,7 @@ export function CopyEditor({ views, figures, onDone }: { views: CopyView[]; figu
 }
 
 /** Several identical copies shown as one card with a count. Open it to deal with one of them. */
-export function CopyGroup({ entry, views, figures }: { entry: Entry; views: CopyView[]; figures: Figure[] }) {
+export function CopyGroup({ entry, views, figures, onProblem }: { entry: Entry; views: CopyView[]; figures: Figure[]; onProblem?: OnProblem }) {
   const [showEach, setShowEach] = useState(false)
   const [editing, setEditing] = useState(false)
   const first = views[0]
@@ -452,6 +541,7 @@ export function CopyGroup({ entry, views, figures }: { entry: Entry; views: Copy
       </div>
       <div className="mt-2.5 space-y-0.5 text-sm text-ink-2">
         <p>{conditionLine(first)}</p>
+        {first.signature ? <p>{signatureLine(first.signature)}</p> : null}
         {first.copy.condition_note ? <p>Note: {first.copy.condition_note}</p> : null}
         {first.copy.protector_note ? <p>Case: {first.copy.protector_note}</p> : null}
         {first.copy.check_note ? <p className="font-medium text-warn">To check: {first.copy.check_note}</p> : null}
@@ -476,11 +566,11 @@ export function CopyGroup({ entry, views, figures }: { entry: Entry; views: Copy
           </Button>
         )}
       </div>
-      {editing && !showEach ? <CopyEditor views={views} figures={figures} onDone={() => setEditing(false)} /> : null}
+      {editing && !showEach ? <CopyEditor views={views} figures={figures} onDone={() => setEditing(false)} onProblem={onProblem} /> : null}
       {showEach ? (
         <ul className="mt-4 divide-y divide-line border-t border-line">
           {views.map((view) => (
-            <CopyCard key={view.copy.id} entry={entry} view={view} figures={figures} nested />
+            <CopyCard key={view.copy.id} entry={entry} view={view} figures={figures} nested onProblem={onProblem} />
           ))}
         </ul>
       ) : null}

@@ -264,6 +264,31 @@ export type Variant = { id: string; name: string; sort_order: number }
 /** A name a storage place used to have. A data file that still uses it is matched to the renamed place. */
 export type StorageAlias = { id: string; storage_location_id: string; name: string }
 
+/** A figure Greg wants. `figure_id` links it to a figure already in the catalogue (usually one he does not own yet); null = just a name. */
+export type HuntItem = {
+  id: string
+  name: string
+  brand_id: string | null
+  figure_id: string | null
+  /** What he hopes to pay. Blank is null, never zero. */
+  target_price_cents: number | null
+  /** The most he would pay. */
+  max_price_cents: number | null
+  notes: string | null
+  /** The day he got it (YYYY-MM-DD). null = still hunting. */
+  found_on: string | null
+  created_at: string
+}
+
+/** A copy that is signed: who signed it, who authenticated it, how many were signed. One row per signed copy. */
+export type CopySignature = {
+  copy_id: string
+  signed_by: string
+  authenticated_by: string | null
+  /** How many were signed in all. null = not known. */
+  signed_count: number | null
+}
+
 /** Everything the app holds in memory: one array per table. */
 export type Db = {
   brands: Brand[]
@@ -293,6 +318,8 @@ export type Db = {
   packagePresets: PackagePreset[]
   variants: Variant[]
   storageAliases: StorageAlias[]
+  huntItems: HuntItem[]
+  copySignatures: CopySignature[]
 }
 
 export const EMPTY_DB: Db = {
@@ -323,4 +350,6 @@ export const EMPTY_DB: Db = {
   packagePresets: [],
   variants: [],
   storageAliases: [],
+  huntItems: [],
+  copySignatures: [],
 }

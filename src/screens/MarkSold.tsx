@@ -374,9 +374,11 @@ function SaleDetails({ listing, figureIds }: { listing: ListingView | null; figu
                       <span className="text-headline">{view.storage ?? 'No storage set'}</span>
                       <span className="text-sm text-ink-2">{view.copy.code ?? 'Copy'}</span>
                     </span>
-                    {view.copy.flaw || view.copy.box_condition || onThis || elsewhere.length > 0 ? (
+                    {view.copy.flaw || view.signature || view.copy.box_condition || onThis || elsewhere.length > 0 ? (
                       <span className="mt-1 flex flex-wrap items-center gap-1.5">
                         {view.copy.flaw ? <Chip tone="bad">Flaw</Chip> : null}
+                        {/* A signed copy is not the same thing as its unsigned twin: said here, where he picks which one sold. */}
+                        {view.signature ? <Chip tone="accent">Signed</Chip> : null}
                         {view.copy.box_condition ? <Chip>Box: {view.copy.box_condition}</Chip> : null}
                         {onThis ? <Chip tone="good">The copy on this listing</Chip> : null}
                         {elsewhere.map((name) => (
