@@ -8,7 +8,21 @@ import { compareWithApp, readFileChecks } from '../lib/import/file-checks'
 import type { ImportData, SheetRows } from '../lib/import/model'
 import { parseWorkbook } from '../lib/import/parse'
 import { buildSync } from '../lib/import/sync'
-import { COPY_COLUMNS, FIGURE_COLUMNS, LISTING_COLUMNS, PLATFORM_COLUMNS, RELEASE_COLUMNS, SALE_COLUMNS } from './inventory'
+import {
+  COPY_COLUMNS,
+  FIGURE_COLUMNS,
+  LISTING_COLUMNS,
+  LISTING_TEMPLATE_COLUMNS,
+  LISTING_TEXT_COLUMNS,
+  LISTING_TEXT_PRICE_COLUMNS,
+  PACKAGE_PRESET_COLUMNS,
+  packagePresetFromRow,
+  PLATFORM_COLUMNS,
+  RELEASE_COLUMNS,
+  SALE_COLUMNS,
+  STORAGE_ALIAS_COLUMNS,
+  VARIANT_COLUMNS,
+} from './inventory'
 import { EMPTY_DB, type Db } from './types'
 
 /**
@@ -18,13 +32,15 @@ import { EMPTY_DB, type Db } from './types'
  * copies, the old bag names, the listings that have since sold), then syncs the new
  * Thrilljoy file and the Funko file exactly as the app does, and checks that every number
  * in each file's own "Check: counts" table comes out of the database. Then it syncs both
- * again to prove nothing is ever added twice. Greg's real database is never touched.
+ * again to prove nothing is ever added twice. Last, it renames a storage place the way the
+ * app does and syncs the same file again: the copies must stay in the renamed place and the
+ * old place must not come back. Greg's real database is never touched.
  */
 const path = (name: string) => fileURLToPath(new URL(`../../${name}`, import.meta.url))
 const THRILLJOY = path('Thrilljoy Starting Data for Claude Code - Greg.xlsx')
 const FUNKO = path('Funko Starting Data for Claude Code - Greg.xlsx')
 const MIGRATIONS = path('supabase/migrations/')
-const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql', '0008_photos.sql', '0009_purchases_and_expenses.sql']
+const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql', '0008_photos.sql', '0009_purchases_and_expenses.sql', '0010_sale_split.sql', '0011_listing_text.sql']
 const present = existsSync(THRILLJOY) && existsSync(FUNKO)
 const U1 = '11111111-1111-1111-1111-111111111111'
 
@@ -108,6 +124,24 @@ describe.skipIf(!present)("syncing Greg's two real files, rehearsed on a throwaw
     const n = async (sql: string): Promise<number> => Number((await q(sql))[0].n)
     expect(await n(`select count(*) n from public.copies where status = 'in_hand'`)).toBe(226)
 
+    // The app's reads of the newest tables (migration 0011) name columns that really exist, and a
+    // size that the database hands over as text ("9.00") is a number once the app holds it.
+    for (const [table, columns] of [
+      ['listing_texts', LISTING_TEXT_COLUMNS],
+      ['listing_text_prices', LISTING_TEXT_PRICE_COLUMNS],
+      ['listing_templates', LISTING_TEMPLATE_COLUMNS],
+      ['variants', VARIANT_COLUMNS],
+      ['storage_aliases', STORAGE_ALIAS_COLUMNS],
+    ]) {
+      await q(`select ${columns} from public.${table}`)
+    }
+    const presets = ((await q(`select ${PACKAGE_PRESET_COLUMNS} from public.package_presets order by sort_order`)) as Db['packagePresets']).map(packagePresetFromRow)
+    expect(presets.map(({ id: _id, ...preset }) => preset)).toEqual([
+      { name: 'Single Hero', weight_oz: 14, length_in: 9, width_in: 6, height_in: 6, sort_order: 1 },
+      { name: 'Single Chase in a protector', weight_oz: 24, length_in: 10, width_in: 8, height_in: 6, sort_order: 2 },
+      { name: 'Two-figure set', weight_oz: 40, length_in: 12, width_in: 10, height_in: 6, sort_order: 3 },
+    ])
+
     /** Everything in the database, in the shape the app holds it. */
     const read = async (): Promise<Db> => ({
       ...EMPTY_DB,
@@ -122,6 +156,7 @@ describe.skipIf(!present)("syncing Greg's two real files, rehearsed on a throwaw
       listingCopies: (await q('select listing_id, copy_id from public.listing_copies')) as Db['listingCopies'],
       sales: (await q(`select ${SALE_COLUMNS} from public.sales`)) as Db['sales'],
       saleCopies: (await q('select sale_id, copy_id from public.sale_copies')) as Db['saleCopies'],
+      storageAliases: (await q(`select ${STORAGE_ALIAS_COLUMNS} from public.storage_aliases`)) as Db['storageAliases'],
     })
     const sync = async (data: ImportData) => {
       const plan = buildSync(data, await read(), '2026-11-29')
@@ -214,6 +249,55 @@ describe.skipIf(!present)("syncing Greg's two real files, rehearsed on a throwaw
     const third = await sync(funko.data)
     expect(third.counts.listings_left_as_edited).toBe(2)
     expect(await n(`select price_cents n from public.listings where code = 'FKL-002'`)).toBe(9999)
+
+    // ---- A storage place renamed in the app. The file still calls it by its old name ("Bag 02", which the
+    // app knew as "Thrilljoy Selling Bag 02"); the next sync must leave the copies in the renamed place.
+    const places = async () => (await q('select name from public.storage_locations')).map((r) => r.name as string).sort()
+    const bag = (await q(`select id from public.storage_locations where name = 'Thrilljoy Selling Bag 02'`))[0].id as string
+    const inBag = async () => n(`select count(*) n from public.copies where storage_location_id = '${bag}' and status = 'in_hand'`)
+    const placesBefore = await places()
+    const inBagBefore = await inBag()
+    expect(inBagBefore).toBeGreaterThan(0)
+    await q('select public.rename_storage_location($1, $2)', [bag, '  Blue   tub '])
+    expect((await q('select name from public.storage_locations where id = $1', [bag]))[0].name).toBe('Blue tub')
+    expect((await q('select storage_location_id, name from public.storage_aliases')).map((r) => [r.storage_location_id, r.name])).toEqual([[bag, 'Thrilljoy Selling Bag 02']])
+    // Without the earlier names, the plan would name the old place again (and sync_batch would create it and move the copies back).
+    const blind = buildSync(thrilljoy.data, { ...(await read()), storageAliases: [] }, '2026-11-29')
+    expect(blind.payload.storage_locations.map((place) => place.name)).toContain('Thrilljoy Selling Bag 02')
+    expect(blind.payload.copies.some((copy) => copy.storage === 'Thrilljoy Selling Bag 02')).toBe(true)
+    // With them, the file's name is read as the renamed place.
+    const renamed = await sync(thrilljoy.data)
+    expect(renamed.plan.summary.storageMatched).toEqual([{ earlier_name: 'Thrilljoy Selling Bag 02', name: 'Blue tub' }])
+    expect(renamed.plan.summary.renames).toEqual([])
+    expect(renamed.plan.summary.nothingNew).toBe(true)
+    expect(renamed.plan.payload.storage_locations.map((place) => place.name)).not.toContain('Thrilljoy Selling Bag 02')
+    expect(renamed.plan.payload.copies.filter((copy) => copy.storage === 'Blue tub')).toHaveLength(inBagBefore)
+    expect(renamed.counts).toMatchObject({ copies_added: 0, copies_retired: 0, figures_added: 0, releases_added: 0, listings_added: 0, listings_ended: 0 })
+    // No new storage place, the old names have not come back, and the copies are where they were.
+    expect(await places()).toEqual(placesBefore.map((name) => (name === 'Thrilljoy Selling Bag 02' ? 'Blue tub' : name)).sort())
+    expect(await n(`select count(*) n from public.storage_locations where lower(name) in ('thrilljoy selling bag 02', 'bag 02')`)).toBe(0)
+    expect(await inBag()).toBe(inBagBefore)
+    expect(await n(`select count(*) n from public.copies where status = 'in_hand'`)).toBe(246 + 371)
+    // The file's own check table still counts that bag ("Bag 02"), now under its new name: every number matches.
+    const bagCheck = compareWithApp(readFileChecks(thrilljoy.sheets), await read(), thrilljoy.data).find((r) => r.label.trim().toLowerCase() === 'bag 02')
+    expect(bagCheck).toMatchObject({ actual: inBagBefore, ok: true })
+    expect(await mismatches(thrilljoy)).toEqual([])
+    // (Without the earlier names the app would not know how to count that line.)
+    expect(compareWithApp(readFileChecks(thrilljoy.sheets), { ...(await read()), storageAliases: [] }, thrilljoy.data).filter((r) => !r.ok).map((r) => r.label.trim().toLowerCase())).toEqual(['bag 02'])
+    // The other file does not use that place: syncing it changes nothing about it either.
+    await sync(funko.data)
+    expect(await places()).toEqual(placesBefore.map((name) => (name === 'Thrilljoy Selling Bag 02' ? 'Blue tub' : name)).sort())
+    expect(await inBag()).toBe(inBagBefore)
+    // Renamed back to what the file expects: the name is a current name again (no longer an earlier one), and everything matches.
+    await q('select public.rename_storage_location($1, $2)', [bag, 'Thrilljoy Selling Bag 02'])
+    expect((await q('select name from public.storage_aliases')).map((r) => r.name)).toEqual(['Blue tub'])
+    const back = await sync(thrilljoy.data)
+    expect(back.plan.summary.storageMatched).toEqual([])
+    expect(back.plan.summary.nothingNew).toBe(true)
+    expect(await places()).toEqual(placesBefore)
+    expect(await inBag()).toBe(inBagBefore)
+    expect(await mismatches(thrilljoy)).toEqual([])
+    expect(await mismatches(funko)).toEqual([])
 
     // Someone who is not signed in cannot call it.
     await db.exec(`reset role; select set_config('request.jwt.claim.sub', '', false); set role anon;`)

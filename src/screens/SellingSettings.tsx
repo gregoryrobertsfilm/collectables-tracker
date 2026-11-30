@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router'
 import { TextBox } from '../components/forms'
 import { Button, Card, Notice } from '../components/ui'
 import { useData } from '../data/store'
@@ -26,7 +27,12 @@ export function SellingSettings() {
             </li>
           ))}
         </ul>
-        <p className="text-sm text-ink-3">Add another selling site from the “Which site?” list when you create a listing.</p>
+        <p className="text-sm text-ink-3">
+          Add another selling site from the “Which site?” list when you create a listing.{' '}
+          <Link to="/settings/sites" className="inline-flex min-h-11 items-center font-semibold text-accent">
+            Rename or remove a site
+          </Link>
+        </p>
       </Card>
       <General />
     </>

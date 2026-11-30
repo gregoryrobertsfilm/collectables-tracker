@@ -17,20 +17,26 @@ import { Home } from './screens/Home'
 import { Import } from './screens/Import'
 import { ListingForm } from './screens/ListingForm'
 import { ListingReview } from './screens/ListingReview'
+import { ListingTemplates } from './screens/ListingTemplates'
+import { ListingTextForm } from './screens/ListingTextForm'
 import { Listings } from './screens/Listings'
 import { MarkSold } from './screens/MarkSold'
 import { Money } from './screens/Money'
 import { More } from './screens/More'
 import { NotListed } from './screens/NotListed'
+import { PackagePresets } from './screens/PackagePresets'
 import { PurchaseForm } from './screens/PurchaseForm'
 import { Purchases } from './screens/Purchases'
 import { Quick } from './screens/Quick'
 import { SaleForm } from './screens/SaleForm'
 import { Sales } from './screens/Sales'
+import { SellingSites } from './screens/SellingSites'
 import { Login } from './screens/Login'
 import { NotConnected } from './screens/NotConnected'
 import { SetNewPassword } from './screens/SetNewPassword'
 import { Settings } from './screens/Settings'
+import { StoragePlaces } from './screens/StoragePlaces'
+import { Variants } from './screens/Variants'
 
 export function App() {
   return (
@@ -68,6 +74,8 @@ function AuthGate() {
               <Route index element={<Home />} />
               <Route path="catalogue" element={<Loaded><Catalogue /></Loaded>} />
               <Route path="figure/:key" element={<Loaded><FigurePage /></Loaded>} />
+              <Route path="figure/:key/text" element={<Loaded><ListingTextForm /></Loaded>} />
+              <Route path="figure/:key/set-text" element={<Loaded><ListingTextForm /></Loaded>} />
               <Route path="collections" element={<Navigate to="/collections/greg" replace />} />
               <Route path="collections/:who" element={<Loaded><Collections /></Loaded>} />
               <Route path="add" element={<Loaded><AddCopies /></Loaded>} />
@@ -89,6 +97,11 @@ function AuthGate() {
               <Route path="money" element={<Loaded><Money /></Loaded>} />
               <Route path="export" element={<Loaded><ExportData /></Loaded>} />
               <Route path="settings" element={<Settings />} />
+              <Route path="settings/templates" element={<Loaded><ListingTemplates /></Loaded>} />
+              <Route path="settings/packages" element={<Loaded><PackagePresets /></Loaded>} />
+              <Route path="settings/storage" element={<Loaded><StoragePlaces /></Loaded>} />
+              <Route path="settings/sites" element={<Loaded><SellingSites /></Loaded>} />
+              <Route path="settings/variants" element={<Loaded><Variants /></Loaded>} />
               <Route path="import" element={<Import />} />
               <Route path="check" element={<Navigate to="/import" replace />} />
               <Route path="*" element={<Navigate to="/" replace />} />

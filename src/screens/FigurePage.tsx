@@ -5,6 +5,7 @@ import { CopyCard, CopyGroup } from '../components/CopyCard'
 import { groupIdentical } from '../lib/catalogue/copies'
 import { TagEditor, TextBox } from '../components/forms'
 import { IconChevronLeft, IconChevronRight, IconExternal, IconPlus } from '../components/icons'
+import { ListingTextCard } from '../components/ListingTextCard'
 import { FigurePhoto } from '../components/Photo'
 import { PhotosCard } from '../components/PhotosCard'
 import { moneyText, readMoney, todayIso } from '../lib/form-values'
@@ -172,6 +173,9 @@ export function FigurePage() {
           </div>
         </Card>
       ) : null}
+
+      {/* The text he reuses when listing it: titles, descriptions, prices and the package, each with a Copy button. */}
+      {entry.kind === 'figure' ? <ListingTextCard entry={entry} /> : null}
 
       {entry.kind === 'figure' ? <PhotosCard entry={entry} /> : null}
 

@@ -163,6 +163,13 @@ export function Import() {
                     <strong>Bags renamed:</strong> {plan.summary.renames.map((r) => `${r.old_name} → ${r.new_name}`).join(', ')}
                   </li>
                 ) : null}
+                {/* A place he renamed in the app (Settings → Storage places): the file's old name is read as that place. */}
+                {plan.summary.storageMatched.length > 0 ? (
+                  <li>
+                    <strong>Storage places you renamed:</strong>{' '}
+                    {plan.summary.storageMatched.map((match) => `${match.earlier_name} is now ${match.name}`).join(', ')}. The copies stay there; the old name is not added again.
+                  </li>
+                ) : null}
               </ul>
             )}
             {!done && plan.summary.retiring.length > 0 ? (

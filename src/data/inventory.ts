@@ -1,6 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Snapshot } from '../lib/inventory/stats'
-import { DEFAULT_SETTINGS, type AppSettings, type Db } from './types'
+import { DEFAULT_SETTINGS, type AppSettings, type Db, type ListingText, type PackagePreset } from './types'
+// Types only: nothing of the store is loaded here.
+import type { ListingTextPatch, ListingTextTarget } from './store'
 
 /**
  * Reading from and writing to the database. Screens never talk to Supabase directly;
@@ -26,6 +28,53 @@ export const SALE_COLUMNS =
 export const TASK_COLUMNS = 'id, kind, listing_id, sale_id, copy_id, note, created_at, done_at, done_how'
 export const LISTING_COLUMNS =
   'id, code, platform_id, status, title, price_cents, floor_cents, quantity, external_id, url, listed_on, ended_on, reminder_on, reminder_note, note, needs_review'
+// Saved listing text, templates, package presets, the variant list and a storage place's earlier names (migration 0011).
+export const LISTING_TEXT_COLUMNS =
+  'id, figure_id, release_id, ebay_title, ebay_description, vinted_title, vinted_description, package_preset_id, weight_oz, length_in, width_in, height_in'
+export const LISTING_TEXT_PRICE_COLUMNS = 'listing_text_id, platform_id, price_cents, floor_cents'
+export const LISTING_TEMPLATE_COLUMNS = 'id, brand_id, kind, ebay_title, ebay_description, vinted_title, vinted_description'
+export const PACKAGE_PRESET_COLUMNS = 'id, name, weight_oz, length_in, width_in, height_in, sort_order'
+export const VARIANT_COLUMNS = 'id, name, sort_order'
+export const STORAGE_ALIAS_COLUMNS = 'id, storage_location_id, name'
+
+/** A weight or a size as a number. The database may hand a decimal over as text ("9.50"); null stays null (not set). */
+function numberOrNull(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null
+  const number = Number(value)
+  return Number.isFinite(number) ? number : null
+}
+
+/** A saved listing text as read from the database, with its weight and sizes as numbers. */
+export function listingTextFromRow(row: ListingText): ListingText {
+  return {
+    ...row,
+    weight_oz: numberOrNull(row.weight_oz),
+    length_in: numberOrNull(row.length_in),
+    width_in: numberOrNull(row.width_in),
+    height_in: numberOrNull(row.height_in),
+  }
+}
+
+/** A package preset as read from the database, with its weight and sizes as numbers. */
+export function packagePresetFromRow(row: PackagePreset): PackagePreset {
+  return { ...row, weight_oz: Number(row.weight_oz), length_in: Number(row.length_in), width_in: Number(row.width_in), height_in: Number(row.height_in) }
+}
+
+/**
+ * What is sent to the database function `save_listing_text` for one figure or one set: only
+ * the keys of the patch that are present (a key left out is never written), the prices when
+ * any are given, and what the text is for. null when the patch holds nothing to save.
+ */
+export function listingTextPayload(target: ListingTextTarget, patch: ListingTextPatch): Record<string, unknown> | null {
+  const { prices, ...fields } = patch
+  const payload: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(fields)) if (value !== undefined) payload[key] = value
+  if (prices && prices.length > 0) payload.prices = prices
+  if (Object.keys(payload).length === 0) return null
+  if (target.kind === 'figure') payload.figure_id = target.figureId
+  else payload.release_id = target.releaseId
+  return payload
+}
 
 /** `fallbackColumns`: read with these instead when a column in `columns` does not exist yet (the app published a moment before its migration). */
 type Options = { optional?: boolean; fallbackColumns?: string }
@@ -78,6 +127,12 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     purchases,
     purchaseCopies,
     expenses,
+    listingTexts,
+    listingTextPrices,
+    listingTemplates,
+    packagePresets,
+    variants,
+    storageAliases,
   ] = await Promise.all([
     fetchAll<Db['brands'][number]>(client, 'brands', named, ['sort_order', 'id']),
     fetchAll<Db['storageLocations'][number]>(client, 'storage_locations', named, ['sort_order', 'id']),
@@ -128,6 +183,13 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     fetchAll<Db['purchases'][number]>(client, 'purchases', PURCHASE_COLUMNS, ['id'], { optional: true }),
     fetchAll<Db['purchaseCopies'][number]>(client, 'purchase_copies', 'purchase_id, copy_id', ['copy_id'], { optional: true }),
     fetchAll<Db['expenses'][number]>(client, 'expenses', EXPENSE_COLUMNS, ['id'], { optional: true }),
+    // Optional for the same reason: the tables of migration 0011.
+    fetchAll<Db['listingTexts'][number]>(client, 'listing_texts', LISTING_TEXT_COLUMNS, ['id'], { optional: true }),
+    fetchAll<Db['listingTextPrices'][number]>(client, 'listing_text_prices', LISTING_TEXT_PRICE_COLUMNS, ['listing_text_id', 'platform_id'], { optional: true }),
+    fetchAll<Db['listingTemplates'][number]>(client, 'listing_templates', LISTING_TEMPLATE_COLUMNS, ['id'], { optional: true }),
+    fetchAll<Db['packagePresets'][number]>(client, 'package_presets', PACKAGE_PRESET_COLUMNS, ['sort_order', 'id'], { optional: true }),
+    fetchAll<Db['variants'][number]>(client, 'variants', VARIANT_COLUMNS, ['sort_order', 'id'], { optional: true }),
+    fetchAll<Db['storageAliases'][number]>(client, 'storage_aliases', STORAGE_ALIAS_COLUMNS, ['id'], { optional: true }),
   ])
   return {
     brands,
@@ -151,6 +213,12 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     purchases,
     purchaseCopies,
     expenses,
+    listingTexts: listingTexts.map(listingTextFromRow),
+    listingTextPrices,
+    listingTemplates,
+    packagePresets: packagePresets.map(packagePresetFromRow),
+    variants,
+    storageAliases,
   }
 }
 

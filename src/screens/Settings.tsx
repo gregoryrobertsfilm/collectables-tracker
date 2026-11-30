@@ -1,13 +1,22 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { useAuth } from '../auth/auth-context'
 import { friendlyAuthError } from '../auth/messages'
-import { IconChevronRight, IconDownload, IconSync } from '../components/icons'
+import { IconBox, IconChevronRight, IconClipboard, IconDownload, IconStar, IconSync, IconTag, IconTruck } from '../components/icons'
 import { Button, Card, Notice, PageHeader } from '../components/ui'
 import { supabase } from '../lib/supabase'
 import { SellingSettings } from './SellingSettings'
 
-/** Settings: my account, selling fees and reminders, and the data tools. More settings arrive with the features they control. */
+/** The lists he can edit, each on its own screen under /settings. */
+const LISTS: Array<{ to: string; title: string; detail: string; icon: ReactNode }> = [
+  { to: '/settings/templates', title: 'Listing templates', detail: 'The starting text for every figure of a brand', icon: <IconClipboard size={22} /> },
+  { to: '/settings/packages', title: 'Package presets', detail: 'Your usual package weights and sizes', icon: <IconTruck size={22} /> },
+  { to: '/settings/storage', title: 'Storage places', detail: 'Rename a bag or shelf, or remove an empty one', icon: <IconBox size={22} /> },
+  { to: '/settings/sites', title: 'Selling sites', detail: 'Rename a site, or remove one you never used', icon: <IconTag size={22} /> },
+  { to: '/settings/variants', title: 'Variants', detail: 'The names offered when you add a figure', icon: <IconStar size={22} /> },
+]
+
+/** Settings: my account, selling fees and reminders, the lists and saved text, and the data tools. */
 export function Settings() {
   const { email } = useAuth()
   const [busy, setBusy] = useState<'here' | 'everywhere' | null>(null)
@@ -57,6 +66,25 @@ export function Settings() {
       </Card>
 
       <SellingSettings />
+
+      {/* Plain links, so this card draws (and Settings still works) even when the data could not be loaded. */}
+      <Card className="overflow-hidden p-0!">
+        <h2 className="px-4 pt-4 text-headline">Lists and saved text</h2>
+        <ul className="mt-2 divide-y divide-line">
+          {LISTS.map((list) => (
+            <li key={list.to}>
+              <Link to={list.to} className="press flex min-h-14 items-center gap-3 px-4 py-3">
+                <span className="text-accent">{list.icon}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block font-semibold text-accent">{list.title}</span>
+                  <span className="block text-sm text-ink-2">{list.detail}</span>
+                </span>
+                <IconChevronRight size={20} className="text-ink-3" />
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </Card>
 
       <Card className="overflow-hidden p-0!">
         <h2 className="px-4 pt-4 text-headline">Your data</h2>

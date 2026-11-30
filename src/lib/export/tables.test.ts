@@ -194,6 +194,49 @@ const db: Db = {
     { purchase_id: 'pu-1', copy_id: 'C-0001' },
   ],
   expenses: [{ id: 'ex-1', spent_on: '2026-11-10', description: 'Bubble wrap, large', amount_cents: 799, note: null, created_at: '2026-11-10T12:00:00Z' }],
+  packagePresets: [
+    { id: 'pp-2', name: 'Single Chase in a protector', weight_oz: 24, length_in: 10, width_in: 8, height_in: 6, sort_order: 2 },
+    { id: 'pp-1', name: 'Single Hero', weight_oz: 14, length_in: 9, width_in: 6, height_in: 6, sort_order: 1 },
+  ],
+  variants: [
+    { id: 'v-3', name: 'Rare Chase', sort_order: 3 },
+    { id: 'v-2', name: 'Chase', sort_order: 2 },
+    { id: 'v-1', name: 'Hero', sort_order: 1 },
+  ],
+  listingTemplates: [
+    { id: 'lt-2', brand_id: 'b-tj', kind: 'set', ebay_title: 'Thrilljoy PIX! {hero} + {chase} Set', ebay_description: null, vinted_title: null, vinted_description: null },
+    { id: 'lt-1', brand_id: 'b-tj', kind: 'figure', ebay_title: 'Thrilljoy PIX! {name} {variant} {license}', ebay_description: '<p>{name}</p>\n<p>Edition of {edition}</p>', vinted_title: null, vinted_description: '-{name}, brand new' },
+  ],
+  listingTexts: [
+    // The Hero and Chase of R-001 sold together: a package typed by hand.
+    { id: 'tx-3', figure_id: null, release_id: 'R-001', ebay_title: 'Draco Malfoy Hero + Chase set', ebay_description: null, vinted_title: null, vinted_description: null, package_preset_id: null, weight_oz: 40, length_in: 12, width_in: 9.5, height_in: 6 },
+    // The Chase: a title that looks like a formula, a description of several lines, a preset.
+    {
+      id: 'tx-2',
+      figure_id: 'F-002',
+      release_id: null,
+      ebay_title: '=Draco Chase "RARE", 1 of 500',
+      ebay_description: '<p>Line one</p>\r\n<p>Line "two", with a comma</p>\n',
+      vinted_title: 'Draco Chase',
+      vinted_description: null,
+      package_preset_id: 'pp-2',
+      weight_oz: null,
+      length_in: null,
+      width_in: null,
+      height_in: null,
+    },
+    // The Hero: nothing written, only prices.
+    { id: 'tx-1', figure_id: 'F-001', release_id: null, ebay_title: null, ebay_description: null, vinted_title: null, vinted_description: null, package_preset_id: null, weight_oz: null, length_in: null, width_in: null, height_in: null },
+  ],
+  listingTextPrices: [
+    { listing_text_id: 'tx-3', platform_id: 'p-ebay', price_cents: null, floor_cents: 0 },
+    { listing_text_id: 'tx-1', platform_id: 'p-vinted', price_cents: 2000, floor_cents: null },
+    { listing_text_id: 'tx-1', platform_id: 'p-ebay', price_cents: 2499, floor_cents: 1800 },
+  ],
+  storageAliases: [
+    { id: 'sa-2', storage_location_id: 'st-2', name: 'Top shelf' },
+    { id: 'sa-1', storage_location_id: 'st-2', name: 'Bookcase' },
+  ],
 }
 const catalogue = buildCatalogue(db)
 
@@ -246,6 +289,11 @@ describe('the full export', () => {
       'selling-sites.csv',
       'pictures.csv',
       'saved-filters.csv',
+      'listing-text.csv',
+      'listing-prices.csv',
+      'listing-templates.csv',
+      'package-presets.csv',
+      'variants.csv',
     ])
   })
 
@@ -271,6 +319,11 @@ describe('the full export', () => {
       'selling-sites.csv': 2,
       'pictures.csv': 1,
       'saved-filters.csv': 1,
+      'listing-text.csv': 3,
+      'listing-prices.csv': 3,
+      'listing-templates.csv': 2,
+      'package-presets.csv': 2,
+      'variants.csv': 3,
     })
   })
 
@@ -460,6 +513,11 @@ describe('the full export', () => {
       ['Thrilljoy Selling Bag 01', '1', '1', '0', '0'],
       ['Shelf', '2', '0', '1', '1'],
     ])
+    // The names a place had before it was renamed, so a data file that still uses one can be traced.
+    expect(read('storage-locations.csv').rows.map((row) => [row.Name, row['Earlier names'], row['Storage id']])).toEqual([
+      ['Thrilljoy Selling Bag 01', '', 'st-1'],
+      ['Shelf', 'Bookcase; Top shelf', 'st-2'],
+    ])
     expect(read('selling-sites.csv').rows.map((row) => [row.Name, row['Fee percent'], row['Fixed fee per order'], row['Fee also charged on sales tax'], row['Live listings'], row.Sales])).toEqual([
       ['eBay', '13.6', '0.40', 'yes', '1', '2'],
       ['Vinted', '0', '0.00', 'no', '0', '1'],
@@ -470,9 +528,106 @@ describe('the full export', () => {
     expect(read('saved-filters.csv').rows[0]).toMatchObject({ Name: 'Chases for sale', Filter: 'f=variant:Chase&f=owner:for_sale' })
   })
 
+  it('lists the saved listing text: one row per figure or set, with its package', () => {
+    const texts = read('listing-text.csv')
+    // Single figures first, by code, then sets.
+    expect(texts.rows.map((row) => [row.For, row.Kind, row['Listing text id']])).toEqual([
+      ['Draco Malfoy (Hero)', 'One figure', 'tx-1'],
+      ['Draco Malfoy (Chase)', 'One figure', 'tx-2'],
+      ['Draco Malfoy + Draco Malfoy (set)', 'A set', 'tx-3'],
+    ])
+    expect(rowWhere(texts, 'Listing text id', 'tx-2')).toMatchObject({
+      Release: 'PIX! Harry Potter, vol. 1',
+      Brand: 'Thrilljoy',
+      // Text somebody could have pasted: a spreadsheet must show it, never run it.
+      'eBay title': '\'=Draco Chase "RARE", 1 of 500',
+      // Line breaks, quotes and commas come back exactly as typed.
+      'eBay description': '<p>Line one</p>\r\n<p>Line "two", with a comma</p>\n',
+      'Vinted title': 'Draco Chase',
+      'Vinted description': '',
+      // A preset: its own weight and size.
+      'Package preset': 'Single Chase in a protector',
+      'Weight (oz)': '24',
+      'Length (in)': '10',
+      'Width (in)': '8',
+      'Height (in)': '6',
+      'Figure code': 'F-002',
+      'Release code': 'R-001',
+      'Figure id': 'F-002',
+      'Release id': '',
+    })
+    // A package typed by hand, for a set: no preset name, a size with a decimal kept.
+    expect(rowWhere(texts, 'Listing text id', 'tx-3')).toMatchObject({
+      'eBay title': 'Draco Malfoy Hero + Chase set',
+      'Package preset': '',
+      'Weight (oz)': '40',
+      'Length (in)': '12',
+      'Width (in)': '9.5',
+      'Height (in)': '6',
+      'Figure code': '',
+      'Release code': 'R-001',
+      'Figure id': '',
+      'Release id': 'R-001',
+    })
+    // Nothing written and no package: empty cells, never 0.
+    expect(rowWhere(texts, 'Listing text id', 'tx-1')).toMatchObject({
+      'eBay title': '',
+      'eBay description': '',
+      'Vinted title': '',
+      'Vinted description': '',
+      'Package preset': '',
+      'Weight (oz)': '',
+      'Length (in)': '',
+      'Width (in)': '',
+      'Height (in)': '',
+    })
+  })
+
+  it('lists the saved prices per site in dollars, an unset one blank and a zero as 0.00', () => {
+    expect(read('listing-prices.csv').rows.map((row) => [row.For, row.Kind, row.Site, row['List price'], row['Floor price'], row['Figure code'], row['Release code'], row['Listing text id'], row['Site id']])).toEqual([
+      ['Draco Malfoy (Hero)', 'One figure', 'eBay', '24.99', '18.00', 'F-001', 'R-001', 'tx-1', 'p-ebay'],
+      ['Draco Malfoy (Hero)', 'One figure', 'Vinted', '20.00', '', 'F-001', 'R-001', 'tx-1', 'p-vinted'],
+      ['Draco Malfoy + Draco Malfoy (set)', 'A set', 'eBay', '', '0.00', '', 'R-001', 'tx-3', 'p-ebay'],
+    ])
+  })
+
+  it('lists the templates, the package presets and the variant list', () => {
+    expect(read('listing-templates.csv').rows.map((row) => [row.Brand, row.For, row['eBay title'], row['eBay description'], row['Vinted title'], row['Vinted description'], row['Template id'], row['Brand id']])).toEqual([
+      ['Thrilljoy', 'One figure', 'Thrilljoy PIX! {name} {variant} {license}', '<p>{name}</p>\n<p>Edition of {edition}</p>', '', '\'-{name}, brand new', 'lt-1', 'b-tj'],
+      ['Thrilljoy', 'A set', 'Thrilljoy PIX! {hero} + {chase} Set', '', '', '', 'lt-2', 'b-tj'],
+    ])
+    expect(read('package-presets.csv').rows.map((row) => [row.Name, row['Weight (oz)'], row['Length (in)'], row['Width (in)'], row['Height (in)'], row.Order, row['Saved listing texts using it'], row['Preset id']])).toEqual([
+      ['Single Hero', '14', '9', '6', '6', '1', '0', 'pp-1'],
+      ['Single Chase in a protector', '24', '10', '8', '6', '2', '1', 'pp-2'],
+    ])
+    expect(read('variants.csv').rows.map((row) => [row.Name, row.Order, row['Figures with this variant'], row['Variant id']])).toEqual([
+      ['Hero', '1', '1', 'v-1'],
+      ['Chase', '2', '1', 'v-2'],
+      ['Rare Chase', '3', '0', 'v-3'],
+    ])
+  })
+
+  it('still lists a saved text whose figure, release, preset or site is no longer there', () => {
+    const orphaned: Db = {
+      ...db,
+      listingTexts: [
+        { ...db.listingTexts[1], id: 'tx-gone-figure', figure_id: 'F-999', package_preset_id: 'pp-999', weight_oz: 5, length_in: 1, width_in: 2, height_in: 3 },
+        { ...db.listingTexts[0], id: 'tx-gone-release', release_id: 'R-999' },
+      ],
+      listingTextPrices: [{ listing_text_id: 'tx-gone-figure', platform_id: 'p-999', price_cents: 100, floor_cents: null }],
+    }
+    const made = exportEverything(orphaned, buildCatalogue(orphaned), '2026-11-30')
+    const texts = table(named(made, 'listing-text.csv'))
+    expect(rowWhere(texts, 'Listing text id', 'tx-gone-figure')).toMatchObject({ For: '', Kind: 'One figure', Release: '', 'Package preset': '', 'Weight (oz)': '5', 'Length (in)': '1', 'Figure code': '', 'Figure id': 'F-999' })
+    expect(rowWhere(texts, 'Listing text id', 'tx-gone-release')).toMatchObject({ For: '', Kind: 'A set', Release: '', 'Release code': '', 'Release id': 'R-999' })
+    expect(table(named(made, 'listing-prices.csv')).rows).toEqual([
+      { For: '', Kind: 'One figure', Site: '', 'List price': '1.00', 'Floor price': '', 'Figure code': '', 'Release code': '', 'Listing text id': 'tx-gone-figure', 'Site id': 'p-999' },
+    ])
+  })
+
   it('still makes every file, headings only, when the app is empty', () => {
     const empty = exportEverything(EMPTY_DB, buildCatalogue(EMPTY_DB), '2026-11-30')
-    expect(empty).toHaveLength(16)
+    expect(empty).toHaveLength(21)
     for (const file of empty.slice(1)) {
       expect(file.rows).toBe(0)
       expect(parseCsv(file.text)).toHaveLength(1)

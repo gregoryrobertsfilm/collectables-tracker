@@ -125,5 +125,12 @@ export function dbFromImport(data: ImportData): Db {
     purchases: [],
     purchaseCopies: [],
     expenses: [],
+    // Nothing in a data file: saved listing text, templates, presets and earlier names are made in the app.
+    listingTexts: [],
+    listingTextPrices: [],
+    listingTemplates: [],
+    packagePresets: [],
+    variants: [],
+    storageAliases: [],
   }
 }
