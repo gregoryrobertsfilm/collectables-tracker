@@ -145,8 +145,13 @@ function Form({ existing }: { existing: ListingView | undefined }) {
     const over = titleLength(followedTitle.text) - EBAY_TITLE_MAX
     if (over > 0 && siteName.trim().toLowerCase() === 'ebay') titleHint += `. It is ${over} over eBay’s ${EBAY_TITLE_MAX} characters`
   }
+  // The figure's own amount is named as its page's "Value and prices" card names it, which is where he changes it.
   const amountHint = (typed: string | null, amount: EffectivePrice | undefined, word: 'price' | 'floor') =>
-    typed !== null || !amount || amount.cents === null ? undefined : amount.source === 'figure' ? `Your usual ${word} for this figure` : `From your saved ${siteName.trim() || 'site'} ${word}`
+    typed !== null || !amount || amount.cents === null
+      ? undefined
+      : amount.source === 'figure'
+        ? `This figure’s ${word === 'price' ? 'target price' : 'floor price'}`
+        : `From your saved ${siteName.trim() || 'site'} ${word}`
   // The saved-text screen comes back to this form: the same listing, or a new one for the same figures and site.
   const here = l
     ? `/listing/${encodeURIComponent(l.id)}`

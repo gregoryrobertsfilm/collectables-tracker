@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
@@ -5,7 +6,7 @@ import type { Db, ListingTemplate, PackagePreset } from '../data/types'
 import { buildCatalogue } from '../lib/catalogue/build'
 import { effectiveText, titleLength } from '../lib/listing-text/effective'
 import { baseDb, savedText } from '../lib/listing-text/test-fixtures'
-import { ListingTextCard, ListingTextRows, ListingTextSummary, listingTextPath } from './ListingTextCard'
+import { ListingTextCard, ListingTextRows, ListingTextSummary, listingTextEditState, listingTextPath, listingTextTab } from './ListingTextCard'
 
 /**
  * The "Listing text" card drawn to text (no browser): the words on it are the saved
@@ -26,13 +27,16 @@ const plain = (html: string) =>
     .replace(/&amp;/g, '&')
     .replace(/\s+/g, ' ')
 
-/** The card for one figure of a made-up collection, as markup and as plain text. */
-function draw(db: Db, figureId: string): { html: string; text: string } {
+/**
+ * The card for one figure of a made-up collection, as markup and as plain text. `state`
+ * is the navigation state the figure's page was opened with (what the edit screen hands back).
+ */
+function draw(db: Db, figureId: string, state: unknown = null): { html: string; text: string } {
   current = db
   const entry = buildCatalogue(db).byKey.get(figureId)
   if (!entry) throw new Error(`no figure ${figureId} in the test collection`)
   const html = renderToStaticMarkup(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[{ pathname: `/figure/${figureId}`, state }]}>
       <ListingTextCard entry={entry} />
     </MemoryRouter>,
   )
@@ -61,9 +65,10 @@ describe('the Listing text card', () => {
     expect(text).toContain('eBay title Thrilljoy PIX! Draco Malfoy Chase 33 / 80')
     expect(text).toContain('Vinted title Draco Malfoy PIX!')
     expect(text).toContain('Vinted description Not written yet')
-    // A saved price for eBay; the other sites fall back to the figure's usual price and floor, and say so.
+    // A saved price for eBay; the other sites fall back to the figure's own target price and floor price, and say so.
     expect(text).toContain('eBay $29.99, floor $20.00')
-    expect(text).toContain('Vinted $24.99 (your usual price), floor $18.00 (your usual floor)')
+    expect(text).toContain('Vinted $24.99 (this figure’s target price), floor $18.00 (this figure’s floor price)')
+    expect(text).not.toContain('usual')
     expect(text).toContain('Package Single Hero: 14 oz, 9 x 6 x 6 in')
     expect(text).not.toContain('From your template')
     expect(text).not.toContain('Write listing text')
@@ -147,8 +152,8 @@ describe('the Listing text card', () => {
     expect(text).not.toContain('Edit')
   })
 
-  it('a usual price alone is not listing text: the invitation still shows', () => {
-    // Draco has a usual price and floor on the figure, but nothing saved here.
+  it('a target price alone is not listing text: the invitation still shows', () => {
+    // Draco has a target price and floor price on the figure, but nothing saved here.
     expect(draw(baseDb, 'f-draco').text).toContain('Write listing text')
     expect(draw(baseDb, 'f-burr').text).toContain('Or set up a template for every Funko figure')
   })
@@ -176,6 +181,41 @@ describe('the Listing text card', () => {
     }
   })
 
+  it('opens on "The set" when the page comes back from the set’s edit screen, and on "This figure" otherwise', () => {
+    const db: Db = { ...withSaved, listingTexts: [...withSaved.listingTexts, savedText('t2', { release_id: 'r-hp', vinted_title: 'Harry Potter PIX! pair' })] }
+    const pressed = (html: string, label: string) => new RegExp(`<button[^>]*aria-pressed="true"[^>]*>${label}</button>`).test(html)
+
+    // As the edit screen hands it back after saving (or backing out of) the set's text.
+    const back = draw(db, 'f-draco', { back: '/catalogue?q=draco', listingText: 'set' })
+    expect(pressed(back.html, 'The set')).toBe(true)
+    expect(pressed(back.html, 'This figure')).toBe(false)
+    expect(back.text).toContain('Bellatrix + Draco Malfoy (set)')
+    expect(back.text).toContain('Vinted title Harry Potter PIX! pair')
+    expect(back.text).not.toContain('Thrilljoy PIX! Draco Malfoy Chase')
+    expect(back.html).toContain('href="/figure/f-draco/set-text"')
+
+    // Opened from the catalogue, or back from the figure's own text: the figure.
+    for (const state of [null, { back: '/catalogue?q=draco' }, { back: '/catalogue', listingText: 'figure' }]) {
+      const first = draw(db, 'f-draco', state)
+      expect(pressed(first.html, 'This figure')).toBe(true)
+      expect(first.text).toContain('eBay title Thrilljoy PIX! Draco Malfoy Chase')
+      expect(first.html).toContain('href="/figure/f-draco/text"')
+    }
+  })
+
+  it('a set with nothing written yet still comes back on "The set", with its own invitation', () => {
+    const { html, text } = draw(baseDb, 'f-draco', { listingText: 'set' })
+    expect(html).toMatch(/<button[^>]*aria-pressed="true"[^>]*>The set<\/button>/)
+    expect(text).toContain('when you list these together as a set')
+    expect(html).toContain('href="/figure/f-draco/set-text"')
+  })
+
+  it('a figure whose release has no set ignores a "set" left in the page’s state', () => {
+    const { html, text } = draw(baseDb, 'f-cat', { listingText: 'set' })
+    expect(text).not.toContain('The set')
+    expect(html).toContain('href="/figure/f-cat/text"')
+  })
+
   it('draws nothing for a sealed blind box', () => {
     current = baseDb
     const entry = buildCatalogue(baseDb).byKey.get('f-cat')
@@ -196,7 +236,7 @@ describe('the rows for a set', () => {
     return plain(renderToStaticMarkup(<ListingTextRows effective={effective} />))
   }
 
-  it('fills the set template with both figures, and has no usual price to fall back on', () => {
+  it('fills the set template with both figures, and has no target price to fall back on', () => {
     const db: Db = { ...baseDb, listingTemplates: [template('set', { ebay_title: '{brand} {release} set: {hero} + {chase}' })] }
     const text = rows(db)
     expect(text).toContain('eBay title Thrilljoy PIX! Harry Potter set: Bellatrix + Draco Malfoy')
@@ -261,6 +301,37 @@ describe('the saved text block on the listing form', () => {
     expect(text).toContain('Description Not written yet')
     expect(text).toContain('Package Not set yet')
     expect(html).not.toContain('>Copy<')
+  })
+})
+
+describe('coming back from the edit screen', () => {
+  it('hands the edit screen the page’s own state plus which of the two was showing', () => {
+    // The page's state (which list it was opened from) is kept; the tab is added.
+    expect(listingTextEditState('f-draco', { back: '/catalogue?q=draco' }, 'set')).toEqual({ back: '/figure/f-draco', backState: { back: '/catalogue?q=draco', listingText: 'set' } })
+    expect(listingTextEditState('a b/c', null, 'figure')).toEqual({ back: '/figure/a%20b%2Fc', backState: { listingText: 'figure' } })
+    // Choosing the other one before editing replaces what an earlier trip left there.
+    expect(listingTextEditState('f-draco', { back: '/catalogue', listingText: 'set' }, 'figure').backState).toEqual({ back: '/catalogue', listingText: 'figure' })
+    // State that is not a record (nothing this app makes) is not spread into the new one.
+    expect(listingTextEditState('f-draco', 'odd', 'set').backState).toEqual({ listingText: 'set' })
+  })
+
+  it('reads the tab back from that state: the set after the set’s text, otherwise the figure', () => {
+    expect(listingTextTab(listingTextEditState('f-draco', { back: '/catalogue' }, 'set').backState)).toBe('set')
+    expect(listingTextTab(listingTextEditState('f-draco', null, 'figure').backState)).toBe('figure')
+    for (const state of [null, undefined, 'set', { back: '/catalogue' }, { listingText: 'other' }]) expect(listingTextTab(state)).toBe('figure')
+  })
+})
+
+describe('one name for the figure’s own price', () => {
+  it('the figure page’s Value and prices card uses the words the hints use: Target price and Floor price', () => {
+    // The hints on the card, the saved-text screen and the listing form say "this figure’s
+    // target price" / "floor price". Those words must be on the screen where he changes them.
+    const page = readFileSync(new URL('../screens/FigurePage.tsx', import.meta.url), 'utf8')
+    expect(page).toContain('>Target price</dt>')
+    expect(page).toContain('>Floor price</dt>')
+    expect(page).toContain('label="Target price (what you list at)"')
+    expect(page).toContain('label="Floor price (lowest you’d take)"')
+    expect(page).not.toContain('Target list price')
   })
 })
 

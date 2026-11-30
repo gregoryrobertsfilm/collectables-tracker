@@ -1,5 +1,5 @@
 import type { Db, Figure, ListingTextKind, Release } from '../../data/types'
-import { figureName, isVariant } from './targets'
+import { figureName, isVariant, namesTogether } from './targets'
 
 /**
  * Templates: the starting text for every figure (or set) of a brand, with words in curly
@@ -8,7 +8,7 @@ import { figureName, isVariant } from './targets'
 
 /** Every placeholder, in the order the template screen offers them. `kinds` says where each one has something to say. */
 export const PLACEHOLDERS: Array<{ name: string; label: string; kinds: ListingTextKind[] }> = [
-  { name: 'name', label: 'The figure’s name (for a set: both names)', kinds: ['figure', 'set'] },
+  { name: 'name', label: 'The figure’s name (for a set: both names, or the one name when they share it)', kinds: ['figure', 'set'] },
   { name: 'variant', label: 'Hero, Chase and so on', kinds: ['figure'] },
   { name: 'release', label: 'The release’s name', kinds: ['figure', 'set'] },
   { name: 'license', label: 'The license, such as Harry Potter', kinds: ['figure', 'set'] },
@@ -97,13 +97,33 @@ const LONE_SEPARATORS = '-–—/~'
 
 type Side = { kind: 'edge' } | { kind: 'text' } | { kind: 'separator'; at: number }
 
-/** What stands to the left of position `from`, past any spaces: the line's edge (or an opening bracket), a separator, or words. */
+/**
+ * Where an HTML element begins, seen from inside it: an opening tag that ends where the
+ * text ends ("<p>", "<li class='x'>", and "<br>", which starts a new line). A closing tag
+ * ("Brand</b> ") is not one: the words before it carry on. Nor is a lone ">" ("5 > 3", "->").
+ */
+const ELEMENT_OPENS_HERE = /<[A-Za-z][^<>]*>$/
+/**
+ * Where an HTML element ends, seen from inside it: a closing tag ("</p>") or a line break
+ * ("<br>"). An opening tag (" <b>more") is not one: the words carry on inside it. Nor is a
+ * lone "<" ("3 < 5").
+ */
+const ELEMENT_CLOSES_HERE = /^<(?:\/|br\b)/i
+/** Full stops, exclamation or question marks that end a sentence. A point that starts a number or a word (".5 oz", ".com") is not one. */
+const SENTENCE_ENDS_HERE = /^[.!?]+(?=[\s)\]"'”’<]|$)/
+
+/**
+ * What stands to the left of position `from`, past any spaces: an edge (the line's start,
+ * an opening bracket, or the start of an HTML element: the eBay description is HTML, where
+ * nearly every line sits inside tags), a separator, or words.
+ */
 function lookLeft(line: string, from: number): Side {
   let at = from - 1
   while (at >= 0 && line[at] === ' ') at--
   if (at < 0) return { kind: 'edge' }
   const char = line[at]
   if (char === '(' || char === '[') return { kind: 'edge' }
+  if (char === '>' && ELEMENT_OPENS_HERE.test(line.slice(0, at + 1))) return { kind: 'edge' }
   if (SEPARATORS.includes(char)) return { kind: 'separator', at }
   if (LONE_SEPARATORS.includes(char)) {
     const before = at === 0 ? ' ' : line[at - 1]
@@ -112,13 +132,19 @@ function lookLeft(line: string, from: number): Side {
   return { kind: 'text' }
 }
 
-/** The same, looking right from position `from`. */
+/**
+ * The same, looking right from position `from`: the line's end, a closing bracket or the
+ * end of an HTML element is an edge. So is the full stop that ends the sentence: in
+ * "Name - {license}." the dash has nothing left to separate.
+ */
 function lookRight(line: string, from: number): Side {
   let at = from
   while (at < line.length && line[at] === ' ') at++
   if (at >= line.length) return { kind: 'edge' }
   const char = line[at]
   if (char === ')' || char === ']') return { kind: 'edge' }
+  if (char === '<' && ELEMENT_CLOSES_HERE.test(line.slice(at))) return { kind: 'edge' }
+  if (SENTENCE_ENDS_HERE.test(line.slice(at))) return { kind: 'edge' }
   if (SEPARATORS.includes(char)) return { kind: 'separator', at }
   if (LONE_SEPARATORS.includes(char)) {
     const after = at === line.length - 1 ? ' ' : line[at + 1]
@@ -131,8 +157,8 @@ const cut = (line: string, at: number) => line.slice(0, at) + line.slice(at + 1)
 
 /**
  * Takes out ONE separator that an empty placeholder left with nothing to separate: one at
- * the start or end of the line (or of a bracket), or the second of two in a row. Returns
- * the line unchanged when there is none.
+ * the start or end of the line (or of a bracket, an HTML element or a sentence), or the
+ * second of two in a row. Returns the line unchanged when there is none.
  */
 function dropOneDangling(line: string): string {
   for (const match of line.matchAll(/\uE000(?: *\uE000)*/g)) {
@@ -150,10 +176,22 @@ function dropEmptyBrackets(line: string): string {
   return line.replace(/\([ \uE000]*\)|\[[ \uE000]*\]/g, EMPTY)
 }
 
+/**
+ * An HTML element with nothing left inside but empty placeholders becomes an empty spot
+ * too: "<li>{feature}</li>" would otherwise show as an empty bullet, and "Name - <i></i>"
+ * would keep its dash. A table cell stays, because taking one out would shift the columns
+ * after it. An empty element he typed himself (no placeholder inside) is never touched.
+ */
+function dropEmptiedElements(line: string): string {
+  return line.replace(/<([A-Za-z][A-Za-z0-9]*)\b[^<>]*>[ \uE000]*\uE000[ \uE000]*<\/\1\s*>/gi, (whole: string, tag: string) =>
+    /^t[dh]$/i.test(tag) ? whole : EMPTY,
+  )
+}
+
 function tidyLine(raw: string): string {
   let line = raw.replace(/[ \t]+/g, ' ')
   for (;;) {
-    const next = dropOneDangling(dropEmptyBrackets(line))
+    const next = dropOneDangling(dropEmptiedElements(dropEmptyBrackets(line)))
     if (next === line) break
     line = next
   }
@@ -162,12 +200,17 @@ function tidyLine(raw: string): string {
       // An empty spot just inside a bracket takes its spaces with it: "( Hamilton)" becomes "(Hamilton)".
       .replace(/([([])[ \uE000]*\uE000[ \uE000]*/g, '$1')
       .replace(/[ \uE000]*\uE000[ \uE000]*([)\]])/g, '$1')
+      // The same just inside an HTML element: after its opening tag ("<p> Draco" becomes "<p>Draco"), before its
+      // closing tag, and before a line break tag. Between two elements ("</b> <i>") the space is his and stays.
+      .replace(/(<[A-Za-z][^<>]*>)[ \uE000]*\uE000[ \uE000]*/g, '$1')
+      .replace(/[ \uE000]*\uE000[ \uE000]*(?=<\/|<br\b)/gi, '')
       .split(EMPTY)
       .join('')
       .replace(/ {2,}/g, ' ')
       // No space before punctuation that ends something. A point that starts a number or a word (".5 oz", ".com"),
-      // a "!important" and a colon that starts something (":)") are left alone.
-      .replace(/ +([,;])/g, '$1')
+      // a "!important", and a colon or semicolon that starts something (":)", ";)") are left alone.
+      .replace(/ +,/g, ',')
+      .replace(/ +;(?=[ <]|$)/g, ';')
       .replace(/ +([.!?]+)(?=[\s)\]"'”’<]|$)/g, '$1')
       .replace(/ +:(?= |$)/g, ':')
       .trim()
@@ -176,9 +219,11 @@ function tidyLine(raw: string): string {
 
 /**
  * Tidies a filled-in template, line by line: runs of spaces and tabs become one space, a
- * space before , . ; : ! ? goes, empty brackets () and [] go, a separator ( - | , ) that an
- * empty placeholder left dangling at the start or end of a line, or doubled in the
- * middle, goes, and the line is trimmed. A line left with nothing because its
+ * space before , . ; : ! ? goes (a smiley such as ":)" or ";)" keeps its space), empty
+ * brackets () and [] go, a separator ( - | , ) that an empty placeholder left dangling at
+ * the start or end of a line, of an HTML element ("<p>Name - </p>") or of a sentence, or
+ * doubled in the middle, goes, an HTML element left with nothing inside but empty
+ * placeholders goes (a table cell stays), and the line is trimmed. A line left with nothing because its
  * placeholders were empty is dropped altogether. Line breaks are otherwise kept; three or
  * more blank lines in a row become one, and blank lines at the very start and end go.
  *
@@ -257,9 +302,11 @@ export function figureValues(db: Db, figure: Figure): PlaceholderValues {
 
 /**
  * The placeholder values for a release's figures sold together. {name} is the names joined
- * with " + "; {hero} and {chase} are the figures of those variants (when there is none of
- * a variant: the first, or the second, of the others). What belongs to one figure only
- * (variant, box number and the rest) is empty.
+ * with " + ", a name the figures share said once ("Jon Snow", not "Jon Snow + Jon Snow");
+ * {hero} and {chase} are the names of the figures of those variants (when there is none of
+ * a variant: the first, or the second, of the others), each given even when they are the
+ * same, so "{hero} Hero + {chase} Chase" still reads right. What belongs to one figure
+ * only (variant, box number and the rest) is empty.
  */
 export function setValues(db: Db, release: Release, figures: Figure[]): PlaceholderValues {
   const heroByVariant = figures.find((f) => isVariant(f, 'Hero'))
@@ -267,7 +314,7 @@ export function setValues(db: Db, release: Release, figures: Figure[]): Placehol
   const hero = heroByVariant ?? figures.find((f) => f !== chaseByVariant)
   const chase = chaseByVariant ?? figures.find((f) => f !== hero)
   return {
-    name: figures.map((f) => str(figureName(f))).filter(Boolean).join(' + '),
+    name: namesTogether(figures),
     variant: '',
     ...releaseValues(db, release),
     box: '',

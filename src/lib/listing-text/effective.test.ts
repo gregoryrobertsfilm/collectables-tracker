@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Db, ListingTemplate, PackagePreset } from '../../data/types'
 import { EBAY_TITLE_MAX, TEXT_FIELDS, descriptionForSite, effectiveText, priceForSite, titleForSite, titleLength, valuesFor, type Effective } from './effective'
 import type { Target } from './targets'
-import { baseDb, savedText } from './test-fixtures'
+import { baseDb, sameNameDb, savedText } from './test-fixtures'
 
 const DRACO: Target = { kind: 'figure', figureId: 'f-draco' }
 const BELLA: Target = { kind: 'figure', figureId: 'f-bella' }
@@ -44,6 +44,16 @@ describe('the text that applies', () => {
       unknown: [],
     })
     expect(out.fields.vinted_title).toEqual({ text: 'Draco Malfoy Chase PIX!', source: 'template', unknown: [] })
+  })
+
+  it('fills a set whose Hero and Chase share a name without saying the name twice', () => {
+    const snow: Db = {
+      ...sameNameDb,
+      listingTemplates: [template('lt-s', 'thrilljoy', 'set', { ebay_title: '{brand} PIX! {name} Hero + Chase Set {license}', ebay_description: '<p>{hero} (Hero) and {chase} (Chase).</p>' })],
+    }
+    const out = get(snow, { kind: 'set', releaseId: 'r-snow' })
+    expect(out.fields.ebay_title.text).toBe('Thrilljoy PIX! Jon Snow Hero + Chase Set Game of Thrones')
+    expect(out.fields.ebay_description.text).toBe('<p>Jon Snow (Hero) and Jon Snow (Chase).</p>')
   })
 
   it('has nothing for a field with no saved text and no template', () => {

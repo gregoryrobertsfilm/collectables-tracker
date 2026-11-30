@@ -107,7 +107,8 @@ describe('saved listing text, from the form to the database and back', () => {
     expect(first).toMatchObject({ figure_id: chase, ebay_title: 'Thrilljoy PIX! Draco Malfoy Chase', weight_oz: 24, length_in: 10, width_in: 8.5, height_in: 6.25 })
     // Nothing he did not touch is sent.
     expect(first).not.toHaveProperty('vinted_title')
-    expect(first).not.toHaveProperty('package_preset_id')
+    // The package is one choice, so a changed package goes whole: a package typed by hand says "no preset" with it.
+    expect(first).toMatchObject({ package_preset_id: null })
 
     let db = await read()
     expect(db.listingTexts).toHaveLength(1)
@@ -158,6 +159,8 @@ describe('saved listing text, from the form to the database and back', () => {
     expect(fourth).toEqual({
       figure_id: chase,
       ebay_title: null,
+      // The package goes whole ("no preset" was already so, and is sent all the same).
+      package_preset_id: null,
       weight_oz: null,
       length_in: null,
       width_in: null,

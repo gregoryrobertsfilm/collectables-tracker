@@ -2,7 +2,10 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { describe, expect, it } from 'vitest'
 import {
   DataError,
+  earlierNameOf,
+  earlierNameTaken,
   friendlyDataError,
+  isNamed,
   LISTING_TEMPLATE_COLUMNS,
   LISTING_TEXT_COLUMNS,
   LISTING_TEXT_PRICE_COLUMNS,
@@ -10,6 +13,7 @@ import {
   loadAll,
   PACKAGE_PRESET_COLUMNS,
   packagePresetFromRow,
+  sendSync,
   STORAGE_ALIAS_COLUMNS,
   VARIANT_COLUMNS,
 } from './inventory'
@@ -172,5 +176,148 @@ describe('weights and sizes read from the database', () => {
   it('leaves the text fields exactly as they are', () => {
     const typed = { ...text, ebay_title: '  Draco  ', ebay_description: '<p>one</p>\n<p>two</p>' }
     expect(listingTextFromRow(typed)).toEqual(typed)
+  })
+})
+
+// ---------------------------------------------------------------------------------------
+// Syncing a data file, and renamed storage places
+// ---------------------------------------------------------------------------------------
+
+type Problem = { code?: string; message: string }
+
+/** A stand-in for the database connection that answers each database function from the list given, and notes what was called. */
+function fakeFunctions(answers: Record<string, { data?: unknown; error?: Problem }>) {
+  const called: Array<{ name: string; args: unknown }> = []
+  const client = {
+    rpc: async (name: string, args: unknown) => {
+      called.push({ name, args })
+      const answer = answers[name] ?? { data: {} }
+      return answer.error ? { data: null, error: answer.error } : { data: answer.data ?? null, error: null }
+    },
+  }
+  return { client: client as unknown as SupabaseClient, called }
+}
+
+describe('sendSync: a data-file sync goes through the check for a renamed storage place', () => {
+  const payload = { file_name: 'Thrilljoy.xlsx', storage_locations: [{ name: 'Thrilljoy Selling Bag 02', sort_order: 2 }] }
+  const STOPPED = 'This sync was stopped: the storage place Thrilljoy Selling Bag 02 is now called Blue tub, and this device had not caught up yet. Look at the list again, then sync.'
+
+  it('calls sync_file (never sync_batch directly) and gives its counts back', async () => {
+    const { client, called } = fakeFunctions({ sync_file: { data: { copies_added: 3, copies_retired: 1 } } })
+    let reread = 0
+    expect(await sendSync(client, payload, async () => void reread++)).toEqual({ copies_added: 3, copies_retired: 1 })
+    expect(called).toEqual([{ name: 'sync_file', args: { payload } }])
+    expect(reread).toBe(0)
+  })
+
+  it('when the database stops the sync, reads the latest data first and then says why, in its own words', async () => {
+    const { client, called } = fakeFunctions({ sync_file: { error: { code: 'P0001', message: STOPPED } } })
+    const order: string[] = []
+    const sent = sendSync(client, payload, async () => void order.push('read again')).catch((problem: unknown) => {
+      order.push('refused')
+      return problem
+    })
+    const problem = await sent
+    expect(order).toEqual(['read again', 'refused'])
+    expect(problem).toBeInstanceOf(DataError)
+    expect((problem as DataError).message).toBe(`${STOPPED} Nothing was changed.`)
+    // It is not sent a second time, and never to the older function, which would undo the rename.
+    expect(called.map((call) => call.name)).toEqual(['sync_file'])
+  })
+
+  it('still says why when the latest data could not be read', async () => {
+    const { client } = fakeFunctions({ sync_file: { error: { code: 'P0001', message: STOPPED } } })
+    await expect(sendSync(client, payload, () => Promise.reject(new Error('offline')))).rejects.toThrow(`${STOPPED} Nothing was changed.`)
+  })
+
+  it('uses the older function only when the new one does not exist yet (the app published a moment before its migration)', async () => {
+    const missing = { code: 'PGRST202', message: 'Could not find the function public.sync_file(payload) in the schema cache' }
+    const { client, called } = fakeFunctions({ sync_file: { error: missing }, sync_batch: { data: { copies_added: 0 } } })
+    expect(await sendSync(client, payload, async () => {})).toEqual({ copies_added: 0 })
+    expect(called).toEqual([
+      { name: 'sync_file', args: { payload } },
+      { name: 'sync_batch', args: { payload } },
+    ])
+  })
+
+  it('does not fall back, or read again, for any other problem', async () => {
+    for (const error of [{ code: '42501', message: 'permission denied for function sync_file' }, { message: 'TypeError: Failed to fetch' }]) {
+      const { client, called } = fakeFunctions({ sync_file: { error } })
+      let reread = 0
+      await expect(sendSync(client, payload, async () => void reread++)).rejects.toBeInstanceOf(DataError)
+      expect(called.map((call) => call.name)).toEqual(['sync_file'])
+      expect(reread).toBe(0)
+    }
+  })
+
+  it('gives empty counts, not nothing, when the database sends none', async () => {
+    const { client } = fakeFunctions({ sync_file: {} })
+    expect(await sendSync(client, payload, async () => {})).toEqual({})
+  })
+})
+
+describe('isNamed: after a rename that got no answer, was it saved all the same?', () => {
+  /** Answers the one-row read of a record's name, and notes what was asked. */
+  function fakeRow(answer: { data?: unknown; error?: Problem } | 'offline') {
+    const asked: string[] = []
+    const client = {
+      from: (table: string) => ({
+        select: (columns: string) => ({
+          eq: (column: string, value: string) => ({
+            maybeSingle: async () => {
+              asked.push(`${table} ${columns} ${column}=${value}`)
+              if (answer === 'offline') throw new TypeError('Failed to fetch')
+              return answer.error ? { data: null, error: answer.error } : { data: answer.data ?? null, error: null }
+            },
+          }),
+        }),
+      }),
+    }
+    return { client: client as unknown as SupabaseClient, asked }
+  }
+
+  it('is true only when the record has exactly the new name', async () => {
+    const { client, asked } = fakeRow({ data: { name: 'Closet' } })
+    expect(await isNamed(client, 'storage_locations', 's-1', 'Closet')).toBe(true)
+    expect(asked).toEqual(['storage_locations name id=s-1'])
+    expect(await isNamed(client, 'storage_locations', 's-1', 'closet')).toBe(false)
+    expect(await isNamed(fakeRow({ data: { name: 'Shelf' } }).client, 'storage_locations', 's-1', 'Closet')).toBe(false)
+    expect(await isNamed(fakeRow({ data: { name: 'Mercari US' } }).client, 'platforms', 'p-1', 'Mercari US')).toBe(true)
+  })
+
+  it('is false when the record is gone or cannot be read (it never throws)', async () => {
+    expect(await isNamed(fakeRow({ data: null }).client, 'storage_locations', 's-1', 'Closet')).toBe(false)
+    expect(await isNamed(fakeRow({ error: { code: '42501', message: 'permission denied' } }).client, 'storage_locations', 's-1', 'Closet')).toBe(false)
+    expect(await isNamed(fakeRow('offline').client, 'platforms', 'p-1', 'Closet')).toBe(false)
+  })
+})
+
+describe('a new storage place cannot take another place’s earlier name', () => {
+  const db = {
+    storageLocations: [
+      { id: 's-1', name: 'Blue tub', sort_order: 1 },
+      { id: 's-2', name: 'Thrilljoy Selling Bag 03', sort_order: 2 },
+    ],
+    storageAliases: [
+      { id: 'a-1', storage_location_id: 's-1', name: 'Thrilljoy Selling Bag 02' },
+      { id: 'a-2', storage_location_id: 'gone', name: 'Old shelf' },
+    ],
+  }
+
+  it('finds the place that used to have the name, whatever the capitals', () => {
+    expect(earlierNameOf(db, 'thrilljoy selling BAG 02')).toEqual({ place: 'Blue tub', earlier: 'Thrilljoy Selling Bag 02' })
+  })
+
+  it('finds nothing for a name nobody has had, a name in use today, or an earlier name whose place is gone', () => {
+    expect(earlierNameOf(db, 'Garage')).toBeUndefined()
+    expect(earlierNameOf(db, 'Blue tub')).toBeUndefined()
+    expect(earlierNameOf(db, 'Old shelf')).toBeUndefined()
+    expect(earlierNameOf({ storageLocations: db.storageLocations, storageAliases: [] }, 'Thrilljoy Selling Bag 02')).toBeUndefined()
+  })
+
+  it('says why in plain words, the same words the database uses for a rename', () => {
+    expect(earlierNameTaken({ place: 'Blue tub', earlier: 'Thrilljoy Selling Bag 02' })).toBe(
+      'Blue tub used to be called Thrilljoy Selling Bag 02, and a data file may still use that name for it. Choose another name.',
+    )
   })
 })

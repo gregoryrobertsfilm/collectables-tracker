@@ -1,4 +1,4 @@
-import type { Db, ListingText } from '../../data/types'
+import type { Db, ListingText, PackagePreset } from '../../data/types'
 import { moneyText, readMoney } from '../form-values'
 import { EBAY_TITLE_MAX, TEXT_FIELDS, titleLength, type TextField } from './effective'
 import { inchesBox, readInches, readWeight, weightBoxes } from './package'
@@ -7,7 +7,8 @@ import { textFor, type Target } from './targets'
 /**
  * The saved-text form's logic, kept out of the screen: what the boxes start with, and
  * what a save sends. Only what he changed is sent, so a phone with old data cannot undo
- * a change made on the computer. Pure: no screen, no database.
+ * a change made on the computer. The package is ONE choice (a preset, numbers typed by
+ * hand, or none), so when he changes it the whole of it is sent. Pure: no screen, no database.
  */
 
 /** The package choice "No package set". */
@@ -76,17 +77,29 @@ export function withPrice(state: TextFormState, platformId: string, box: 'price'
   return { ...state, prices: { ...state.prices, [platformId]: { ...(state.prices[platformId] ?? NO_PRICES), [box]: text } } }
 }
 
+type PackageBoxes = Pick<TextFormState, 'pounds' | 'ounces' | 'length' | 'width' | 'height'>
+const BOX_NAMES: Array<keyof PackageBoxes> = ['pounds', 'ounces', 'length', 'width', 'height']
+const BLANK_BOXES: PackageBoxes = { pounds: '', ounces: '', length: '', width: '', height: '' }
+
+/** A preset's weight and size as the hand-typed boxes would show them. */
+function presetBoxes(preset: PackagePreset): PackageBoxes {
+  return { ...weightBoxes(preset.weight_oz), length: inchesBox(preset.length_in), width: inchesBox(preset.width_in), height: inchesBox(preset.height_in) }
+}
+
 /**
- * The form with another package chosen. Going from a preset to "Type one for this
- * figure…" with the boxes still blank starts them from that preset's weight and size, so
- * he only changes what differs.
+ * The form with another package chosen. Choosing "Type one for this figure…" starts the
+ * boxes from the choice he is leaving, so he only changes what differs: a preset's weight
+ * and size, or blank after "No package set". Numbers he typed or changed himself are
+ * never replaced. The boxes count as his own unless they are blank or still hold exactly
+ * one of his presets' numbers (which is how they look when the form filled them in).
  */
 export function choosePackage(db: Db, state: TextFormState, choice: string): TextFormState {
   if (choice !== PACKAGE_CUSTOM || state.preset === PACKAGE_CUSTOM) return { ...state, preset: choice }
-  const blank = [state.pounds, state.ounces, state.length, state.width, state.height].every((box) => box.trim() === '')
+  const holds = (boxes: PackageBoxes) => BOX_NAMES.every((name) => state[name].trim() === boxes[name])
+  const hisOwn = !holds(BLANK_BOXES) && !db.packagePresets.some((preset) => holds(presetBoxes(preset)))
+  if (hisOwn) return { ...state, preset: choice }
   const from = db.packagePresets.find((p) => p.id === state.preset)
-  if (!blank || !from) return { ...state, preset: choice }
-  return { ...state, preset: choice, ...weightBoxes(from.weight_oz), length: inchesBox(from.length_in), width: inchesBox(from.width_in), height: inchesBox(from.height_in) }
+  return { ...state, preset: choice, ...(from ? presetBoxes(from) : BLANK_BOXES) }
 }
 
 type PackageColumns = Pick<ListingText, 'package_preset_id' | 'weight_oz' | 'length_in' | 'width_in' | 'height_in'>
@@ -136,7 +149,9 @@ function storedText(field: TextField, typed: string): string | null {
 /**
  * Works out what a save sends: only what differs between the form as it opened and as it
  * is now. A cleared text goes as null (back to the template); a cleared price or floor as
- * null (back to the usual price). `changed` is false when there is nothing to save.
+ * null (back to the usual price). A changed package goes whole, all five columns, so what
+ * is saved is exactly the package he sees, whatever his other device saved in the
+ * meantime. `changed` is false when there is nothing to save.
  * Refuses, with a plain message, an eBay title over 80 characters, an amount that is not
  * a dollar amount, and a weight or size that cannot be read. A floor above the price is
  * allowed.
@@ -177,19 +192,20 @@ export function buildPatch(db: Db, target: Target, opened: TextFormState, now: T
   }
   if (prices.length > 0) patch.prices = prices
 
-  const wanted = packageWanted(now)
-  if (!wanted.ok) return wanted
-  const before = packageAsOpened(opened)
-  const chosen = wanted.columns.package_preset_id
-  if (chosen !== null && chosen !== before.package_preset_id && !db.packagePresets.some((p) => p.id === chosen)) {
-    return { ok: false, message: 'That package preset is no longer in your list. Choose another.' }
-  }
-  // The same preset as when the form opened: the package was not touched, whatever the hidden hand-typed boxes hold.
-  const untouched = chosen !== null && chosen === before.package_preset_id
-  if (!untouched) {
-    for (const key of PACKAGE_KEYS) {
-      if (wanted.columns[key] !== before[key]) Object.assign(patch, { [key]: wanted.columns[key] })
+  // The same choice as when the form opened, with the same numbers in the boxes when they are showing: the package
+  // was not touched, so it is neither sent nor checked (it can never be the reason a title-only save is refused).
+  const touched = now.preset !== opened.preset || (now.preset === PACKAGE_CUSTOM && BOX_NAMES.some((name) => now[name] !== opened[name]))
+  if (touched) {
+    const wanted = packageWanted(now)
+    if (!wanted.ok) return wanted
+    const chosen = wanted.columns.package_preset_id
+    if (chosen !== null && !db.packagePresets.some((p) => p.id === chosen)) {
+      return { ok: false, message: 'That package preset is no longer in your list. Choose another.' }
     }
+    // All five columns or none. Sending only the ones that differ would mix this package with one saved from his
+    // other device since the form opened: "No package set" beside its hand-typed numbers, or one size beside its preset.
+    const before = packageAsOpened(opened)
+    if (PACKAGE_KEYS.some((key) => wanted.columns[key] !== before[key])) Object.assign(patch, wanted.columns)
   }
 
   return { ok: true, patch, changed: Object.keys(patch).length > 0 }

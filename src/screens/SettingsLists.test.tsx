@@ -84,14 +84,35 @@ describe('Storage places', () => {
     const { text } = screen()
     expect(ascending(order(text, 'Blue tub', 'Old shelf', 'Spare box'))).toBe(true)
     expect(text).toContain('Blue tub 2 copies Earlier names: Bag 02, Thrilljoy Selling Bag 02')
-    expect(text).toContain('Old shelf No copies in stock · 1 sold copy still recorded here')
+    expect(text).toContain('Old shelf Empty now · 1 sold from here')
     expect(text).toContain('Spare box Empty')
+  })
+
+  it('says each count once: a row is its name, one count line, earlier names, the link and its buttons', () => {
+    const { text } = screen()
+    // The whole of the row for a place that holds copies, up to the next place's name.
+    expect(text).toContain('Blue tub 2 copies Earlier names: Bag 02, Thrilljoy Selling Bag 02 See these copies Rename Old shelf')
+    expect(text.match(/2 copies/g)).toHaveLength(1)
+    expect(text.match(/1 sold/g)).toHaveLength(1)
+    // No sentence on any row about why it cannot be removed.
+    expect(text).not.toContain('cannot be removed')
+    expect(text).not.toContain('Move them to another place first')
+  })
+
+  it('says once, above the list, when a place can be removed', () => {
+    const { text } = screen()
+    const rule = 'A place can be removed once nothing is stored in it. A place a copy was sold from stays, so the app still knows where that copy was kept.'
+    expect(text.split(rule)).toHaveLength(2)
+    expect(ascending(order(text, 'Any of them can be renamed.', rule, 'Blue tub'))).toBe(true)
   })
 
   it('explains earlier names and where a place is added', () => {
     const { text } = screen()
     expect(text).toContain('When you rename a place, its old name is kept as an earlier name.')
     expect(text).toContain('the next sync puts those copies in the renamed place instead of making the old one again')
+    // A name that is refused when he renames or adds a place is explained here, where he is looking.
+    expect(text).toContain('An earlier name stays with its place: no other place can be given that name, or the next sync would put the wrong copies in it.')
+    expect(text).toContain('Removing a place frees its earlier names.')
     expect(text).toContain('To add a place, choose “New location…”')
   })
 
@@ -100,15 +121,15 @@ describe('Storage places', () => {
     for (const name of ['Blue tub', 'Old shelf', 'Spare box']) expect(html).toContain(`aria-label="Rename ${name}"`)
     expect(html).toContain('aria-label="Remove Spare box"')
     expect(html).not.toContain('aria-label="Remove Blue tub"')
+    // A place a copy was sold from stays, as the sentence above the list says.
     expect(html).not.toContain('aria-label="Remove Old shelf"')
-    expect(text).toContain('2 copies are stored here, so it cannot be removed. Move them to another place first.')
-    expect(text).toContain('1 sold copy is still recorded here, so it cannot be removed.')
+    expect(text).toContain('A place a copy was sold from stays')
   })
 
   it('links a used place to its copies in the catalogue, and back to Settings', () => {
     const { html } = screen()
     expect(html).toContain('href="/catalogue?f=storage%3ABlue+tub"')
-    expect(html).toContain('Show those copies in the catalogue')
+    expect(html).toContain('See these copies')
     expect(html).toContain('href="/settings"')
     // A place holding only sold copies has nothing to show in the catalogue.
     expect(html).not.toContain('storage%3AOld+shelf')
@@ -118,6 +139,8 @@ describe('Storage places', () => {
     const { text, html } = draw('/settings/storage', 'settings/storage', <StoragePlaces />, baseDb)
     expect(text).toContain('No storage places yet')
     expect(text).toContain('“New location…”')
+    // The rule about removing is only said when there is a list for it to be about.
+    expect(text).not.toContain('A place can be removed')
     expect(html).not.toContain('aria-label="Rename')
   })
 })
@@ -152,7 +175,9 @@ describe('Selling sites', () => {
     const { html, text } = screen()
     expect(html).toContain('aria-label="Rename Mercari"')
     expect(html).not.toContain('aria-label="Remove Mercari"')
-    expect(text).toContain('It has 1 listing and 1 sale, so it cannot be removed.')
+    // Its counts are said once, on the line under its name; the reason does not repeat them.
+    expect(text).toContain('Mercari 1 listing · 1 sale Rename It has been used, so it cannot be removed. Listings and sales are kept as history.')
+    expect(text).not.toContain('It has 1 listing')
     expect(html).toContain('aria-label="Rename Whatnot"')
     expect(html).toContain('aria-label="Remove Whatnot"')
   })

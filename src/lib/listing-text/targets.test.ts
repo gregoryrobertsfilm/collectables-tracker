@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Db } from '../../data/types'
-import { figureName, isVariant, sameTarget, setFigures, targetForFigures, targetName, textFor } from './targets'
-import { baseDb, figure, release, savedText } from './test-fixtures'
+import { figureName, isVariant, namesTogether, sameTarget, setFigures, targetForFigures, targetName, textFor } from './targets'
+import { baseDb, figure, release, sameNameDb, savedText } from './test-fixtures'
 
 const db = baseDb
 const ids = (figures: Array<{ id: string }>) => figures.map((f) => f.id)
@@ -51,10 +51,26 @@ describe('the saved text a listing draws on', () => {
     expect(targetForFigures(db, ['f-draco', 'f-draco'])).toEqual({ kind: 'figure', figureId: 'f-draco' })
   })
 
-  it('is the release’s set for two or more figures of one release', () => {
+  it('is the release’s set when the figures are exactly the set’s figures, in any order', () => {
     expect(targetForFigures(db, ['f-draco', 'f-bella'])).toEqual({ kind: 'set', releaseId: 'r-hp' })
-    expect(targetForFigures(db, ['f-bj-hero', 'f-bj-rare'])).toEqual({ kind: 'set', releaseId: 'r-three' })
-    expect(targetForFigures(db, ['f-bj-hero', 'f-bj-chase', 'f-bj-rare'])).toEqual({ kind: 'set', releaseId: 'r-three' })
+    expect(targetForFigures(db, ['f-bella', 'f-draco', 'f-bella'])).toEqual({ kind: 'set', releaseId: 'r-hp' })
+    // A release of three: its set is the Hero and the Chase.
+    expect(targetForFigures(db, ['f-bj-hero', 'f-bj-chase'])).toEqual({ kind: 'set', releaseId: 'r-three' })
+    expect(targetForFigures(db, ['f-bj-chase', 'f-bj-hero'])).toEqual({ kind: 'set', releaseId: 'r-three' })
+    expect(targetForFigures(db, ['f-odd-b', 'f-odd-a'])).toEqual({ kind: 'set', releaseId: 'r-odd' })
+  })
+
+  it('is nothing for any other pick from a release of three: the set’s title and price are for the set’s own figures', () => {
+    expect(targetForFigures(db, ['f-bj-hero', 'f-bj-rare'])).toBeNull()
+    expect(targetForFigures(db, ['f-bj-chase', 'f-bj-rare'])).toBeNull()
+    expect(targetForFigures(db, ['f-bj-hero', 'f-bj-chase', 'f-bj-rare'])).toBeNull()
+    expect(targetForFigures(db, ['f-odd-a', 'f-odd-c'])).toBeNull()
+    expect(targetForFigures(db, ['f-odd-a', 'f-odd-b', 'f-odd-c'])).toBeNull()
+    // Whatever it returns, the name it would be headed with never names a figure that is not on the listing.
+    for (const picked of [['f-bj-hero', 'f-bj-rare'], ['f-bj-chase', 'f-bj-rare'], ['f-bj-hero', 'f-bj-chase'], ['f-draco', 'f-bella']]) {
+      const target = targetForFigures(db, picked)
+      if (target?.kind === 'set') expect(ids(setFigures(db, target.releaseId)).sort()).toEqual([...picked].sort())
+    }
   })
 
   it('is nothing for no figures, figures of different releases, or a figure that is gone', () => {
@@ -75,6 +91,24 @@ describe('naming a target', () => {
   it('names a set by its figures', () => {
     expect(targetName(db, { kind: 'set', releaseId: 'r-hp' })).toBe('Bellatrix + Draco Malfoy (set)')
     expect(targetName(db, { kind: 'set', releaseId: 'r-three' })).toBe('Beetlejuice + Beetlejuice (striped) (set)')
+  })
+
+  it('says a name the set’s figures share once', () => {
+    expect(targetName(sameNameDb, { kind: 'set', releaseId: 'r-snow' })).toBe('Jon Snow (set)')
+    // Each figure on its own is still told apart by its variant.
+    expect(targetName(sameNameDb, { kind: 'figure', figureId: 'f-snow-hero' })).toBe('Jon Snow (Hero)')
+    expect(targetName(sameNameDb, { kind: 'figure', figureId: 'f-snow-chase' })).toBe('Jon Snow (Chase)')
+  })
+
+  it('joins names, saying each one once whatever its capitals or the spaces at its ends', () => {
+    const named = (...names: string[]) => namesTogether(names.map((name, i) => figure(`f${i}`, 'r', name, 'Hero')))
+    expect(named('Bellatrix', 'Draco Malfoy')).toBe('Bellatrix + Draco Malfoy')
+    expect(named('Jon Snow', 'Jon Snow')).toBe('Jon Snow')
+    expect(named('Jon Snow', ' jon snow ')).toBe('Jon Snow')
+    expect(named('Beetlejuice', 'Beetlejuice (striped)')).toBe('Beetlejuice + Beetlejuice (striped)')
+    expect(named('Abe', 'Bea', 'Abe')).toBe('Abe + Bea')
+    expect(named('', 'Bea')).toBe('Bea')
+    expect(named()).toBe('')
   })
 
   it('falls back to the release’s name when it has no set, and to nothing when it is gone', () => {

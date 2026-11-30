@@ -28,6 +28,8 @@ export function Import() {
   const [problems, setProblems] = useState<ImportProblem[] | null>(null)
   const [busy, setBusy] = useState<'read' | 'sync' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // Why a sync was not saved. Shown right above the Sync button, so it is in view where he tapped.
+  const [syncError, setSyncError] = useState<string | null>(null)
   const [done, setDone] = useState<Record<string, number> | null>(null)
 
   const plan = useMemo(() => (file && status === 'ready' ? buildSync(file.data, db, todayIso()) : null), [file, db, status])
@@ -37,6 +39,7 @@ export function Import() {
   async function open(picked: File) {
     setBusy('read')
     setError(null)
+    setSyncError(null)
     setProblems(null)
     setFile(null)
     setDone(null)
@@ -80,10 +83,13 @@ export function Import() {
     if (!plan || busy) return
     setBusy('sync')
     setError(null)
+    setSyncError(null)
     try {
       setDone(await actions.syncFromFile(plan.payload))
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : 'The sync could not be saved. Nothing was changed.')
+      // (When the database stopped the sync because a storage place was renamed on his other device, the data has
+      // been read again by now: the list above is worked out afresh and the next tap sends the right thing.)
+      setSyncError(problem instanceof Error ? problem.message : 'The sync could not be saved. Nothing was changed.')
     } finally {
       setBusy(null)
     }
@@ -219,6 +225,7 @@ export function Import() {
                 </ul>
               </details>
             ) : null}
+            {!done && syncError ? <Notice tone="bad">{syncError}</Notice> : null}
             {done ? null : (
               <Button busy={busy === 'sync'} disabled={busy !== null} onClick={sync} className="w-full">
                 {plan.summary.nothingNew ? 'Sync anyway (bring details up to date)' : 'Sync now'}

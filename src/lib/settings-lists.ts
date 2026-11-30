@@ -19,6 +19,24 @@ export function countText(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`
 }
 
+/* ---------- a row of a list ---------- */
+
+/** What a row of a list of names is showing: the name, the box to rename it, or the "Remove?" question. */
+export type RowMode = 'view' | 'rename' | 'remove'
+
+/**
+ * What a row shows, given what it was last asked to show and what it may still do. A row
+ * in the middle of "Remove?" whose removal is no longer possible (the database refused, or
+ * the other device has just put something in it) goes back to its name and buttons; so
+ * does a rename box when the row can no longer be renamed. Without this the row would be
+ * left with no buttons at all.
+ */
+export function rowMode(mode: RowMode, can: { rename: boolean; remove: boolean }): RowMode {
+  if (mode === 'rename' && !can.rename) return 'view'
+  if (mode === 'remove' && !can.remove) return 'view'
+  return mode
+}
+
 /* ---------- variants ---------- */
 
 /** What the Add screen offers until he has a list of his own. */
@@ -116,21 +134,26 @@ export function storageRows(db: Db): StorageRow[] {
   })
 }
 
-/** "12 copies", "12 copies · 3 sold copies still recorded here", "Empty". */
+/**
+ * The one line under a place's name: "12 copies", "12 copies · 3 sold from here",
+ * "Empty now · 1 sold from here", "Empty". Each count is said once, here only, and the
+ * line is short enough to stay on one line of a phone beside the row's Rename button.
+ */
 export function storageUseText(row: StorageRow): string {
-  const sold = row.past > 0 ? `${countText(row.past, 'sold copy', 'sold copies')} still recorded here` : ''
+  const sold = row.past > 0 ? `${row.past} sold from here` : ''
   if (row.held > 0) return sold ? `${countText(row.held, 'copy', 'copies')} · ${sold}` : countText(row.held, 'copy', 'copies')
-  return sold ? `No copies in stock · ${sold}` : 'Empty'
+  return sold ? `Empty now · ${sold}` : 'Empty'
 }
 
-/** Why a storage place cannot be removed, or null when it can (nothing is recorded there). */
-export function storageRemoveBlock(row: StorageRow): string | null {
-  if (row.held === 0 && row.past === 0) return null
-  if (row.held > 0) {
-    const also = row.past > 0 ? ` (and ${countText(row.past, 'sold copy is', 'sold copies are')} still recorded here)` : ''
-    return `${row.held === 1 ? '1 copy is' : `${row.held} copies are`} stored here${also}, so it cannot be removed. Move ${row.held === 1 ? 'it' : 'them'} to another place first.`
-  }
-  return `${row.past === 1 ? '1 sold copy is' : `${row.past} sold copies are`} still recorded here, so it cannot be removed. The app keeps where a sold copy was stored.`
+/**
+ * The rule for removing a place, said once above the list instead of on every row. It is
+ * also why a row has no Remove button: something is stored there, or a copy was sold from there.
+ */
+export const STORAGE_REMOVE_RULE = 'A place can be removed once nothing is stored in it. A place a copy was sold from stays, so the app still knows where that copy was kept.'
+
+/** True when nothing at all is recorded in a place, sold copies included: the database refuses to remove any other. */
+export function storageCanRemove(row: StorageRow): boolean {
+  return row.held === 0 && row.past === 0
 }
 
 /** Said before an empty storage place is removed. */
@@ -177,14 +200,14 @@ export function siteUseText(row: SiteRow): string {
   return parts.length > 0 ? parts.join(' · ') : 'Not used yet'
 }
 
-/** Why a selling site cannot be removed, or null when it can. */
+/**
+ * Why a selling site cannot be removed, or null when it can. The counts are not repeated
+ * here: the line above it on the row (`siteUseText`) has just said them.
+ */
 export function siteRemoveBlock(row: SiteRow): string | null {
   if (row.fixed) return `${row.name} is fixed: it cannot be renamed or removed.`
   if (row.listings === 0 && row.sales === 0) return null
-  const parts: string[] = []
-  if (row.listings > 0) parts.push(countText(row.listings, 'listing', 'listings'))
-  if (row.sales > 0) parts.push(countText(row.sales, 'sale', 'sales'))
-  return `It has ${parts.join(' and ')}, so it cannot be removed. Listings and sales are kept as history.`
+  return 'It has been used, so it cannot be removed. Listings and sales are kept as history.'
 }
 
 /** Said before an unused selling site is removed. */
@@ -253,13 +276,22 @@ export function presetBoxes(preset?: PresetFields): PresetBoxes {
 /** The longest name a preset can have. */
 export const PRESET_NAME_MAX = 40
 
+/**
+ * readWeight and readInches word their messages for the saved-text form, where a box may
+ * be left blank. A preset needs every box, so the advice to leave one blank (which this
+ * form would then refuse) is swapped for what to type instead.
+ */
+function neededWording(message: string, instead: string): string {
+  return message.replace(/ Leave (?:it|both boxes) blank if you do not know it\.$/, ` ${instead}`).replace(/, or left blank\.$/, '.')
+}
+
 /** Reads a preset's boxes. Every box is needed: a preset with no weight or size would fill nothing in. */
 export function readPreset(boxes: PresetBoxes): { ok: true; fields: PresetFields } | { ok: false; message: string } {
   const name = boxes.name.trim().replace(/\s+/g, ' ')
   if (name === '') return { ok: false, message: 'Give the preset a name, such as Single Hero.' }
   if ([...name].length > PRESET_NAME_MAX) return { ok: false, message: `A preset name can be at most ${PRESET_NAME_MAX} characters.` }
   const weight = readWeight(boxes.pounds, boxes.ounces)
-  if (!weight.ok) return weight
+  if (!weight.ok) return { ok: false, message: neededWording(weight.message, 'Type it in pounds, ounces or both.') }
   if (weight.oz === null) return { ok: false, message: 'Type the weight, in pounds, ounces or both.' }
   const sides: number[] = []
   for (const [text, label] of [
@@ -268,7 +300,7 @@ export function readPreset(boxes: PresetBoxes): { ok: true; fields: PresetFields
     [boxes.height, 'Height'],
   ] as const) {
     const side = readInches(text, label)
-    if (!side.ok) return side
+    if (!side.ok) return { ok: false, message: neededWording(side.message, 'Type it in inches.') }
     if (side.inches === null) return { ok: false, message: `Type the ${label.toLowerCase()}, in inches.` }
     sides.push(side.inches)
   }

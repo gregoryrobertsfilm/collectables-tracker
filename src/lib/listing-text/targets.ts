@@ -19,6 +19,20 @@ export function figureName(figure: Figure): string {
   return figure.label ?? figure.name
 }
 
+/**
+ * The names of figures sold together, joined with " + ": "Bellatrix + Draco Malfoy". A name
+ * the figures share (a Hero and a Chase of the same character) is said once, "Jon Snow",
+ * never "Jon Snow + Jon Snow". Capitals and spaces at the ends do not make a name different.
+ */
+export function namesTogether(figures: Figure[]): string {
+  const names: string[] = []
+  for (const figure of figures) {
+    const name = figureName(figure).trim()
+    if (name !== '' && !names.some((said) => same(said, name))) names.push(name)
+  }
+  return names.join(' + ')
+}
+
 /** "Draco Malfoy (Chase)", or a stand-alone figure's label. The same wording as the catalogue. */
 function fullLabel(figure: Figure): string {
   return figure.label ?? `${figure.name} (${figure.variant})`
@@ -50,9 +64,11 @@ export function setFigures(db: Db, releaseId: string): Figure[] {
 }
 
 /**
- * The saved text a listing of these figures draws on: one figure -> that figure; two or
- * more figures that all belong to one release with a set -> that release's set; anything
- * else (nothing chosen, figures of different releases, a figure that is gone) -> null.
+ * The saved text a listing of these figures draws on: one figure -> that figure; exactly
+ * the figures of one release's set -> that set; anything else (nothing chosen, figures of
+ * different releases, a figure that is gone, or some other pick from a release of three
+ * or more, such as the Chase with the Rare Chase) -> null. A set's saved title and price
+ * describe the set's own figures, so they are never offered for different ones.
  */
 export function targetForFigures(db: Db, figureIds: string[]): Target | null {
   const ids = [...new Set(figureIds)]
@@ -66,11 +82,13 @@ export function targetForFigures(db: Db, figureIds: string[]): Target | null {
   if (figures.length === 1) return { kind: 'figure', figureId: figures[0].id }
   const releaseId = figures[0].release_id
   if (figures.some((f) => f.release_id !== releaseId)) return null
-  if (setFigures(db, releaseId).length === 0) return null
+  // `ids` holds each figure once, so the same count with every set figure among them means the very same figures.
+  const set = setFigures(db, releaseId)
+  if (set.length === 0 || set.length !== ids.length || !set.every((f) => ids.includes(f.id))) return null
   return { kind: 'set', releaseId }
 }
 
-/** "Draco Malfoy (Chase)" for a figure, "Bellatrix + Draco Malfoy (set)" for a set. '' when it is gone. */
+/** "Draco Malfoy (Chase)" for a figure; "Bellatrix + Draco Malfoy (set)" for a set, or "Jon Snow (set)" when its figures share a name. '' when it is gone. */
 export function targetName(db: Db, target: Target): string {
   if (target.kind === 'figure') {
     const figure = db.figures.find((f) => f.id === target.figureId)
@@ -79,8 +97,7 @@ export function targetName(db: Db, target: Target): string {
   const release = db.releases.find((r) => r.id === target.releaseId)
   if (!release) return ''
   const figures = setFigures(db, release.id)
-  if (figures.length === 0) return `${release.name} (set)`
-  return `${figures.map(figureName).join(' + ')} (set)`
+  return `${namesTogether(figures) || release.name} (set)`
 }
 
 /** The saved text for a target, if he has saved any. */

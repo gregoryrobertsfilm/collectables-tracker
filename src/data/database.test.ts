@@ -2,6 +2,9 @@ import { PGlite } from '@electric-sql/pglite'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import type { ImportData } from '../lib/import/model'
+import { buildSync } from '../lib/import/sync'
+import { EMPTY_DB, type Db } from './types'
 
 /**
  * A rehearsal of the database changes on a throwaway database that lives only in memory
@@ -912,19 +915,108 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     await raises('a place that does not exist', () => ltRename(ltMissing, 'Anywhere'), /That storage place no longer exists\./)
     ok('the refused renames changed nothing', (await ltPlace(ltBag1)) === 'Bag 01' && (await ltCount('storage_aliases')) === 2 && (await ltCount('storage_locations')) === 3)
 
-    // Another place may take a name that was only an earlier name; it then stops being one.
-    await ltRename(ltBag2, 'Shelf A')
-    ok('another place takes an earlier name of the first', (await ltPlace(ltBag2)) === 'Shelf A' && (await ltEarlier(ltBag2)) === 'Bag 02' && (await ltEarlier(ltBag1)) === 'Hall closet', `${await ltEarlier(ltBag2)} / ${await ltEarlier(ltBag1)}`)
+    // Another place cannot take a name that is the first place's earlier name: a data file may still call the
+    // FIRST place by it, and the next sync would then put that place's copies in this one.
+    await raises('a name that is another place\'s earlier name is refused, whatever the capitals', () => ltRename(ltBag2, ' shelf  a '), /^Bag 01 used to be called Shelf A, and a data file may still use that name for it\. Choose another name\.$/)
+    ok('that refused rename changed nothing', (await ltPlace(ltBag2)) === 'Bag 02' && (await ltEarlier(ltBag2)) === '' && (await ltPlace(ltBag1)) === 'Bag 01' && (await ltEarlier(ltBag1)) === 'Hall closet | Shelf A' && (await ltCount('storage_aliases')) === 2,
+      `${await ltPlace(ltBag2)} / ${await ltEarlier(ltBag2)} / ${await ltEarlier(ltBag1)}`)
+    await ltRename(ltBag2, 'Top shelf')
+    ok('a name nobody has had is fine', (await ltPlace(ltBag2)) === 'Top shelf' && (await ltEarlier(ltBag2)) === 'Bag 02' && (await ltEarlier(ltBag1)) === 'Hall closet | Shelf A')
+    await raises('the earlier name of the place just renamed is refused for the first place too', () => ltRename(ltBag1, 'bag 02'), /^Top shelf used to be called Bag 02, and a data file may still use that name for it\./)
     // A place made later with a name that is someone's earlier name, then renamed: the earlier name follows the place that last had it.
     const ltHall = await one(`insert into public.storage_locations (name, sort_order) values ('Hall closet', 4) returning id`)
     await ltRename(ltHall, 'n'.repeat(40))
     ok('a name of exactly 40 characters is allowed', (await ltPlace(ltHall)) === 'n'.repeat(40))
-    ok('an earlier name follows the place that last had it', (await ltEarlier(ltHall)) === 'Hall closet' && (await ltEarlier(ltBag1)) === '')
+    ok('an earlier name follows the place that last had it', (await ltEarlier(ltHall)) === 'Hall closet' && (await ltEarlier(ltBag1)) === 'Shelf A')
     await ltRename(ltHall, 'Garage')
-    ok('each rename adds one earlier name', (await ltEarlier(ltHall)) === 'Hall closet | ' + 'n'.repeat(40) && (await ltCount('storage_aliases')) === 3, await ltEarlier(ltHall))
+    ok('each rename adds one earlier name', (await ltEarlier(ltHall)) === 'Hall closet | ' + 'n'.repeat(40) && (await ltCount('storage_aliases')) === 4, await ltEarlier(ltHall))
     ok('an earlier name never equals a current name', (await q(`select count(*)::int n from public.storage_aliases a join public.storage_locations s on lower(s.name) = lower(a.name)`))[0].n === 0)
     await raises('an earlier name points at one place only, whatever the capitals', () => q(`insert into public.storage_aliases (storage_location_id, name) values ($1, 'bag 02')`, [ltBag1]), /duplicate key|unique/)
     await raises('an earlier name cannot be blank', () => q(`insert into public.storage_aliases (storage_location_id, name) values ($1, ' ')`, [ltBag1]), /check/)
+
+    // --- sync_file: sync_batch behind one check. A sync worked out on a device that had not heard of a rename is refused.
+    // Here: "Bag 01" (earlier name Shelf A), "Top shelf" (earlier name Bag 02), "Spare tub", "Garage" (earlier names Hall closet, nnn…).
+    const ltSync = async (payload: Row): Promise<Row> => (await q('select public.sync_file($1::jsonb) as counts', [JSON.stringify(payload)]))[0].counts
+    const ltPlaces = async (): Promise<string> => (await q('select name from public.storage_locations order by lower(name)')).map((r) => r.name).join(' | ')
+    const ltPlacesBefore = await ltPlaces()
+    const ltRunsBefore = await ltCount('import_runs')
+    const ltStopped = (was: string, now: string) => new RegExp(`^This sync was stopped: the storage place ${was} is now called ${now}, and this device had not caught up yet\\. Look at the list again, then sync\\.$`)
+    await q(`update public.copies set storage_location_id = $1 where id = $2`, [ltBag2, ltKept2])
+    await raises('a sync that lists a place by its earlier name is refused', () => ltSync({ file_name: 'stale.xlsx', storage_locations: [{ name: 'Bag 02', sort_order: 1 }] }), ltStopped('Bag 02', 'Top shelf'))
+    await raises('whatever the capitals', () => ltSync({ storage_locations: [{ name: 'Spare tub' }, { name: 'HALL CLOSET' }] }), ltStopped('Hall closet', 'Garage'))
+    await raises('a sync that puts a copy in a place by its earlier name is refused', () => ltSync({ storage_locations: [], copies: [{ code: 'C-9001', release_code: 'R-900', figure_code: null, bucket: 'for_sale', storage: 'bag 02' }] }), ltStopped('Bag 02', 'Top shelf'))
+    await raises('a bag rename that would give a place another place\'s earlier name is refused', () => ltSync({ storage_renames: [{ old_name: 'Spare tub', new_name: 'Shelf A' }] }), ltStopped('Shelf A', 'Bag 01'))
+    // The file calls a bag "Bag 02" and the app "Thrilljoy Selling Bag 02". When neither is a place today, the bag was renamed in the app.
+    await raises('a bag rename whose bag was renamed in the app is refused', () => ltSync({ storage_renames: [{ old_name: 'Bag 02', new_name: 'Thrilljoy Selling Bag 02' }], storage_locations: [{ name: 'Thrilljoy Selling Bag 02', sort_order: 2 }] }), ltStopped('Bag 02', 'Top shelf'))
+    ok('a refused sync changes nothing: no place made or renamed, no copy moved, no run recorded',
+      (await ltPlaces()) === ltPlacesBefore && (await ltWhere(ltKept)) === ltBag1 && (await ltWhere(ltKept2)) === ltBag2 && (await ltCount('import_runs')) === ltRunsBefore && (await ltCount('copies', `code = 'C-9001'`)) === 0, await ltPlaces())
+    await raises('(the older function alone would have made the old place again)', async () => {
+      await db.exec('begin')
+      try {
+        await q('select public.sync_batch($1::jsonb)', [JSON.stringify({ storage_locations: [{ name: 'Bag 02', sort_order: 1 }] })])
+        if ((await ltCount('storage_locations', `name = 'Bag 02'`)) === 1) throw new Error('the old place came back')
+      } finally {
+        await db.exec('rollback')
+      }
+    }, /the old place came back/)
+    ok('and that was only tried, then undone', (await ltPlaces()) === ltPlacesBefore)
+    // A sync worked out from up-to-date data uses today's names, and goes through to sync_batch as it always did.
+    const ltCounts = await ltSync({ file_name: 'fresh.xlsx', storage_locations: [{ name: 'top SHELF', sort_order: 1 }, { name: 'Brand new place', sort_order: 9 }], storage_renames: [{ old_name: 'Hall closet', new_name: 'Garage' }] })
+    ok('a sync that uses today\'s names goes through and gives the counts back', ltCounts.copies_added === 0 && ltCounts.listings_ended === 0 && (await ltCount('import_runs')) === ltRunsBefore + 1 && (await ltCount('import_runs', `file_name = 'fresh.xlsx'`)) === 1, JSON.stringify(ltCounts))
+    ok('a place nobody has had is still made, and a spent bag rename is not a reason to refuse', (await ltPlaces()) === ['Bag 01', 'Brand new place', 'Garage', 'Spare tub', 'Top shelf'].join(' | '), await ltPlaces())
+    await ltRemove((await q(`select id from public.storage_locations where name = 'Brand new place'`))[0].id)
+    await raises('a sync that is not in the expected shape is refused as before', () => q(`select public.sync_file('[]'::jsonb)`), /expected shape/)
+    ok('the places are as they were', (await ltPlaces()) === ltPlacesBefore, await ltPlaces())
+    await q(`update public.copies set storage_location_id = null where id = $1`, [ltKept2])
+
+    // The app (buildSync) and the database (sync_file) must agree on which storage names count. For each
+    // case: the plan worked out from up-to-date data is let through, and the plan a device would work out
+    // without the earlier names is refused exactly when those names would have changed it.
+    const ltBagRename = [{ old_name: 'Bag 01', new_name: 'Thrilljoy Selling Bag 01' }]
+    const ltCases: Array<{ name: string; places: string[]; earlier: Array<[place: string, name: string]>; file: string[]; renames?: ImportData['storage_renames']; stale: boolean }> = [
+      { name: 'a renamed place', places: ['Top shelf', 'Closet'], earlier: [['Top shelf', 'Shelf']], file: ['Shelf', 'Closet'], stale: true },
+      { name: 'a place renamed twice, other capitals', places: ['Blue tub'], earlier: [['Blue tub', 'Shelf'], ['Blue tub', 'Top shelf']], file: ['SHELF', 'top Shelf'], stale: true },
+      { name: 'a name in use today wins over the same earlier name', places: ['Top shelf', 'Shelf'], earlier: [['Top shelf', 'Shelf']], file: ['Shelf'], stale: false },
+      { name: 'a selling bag renamed in the app', places: ['Blue tub'], earlier: [['Blue tub', 'Thrilljoy Selling Bag 01']], file: ['Thrilljoy Selling Bag 01'], renames: ltBagRename, stale: true },
+      { name: 'a selling bag renamed back to the file\'s short name', places: ['Bag 01'], earlier: [['Bag 01', 'Thrilljoy Selling Bag 01']], file: ['Thrilljoy Selling Bag 01'], renames: ltBagRename, stale: true },
+      { name: 'a bag renamed in the app before it ever had its long name', places: ['Blue tub'], earlier: [['Blue tub', 'Bag 01']], file: ['Thrilljoy Selling Bag 01'], renames: ltBagRename, stale: true },
+      { name: 'a bag still called by its short name, which is also another place\'s earlier name', places: ['Bag 01', 'Blue tub'], earlier: [['Blue tub', 'Bag 01']], file: ['Thrilljoy Selling Bag 01'], renames: ltBagRename, stale: false },
+      { name: 'a bag rename already done, whose old name is now another place\'s earlier name', places: ['Thrilljoy Selling Bag 01', 'Tub'], earlier: [['Tub', 'Bag 01']], file: ['Thrilljoy Selling Bag 01'], renames: ltBagRename, stale: false },
+      { name: 'no place ever renamed', places: ['Bag 01'], earlier: [], file: ['Thrilljoy Selling Bag 01', 'Shelf'], renames: ltBagRename, stale: false },
+      { name: 'an earlier name the file does not use', places: ['Closet', 'Garage'], earlier: [['Closet', 'Shelf']], file: ['Closet', 'Attic'], stale: false },
+    ]
+    for (const ltCase of ltCases) {
+      await db.exec('begin')
+      await q('update public.copies set storage_location_id = null')
+      await q('delete from public.storage_locations')
+      const ltIds = new Map<string, string>()
+      for (const [ltIndex, ltName] of ltCase.places.entries()) ltIds.set(ltName, await one('insert into public.storage_locations (name, sort_order) values ($1, $2) returning id', [ltName, ltIndex + 1]))
+      for (const [ltOf, ltName] of ltCase.earlier) await q('insert into public.storage_aliases (storage_location_id, name) values ($1, $2)', [ltIds.get(ltOf), ltName])
+      const ltMemory: Db = {
+        ...EMPTY_DB,
+        storageLocations: ltCase.places.map((ltName, ltIndex) => ({ id: ltIds.get(ltName)!, name: ltName, sort_order: ltIndex + 1 })),
+        storageAliases: ltCase.earlier.map(([ltOf, ltName], ltIndex) => ({ id: `alias-${ltIndex}`, storage_location_id: ltIds.get(ltOf)!, name: ltName })),
+      }
+      const ltFile: ImportData = {
+        file_name: 'case.xlsx', brands: [], platforms: [], releases: [], figures: [], copies: [], listings: [], listing_figures: [], listing_copies: [], sales: [], sale_copies: [],
+        storage_locations: ltCase.file.map((ltName, ltIndex) => ({ name: ltName, sort_order: ltIndex + 1 })),
+        storage_renames: ltCase.renames ?? [],
+      }
+      const ltFresh = buildSync(ltFile, ltMemory, '2026-11-30').payload
+      const ltBlind = buildSync(ltFile, { ...ltMemory, storageAliases: [] }, '2026-11-30').payload
+      ok(`${ltCase.name}: the earlier names ${ltCase.stale ? 'change' : 'do not change'} the plan`, (JSON.stringify(ltFresh) !== JSON.stringify(ltBlind)) === ltCase.stale)
+      await db.exec('savepoint lt_fresh')
+      try {
+        await ltSync(ltFresh)
+      } catch (problem) {
+        failures.push(`${ltCase.name}: a plan worked out from up-to-date data was refused: ${(problem as Error).message}`)
+      }
+      // (What the up-to-date sync did is undone before the other plan is tried against the same places.)
+      await db.exec('rollback to savepoint lt_fresh')
+      if (ltCase.stale) await raises(`${ltCase.name}: the plan worked out without the earlier names is refused`, () => ltSync(ltBlind), /^This sync was stopped: the storage place /)
+      await db.exec('rollback')
+    }
+    ok('the cases left the places as they were', (await ltPlaces()) === ltPlacesBefore && (await ltWhere(ltKept)) === ltBag1, await ltPlaces())
 
     // Removing a storage place: only one that holds no copies.
     await raises('a place with one copy cannot be removed', () => ltRemove(ltBag1), /1 copy is stored there\. Move it first\./)
@@ -937,7 +1029,7 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     await ltRemove(ltMissing)
     ok('removing a place that is already gone is not an error', (await ltCount('storage_locations')) === 3)
     await ltRemove(ltHall)
-    ok('its earlier names go with it', (await ltPlace(ltHall)) === undefined && (await ltCount('storage_aliases', 'storage_location_id = $1', [ltHall])) === 0 && (await ltCount('storage_aliases')) === 1)
+    ok('its earlier names go with it', (await ltPlace(ltHall)) === undefined && (await ltCount('storage_aliases', 'storage_location_id = $1', [ltHall])) === 0 && (await ltCount('storage_aliases')) === 2)
     await q(`update public.copies set storage_location_id = null where id = any($1::uuid[])`, [[ltKept, ltKept2]])
     await ltRemove(ltBag1)
     ok('once its copies are moved a place can be removed', (await ltPlace(ltBag1)) === undefined && (await ltCount('copies', 'id = any($1::uuid[])', [[ltKept, ltKept2]])) === 2)
@@ -951,6 +1043,10 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     await raises('another user cannot save text for my figure', () => ltSave({ figure_id: hero, ebay_title: 'Not yours' }), /That figure no longer exists\./)
     await raises('another user cannot save text for my release', () => ltSave({ release_id: rel, ebay_title: 'Not yours' }), /That release no longer exists\./)
     await raises('another user cannot rename my storage place', () => ltRename(ltBag2, 'Not yours'), /That storage place no longer exists\./)
+    // My earlier names mean nothing to them: a sync of theirs that uses one is not refused, and makes a place of their own.
+    await ltSync({ file_name: 'theirs.xlsx', storage_locations: [{ name: 'Bag 02', sort_order: 1 }] })
+    ok('another user\'s sync is not held up by my earlier names', (await ltPlaces()) === 'Bag 02' && (await q('select owner_id from public.storage_locations'))[0].owner_id === U2, await ltPlaces())
+    await ltRemove((await q(`select id from public.storage_locations where name = 'Bag 02'`))[0].id)
     await ltRemove(ltBag2)
     await q(`update public.listing_texts set ebay_title = 'Not yours' where id = $1`, [ltHero])
     await q(`delete from public.listing_texts where id = $1`, [ltSet])
@@ -981,9 +1077,10 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     await raises('another user cannot use my selling site', () => ltSave({ figure_id: ltTheirFig, prices: [{ platform_id: ebay, price_cents: 1 }] }), /That selling site no longer exists\./)
     const ltTheirs = await ltSave({ figure_id: ltTheirFig, ebay_title: 'Theirs', package_preset_id: ltTheirPreset, prices: [{ platform_id: ltTheirEbay, price_cents: 100 }] })
     ok('their own saved text is theirs', (await ltText(ltTheirs)).owner_id === U2 && (await ltCount('listing_texts')) === 1 && (await ltCount('listing_text_prices', 'owner_id = $1', [U2])) === 1)
-    const ltTheirPlace = await one(`insert into public.storage_locations (name) values ('Shelf A') returning id`)
-    await ltRename(ltTheirPlace, 'Their shelf')
-    ok('their own storage place and earlier name are theirs, and may share a name with mine', (await ltPlace(ltTheirPlace)) === 'Their shelf' && (await ltEarlier(ltTheirPlace)) === 'Shelf A')
+    const ltTheirPlace = await one(`insert into public.storage_locations (name) values ('Top shelf') returning id`)
+    await ltRename(ltTheirPlace, 'Bag 02')
+    ok('their own storage place and earlier name are theirs, and may share a name, or an earlier name, with mine', (await ltPlace(ltTheirPlace)) === 'Bag 02' && (await ltEarlier(ltTheirPlace)) === 'Top shelf')
+    await raises('their own stale sync is refused in their own words', () => ltSync({ storage_locations: [{ name: 'Top shelf' }] }), ltStopped('Top shelf', 'Bag 02'))
 
     // --- not signed in
     await as('', 'anon')
@@ -991,6 +1088,7 @@ describe('the database changes, rehearsed on a throwaway database', () => {
       ['save_listing_text', `select public.save_listing_text('{}'::jsonb)`],
       ['rename_storage_location', `select public.rename_storage_location('${ltBag2}', 'Anywhere')`],
       ['delete_storage_location', `select public.delete_storage_location('${ltBag2}')`],
+      ['sync_file', `select public.sync_file('{}'::jsonb)`],
       ['package_presets', 'select * from public.package_presets'],
       ['variants', 'select * from public.variants'],
       ['listing_templates', 'select * from public.listing_templates'],
@@ -1007,6 +1105,7 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     await raises('save_listing_text needs a signed-in user', () => ltSave({ figure_id: hero, ebay_title: 'x' }), /Not signed in/)
     await raises('rename_storage_location needs a signed-in user', () => ltRename(ltBag2, 'Anywhere'), /Not signed in/)
     await raises('delete_storage_location needs a signed-in user', () => ltRemove(ltBag2), /Not signed in/)
+    await raises('sync_file needs a signed-in user', () => ltSync({ storage_locations: [{ name: 'Bag 02' }] }), /Not signed in/)
 
     // --- everything of mine is as I left it
     await as(U1)
@@ -1016,7 +1115,7 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     ok('my templates are as I left them', (await ltCount('listing_templates')) === 2 && (await q(`select ebay_description from public.listing_templates where id = $1`, [ltTpl]))[0].ebay_description === '<p>{name}</p>\n<p>{license}</p>')
     ok('my presets and variants are as I left them', (await q(`select name from public.package_presets order by sort_order`)).map((r) => r.name).join('; ') === 'Single Hero; Two-figure set'
       && (await q(`select name from public.variants order by sort_order`)).map((r) => r.name).join('; ') === 'Hero; Chase; Rare Chase')
-    ok('my storage place and its earlier name are as I left them', (await ltPlace(ltBag2)) === 'Shelf A' && (await ltEarlier(ltBag2)) === 'Bag 02' && (await ltCount('storage_locations')) === 1 && (await ltCount('storage_aliases')) === 1)
+    ok('my storage place and its earlier name are as I left them', (await ltPlace(ltBag2)) === 'Top shelf' && (await ltEarlier(ltBag2)) === 'Bag 02' && (await ltCount('storage_locations')) === 1 && (await ltCount('storage_aliases')) === 1)
     ok('I do not see the other user\'s saved text', (await ltCount('listing_texts', 'id = $1', [ltTheirs])) === 0)
 
     // --- removing a figure, a release or a selling site takes the saved text that hangs off it
@@ -1046,8 +1145,8 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     const policies11 = await q(`select tablename, cmd, roles::text as roles, qual, with_check from pg_policies where schemaname = 'public' and tablename = any($1::text[])`, [ltTables])
     ok('each policy compares the row\'s owner to the signed-in user, for reading and for writing', policies11.length === 6 && policies11.every((r) => r.cmd === 'ALL' && r.roles === '{authenticated}'
       && /auth\.uid\(\)/.test(r.qual) && /owner_id/.test(r.qual) && /auth\.uid\(\)/.test(r.with_check) && /owner_id/.test(r.with_check)), JSON.stringify(policies11))
-    const acl11 = await q(`select p.proname, has_function_privilege('anon', p.oid, 'execute') anon, has_function_privilege('authenticated', p.oid, 'execute') auth, p.prosecdef from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('save_listing_text','rename_storage_location','delete_storage_location')`)
-    ok('listing text function grants', acl11.length === 3 && acl11.every((r) => r.anon === false && r.auth === true && r.prosecdef === false), JSON.stringify(acl11))
+    const acl11 = await q(`select p.proname, has_function_privilege('anon', p.oid, 'execute') anon, has_function_privilege('authenticated', p.oid, 'execute') auth, p.prosecdef from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('save_listing_text','rename_storage_location','delete_storage_location','sync_file')`)
+    ok('listing text function grants', acl11.length === 4 && acl11.every((r) => r.anon === false && r.auth === true && r.prosecdef === false), JSON.stringify(acl11))
     ok('the listing text migration is recorded', (await q(`select count(*)::int n from public.schema_migrations where version = '0011_listing_text'`))[0].n === 1)
 
     expect(failures).toEqual([])

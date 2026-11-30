@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
+import { rowMode, type RowMode } from '../lib/settings-lists'
 import { IconChevronLeft, IconTrash } from './icons'
 import { Button, inputClass, Notice, PageHeader } from './ui'
 
@@ -134,7 +135,11 @@ export function NameRow({
   blocked?: ReactNode
   maxLength?: number
 }) {
-  const [mode, setMode] = useState<'view' | 'rename' | 'remove'>('view')
+  const [asked, setMode] = useState<RowMode>('view')
+  // A removal the database refused (or a re-read) can take "Remove" away while its question
+  // is open. The row then goes back to its name and buttons, so Rename is never lost.
+  const mode = rowMode(asked, { rename: rename !== undefined, remove: remove !== undefined })
+  if (mode !== asked) setMode(mode)
   const [typed, setTyped] = useState(name)
   const mine = runner.busy === id
   const waiting = runner.busy !== null

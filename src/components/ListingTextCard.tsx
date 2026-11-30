@@ -121,11 +121,15 @@ function TextRow({ label, value, count = false, clamp = false }: { label: string
   )
 }
 
-/** "$24.99, floor $18.00", saying when an amount is the figure's usual one rather than one saved for this site. */
+/**
+ * "$24.99, floor $18.00", saying when an amount is the figure's own rather than one saved
+ * for this site. It is named as the figure page's "Value and prices" card names it
+ * (Target price, Floor price), since that card is where he changes it.
+ */
 function priceWords(price: EffectivePrice, floor: EffectivePrice): string {
   if (price.cents === null && floor.cents === null) return 'Not set'
-  const parts = [price.cents === null ? 'no price yet' : `${formatCents(price.cents)}${price.source === 'figure' ? ' (your usual price)' : ''}`]
-  if (floor.cents !== null) parts.push(`floor ${formatCents(floor.cents)}${floor.source === 'figure' ? ' (your usual floor)' : ''}`)
+  const parts = [price.cents === null ? 'no price yet' : `${formatCents(price.cents)}${price.source === 'figure' ? ' (this figure’s target price)' : ''}`]
+  if (floor.cents !== null) parts.push(`floor ${formatCents(floor.cents)}${floor.source === 'figure' ? ' (this figure’s floor price)' : ''}`)
   return parts.join(', ')
 }
 
@@ -192,11 +196,33 @@ function nothingYet(effective: Effective): boolean {
   )
 }
 
+/**
+ * Which of "This figure" / "The set" the card opens on. The figure page is a different
+ * screen from the one where the text is written, so the card is drawn afresh when he comes
+ * back from it; the choice travels with him as `listingText` in the page's navigation state.
+ */
+// oxlint-disable-next-line react/only-export-components -- the card's own navigation state, kept beside it
+export function listingTextTab(state: unknown): 'figure' | 'set' {
+  return state !== null && typeof state === 'object' && (state as { listingText?: unknown }).listingText === 'set' ? 'set' : 'figure'
+}
+
+/**
+ * What the card hands the edit screen: where to come back to (this figure's page), and the
+ * state to come back with. That is the page's own state untouched (it holds which list the
+ * page was opened from) plus which of the two was showing, so that after saving the set's
+ * text, or backing out, the card shows "The set" again and not "This figure".
+ */
+// oxlint-disable-next-line react/only-export-components -- the card's own navigation state, kept beside it
+export function listingTextEditState(figureKey: string, pageState: unknown, kind: 'figure' | 'set'): { back: string; backState: Record<string, unknown> } {
+  const prior = pageState !== null && typeof pageState === 'object' ? (pageState as Record<string, unknown>) : {}
+  return { back: `/figure/${encodeURIComponent(figureKey)}`, backState: { ...prior, listingText: kind } }
+}
+
 /** The "Listing text" card on a figure's page. Figures only: a sealed blind box cannot be listed. */
 export function ListingTextCard({ entry }: { entry: Entry }) {
   const { db } = useData()
   const location = useLocation()
-  const [which, setWhich] = useState<'figure' | 'set'>('figure')
+  const [which, setWhich] = useState<'figure' | 'set'>(() => listingTextTab(location.state))
   const figure = entry.figure
   if (entry.kind !== 'figure' || !figure) return null
 
@@ -209,8 +235,8 @@ export function ListingTextCard({ entry }: { entry: Entry }) {
 
   const empty = nothingYet(effective)
   const editTo = listingTextPath(entry.key, kind)
-  // The edit screen comes back here, and this page keeps knowing which list it was opened from.
-  const editState = { back: `/figure/${encodeURIComponent(entry.key)}`, backState: location.state as unknown }
+  // The edit screen comes back here: this page keeps knowing which list it was opened from, and which of the two was showing.
+  const editState = listingTextEditState(entry.key, location.state, kind)
   const brand = entry.brand ? `${entry.brand} ` : ''
 
   return (

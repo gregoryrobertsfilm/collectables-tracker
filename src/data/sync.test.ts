@@ -34,7 +34,8 @@ import { EMPTY_DB, type Db } from './types'
  * in each file's own "Check: counts" table comes out of the database. Then it syncs both
  * again to prove nothing is ever added twice. Last, it renames a storage place the way the
  * app does and syncs the same file again: the copies must stay in the renamed place and the
- * old place must not come back. Greg's real database is never touched.
+ * old place must not come back, even when the sync was worked out on a device that had not
+ * heard of the rename (the database refuses that one). Greg's real database is never touched.
  */
 const path = (name: string) => fileURLToPath(new URL(`../../${name}`, import.meta.url))
 const THRILLJOY = path('Thrilljoy Starting Data for Claude Code - Greg.xlsx')
@@ -158,10 +159,11 @@ describe.skipIf(!present)("syncing Greg's two real files, rehearsed on a throwaw
       saleCopies: (await q('select sale_id, copy_id from public.sale_copies')) as Db['saleCopies'],
       storageAliases: (await q(`select ${STORAGE_ALIAS_COLUMNS} from public.storage_aliases`)) as Db['storageAliases'],
     })
+    // As the app sends it: sync_file, which is sync_batch behind the check for a renamed storage place.
+    const send = async (payload: unknown) => (await q('select public.sync_file($1::jsonb) as counts', [JSON.stringify(payload)]))[0].counts as Record<string, number>
     const sync = async (data: ImportData) => {
       const plan = buildSync(data, await read(), '2026-11-29')
-      const counts = (await q('select public.sync_batch($1::jsonb) as counts', [JSON.stringify(plan.payload)]))[0].counts as Record<string, number>
-      return { plan, counts }
+      return { plan, counts: await send(plan.payload) }
     }
     const mismatches = async (file: { sheets: Record<string, SheetRows>; data: ImportData }) =>
       compareWithApp(readFileChecks(file.sheets), await read(), file.data)
@@ -261,10 +263,50 @@ describe.skipIf(!present)("syncing Greg's two real files, rehearsed on a throwaw
     await q('select public.rename_storage_location($1, $2)', [bag, '  Blue   tub '])
     expect((await q('select name from public.storage_locations where id = $1', [bag]))[0].name).toBe('Blue tub')
     expect((await q('select storage_location_id, name from public.storage_aliases')).map((r) => [r.storage_location_id, r.name])).toEqual([[bag, 'Thrilljoy Selling Bag 02']])
-    // Without the earlier names, the plan would name the old place again (and sync_batch would create it and move the copies back).
-    const blind = buildSync(thrilljoy.data, { ...(await read()), storageAliases: [] }, '2026-11-29')
+    // A device that has not heard of the rename yet (it loaded its data before it) still has the old name and no
+    // earlier names, so the plan it works out names the old place again.
+    const fresh = await read()
+    const stale: Db = { ...fresh, storageLocations: fresh.storageLocations.map((place) => (place.id === bag ? { ...place, name: 'Thrilljoy Selling Bag 02' } : place)), storageAliases: [] }
+    const blind = buildSync(thrilljoy.data, stale, '2026-11-29')
+    expect(blind.summary.storageMatched).toEqual([])
     expect(blind.payload.storage_locations.map((place) => place.name)).toContain('Thrilljoy Selling Bag 02')
-    expect(blind.payload.copies.some((copy) => copy.storage === 'Thrilljoy Selling Bag 02')).toBe(true)
+    expect(blind.payload.copies.filter((copy) => copy.storage === 'Thrilljoy Selling Bag 02')).toHaveLength(inBagBefore)
+    // The older function on its own would make the old place again and move every copy back into it (tried, then undone).
+    await db.exec('begin')
+    await q('select public.sync_batch($1::jsonb)', [JSON.stringify(blind.payload)])
+    expect(await places()).toContain('Thrilljoy Selling Bag 02')
+    expect(await inBag()).toBe(0)
+    await db.exec('rollback')
+    // What the app calls refuses that sync in plain words, and nothing at all is changed.
+    const runsBefore = await n('select count(*) n from public.import_runs')
+    await expect(send(blind.payload)).rejects.toThrow(/^This sync was stopped: the storage place Thrilljoy Selling Bag 02 is now called Blue tub, and this device had not caught up yet\. Look at the list again, then sync\.$/)
+    expect(await places()).toEqual(placesBefore.map((name) => (name === 'Thrilljoy Selling Bag 02' ? 'Blue tub' : name)).sort())
+    expect(await inBag()).toBe(inBagBefore)
+    expect(await n('select count(*) n from public.import_runs')).toBe(runsBefore)
+    // The same goes for a device that never knew the bag by its long name: its plan still asks for "Bag 02" to become it.
+    const older: Db = { ...stale, storageLocations: stale.storageLocations.map((place) => (place.id === bag ? { ...place, name: 'Bag 02' } : place)) }
+    await q('select public.rename_storage_location($1, $2)', [bag, 'Thrilljoy Selling Bag 02'])
+    await q(`update public.storage_locations set name = 'Bag 02' where id = $1`, [bag])
+    await q(`delete from public.storage_aliases`)
+    await q('select public.rename_storage_location($1, $2)', [bag, 'Blue tub'])
+    expect((await q('select name from public.storage_aliases')).map((r) => r.name)).toEqual(['Bag 02'])
+    const olderPlan = buildSync(thrilljoy.data, older, '2026-11-29')
+    expect(olderPlan.payload.storage_renames).toContainEqual({ old_name: 'Bag 02', new_name: 'Thrilljoy Selling Bag 02' })
+    await expect(send(olderPlan.payload)).rejects.toThrow(/the storage place Bag 02 is now called Blue tub/)
+    // ...while a plan worked out from today's data reads the file's long name as the renamed bag, and is let through.
+    const short = await sync(thrilljoy.data)
+    expect(short.plan.summary.storageMatched).toEqual([{ earlier_name: 'Thrilljoy Selling Bag 02', name: 'Blue tub' }])
+    expect(await places()).toEqual(placesBefore.map((name) => (name === 'Thrilljoy Selling Bag 02' ? 'Blue tub' : name)).sort())
+    expect(await inBag()).toBe(inBagBefore)
+    // (Back to how the app would have left it: the bag's earlier name is its long one.)
+    await q(`update public.storage_aliases set name = 'Thrilljoy Selling Bag 02'`)
+    // Another bag cannot take the name the file still uses for this one: the next sync would put both bags' copies in it.
+    const bag3 = (await q(`select id from public.storage_locations where name = 'Thrilljoy Selling Bag 03'`))[0].id as string
+    await expect(q('select public.rename_storage_location($1, $2)', [bag3, 'Thrilljoy Selling Bag 02'])).rejects.toThrow(
+      /^Blue tub used to be called Thrilljoy Selling Bag 02, and a data file may still use that name for it\. Choose another name\.$/,
+    )
+    expect(await places()).toEqual(placesBefore.map((name) => (name === 'Thrilljoy Selling Bag 02' ? 'Blue tub' : name)).sort())
+    expect((await q('select storage_location_id, name from public.storage_aliases')).map((r) => [r.storage_location_id, r.name])).toEqual([[bag, 'Thrilljoy Selling Bag 02']])
     // With them, the file's name is read as the renamed place.
     const renamed = await sync(thrilljoy.data)
     expect(renamed.plan.summary.storageMatched).toEqual([{ earlier_name: 'Thrilljoy Selling Bag 02', name: 'Blue tub' }])
@@ -302,6 +344,7 @@ describe.skipIf(!present)("syncing Greg's two real files, rehearsed on a throwaw
     // Someone who is not signed in cannot call it.
     await db.exec(`reset role; select set_config('request.jwt.claim.sub', '', false); set role anon;`)
     await expect(db.query(`select public.sync_batch('{}'::jsonb)`)).rejects.toThrow(/permission denied/)
+    await expect(db.query(`select public.sync_file('{}'::jsonb)`)).rejects.toThrow(/permission denied/)
     await db.exec('reset role')
     await db.close()
     // The in-memory picture of the file agrees with what came out of the database.

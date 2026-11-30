@@ -76,6 +76,60 @@ export function listingTextPayload(target: ListingTextTarget, patch: ListingText
   return payload
 }
 
+/**
+ * Sends a data-file sync to the database and gives back its counts.
+ *
+ * It goes to `sync_file`: the sync itself (`sync_batch`) behind a check that refuses, in plain
+ * words, a sync worked out on a device that had not yet heard of a renamed storage place
+ * (it would make the old place again and move every copy back into it). When the database
+ * refuses on purpose, `reread` is run before the error is thrown, so the screen works the
+ * sync out again from the latest data and his next tap sends the right thing.
+ */
+export async function sendSync(client: SupabaseClient, payload: unknown, reread: () => Promise<unknown>): Promise<Record<string, number>> {
+  let result = await client.rpc('sync_file', { payload })
+  // Published a moment before migration 0011: no storage place can have been renamed yet, so the older function is right.
+  if (result.error?.code === 'PGRST202') result = await client.rpc('sync_batch', { payload })
+  if (result.error) {
+    if (result.error.code === 'P0001') await reread().catch(() => {})
+    throw new DataError(friendlyDataError(result.error), result.error)
+  }
+  return (result.data ?? {}) as Record<string, number>
+}
+
+/**
+ * True when the record is called exactly `name` in the database right now. Asked after a
+ * rename that got no answer (the connection dropped): the rename may have been saved all the
+ * same. Any trouble reading counts as "cannot tell", which is false.
+ */
+export async function isNamed(client: SupabaseClient, table: 'storage_locations' | 'platforms', id: string, name: string): Promise<boolean> {
+  try {
+    const { data, error } = await client.from(table).select('name').eq('id', id).maybeSingle()
+    return !error && (data as { name?: unknown } | null)?.name === name
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The storage place that used to be called `name` (ignoring capitals), with that earlier
+ * name as it was spelled. A data file may still call that place by it, so no other place
+ * may take the name: the next sync would put that place's copies in the wrong one. The
+ * database refuses the same thing when a place is renamed (`rename_storage_location`).
+ */
+export function earlierNameOf(db: Pick<Db, 'storageLocations' | 'storageAliases'>, name: string): { place: string; earlier: string } | undefined {
+  const wanted = name.toLowerCase()
+  for (const alias of db.storageAliases) {
+    if (alias.name.toLowerCase() !== wanted) continue
+    const place = db.storageLocations.find((item) => item.id === alias.storage_location_id)
+    if (place) return { place: place.name, earlier: alias.name }
+  }
+  return undefined
+}
+
+/** Why a storage place cannot take another place's earlier name, in the database's own words. */
+export const earlierNameTaken = (was: { place: string; earlier: string }) =>
+  `${was.place} used to be called ${was.earlier}, and a data file may still use that name for it. Choose another name.`
+
 /** `fallbackColumns`: read with these instead when a column in `columns` does not exist yet (the app published a moment before its migration). */
 type Options = { optional?: boolean; fallbackColumns?: string }
 

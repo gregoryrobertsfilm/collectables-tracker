@@ -20,8 +20,12 @@
 --    set in ONE step, its prices included. Only what is sent is written, so a phone with
 --    older data cannot undo a change made on the computer.
 --  * rename_storage_location(location, new_name): renames a storage place and keeps the
---    old name as an earlier name, in one step.
+--    old name as an earlier name, in one step. A name that is another place's earlier
+--    name is refused: a data file may still call that other place by it.
 --  * delete_storage_location(location): removes a storage place that holds no copies.
+--  * sync_file(payload): what the app now calls to sync a data file. It is sync_batch
+--    behind one check: a sync worked out on a device that had not yet heard of a renamed
+--    storage place is refused, instead of quietly undoing the rename.
 --
 -- Nothing existing is changed: no column is added to or removed from a table that already
 -- holds data, and sync_batch is untouched. Every function runs with the rights of the
@@ -452,8 +456,13 @@ grant execute on function public.save_listing_text(jsonb) to authenticated;
 -- The old name is kept as an "earlier name" (storage_aliases), so a data file that still
 -- uses it is matched to the renamed place instead of creating the old place again. A
 -- change of capitals only ("bag 01" to "Bag 01") is a new spelling, not a new name: no
--- earlier name is recorded. An earlier name never equals a current name: when a place
--- takes a name, any earlier name spelled the same is dropped.
+-- earlier name is recorded.
+--
+-- An earlier name never equals a current name. A place renamed back to one of its own
+-- earlier names simply has that name again. A place cannot take ANOTHER place's earlier
+-- name: the data files may still call that other place by it, so the next sync would put
+-- that place's copies in this one. (The other place keeps the name for as long as it
+-- exists; removing the place frees it.)
 -- ---------------------------------------------------------------------------------------
 create or replace function public.rename_storage_location(location uuid, new_name text)
 returns void
@@ -467,6 +476,7 @@ declare
   v_name text := btrim(regexp_replace(coalesce(new_name, ''), '[[:space:]]+', ' ', 'g'));
   v_old text;
   v_other text;
+  v_was text;
 begin
   if uid is null then
     raise exception 'Not signed in.';
@@ -502,6 +512,17 @@ begin
     raise exception 'You already have a storage place called %.', v_other;
   end if;
 
+  -- A name another place used to have is still what a data file may call THAT place.
+  select s.name, a.name into v_other, v_was
+  from public.storage_aliases a
+  join public.storage_locations s on s.id = a.storage_location_id and s.owner_id = uid
+  where a.owner_id = uid and lower(a.name) = lower(v_name)
+    and a.storage_location_id <> rename_storage_location.location
+  limit 1;
+  if found then
+    raise exception '% used to be called %, and a data file may still use that name for it. Choose another name.', v_other, v_was;
+  end if;
+
   -- The old name becomes an earlier name of THIS place. (If it was left over as an earlier
   -- name of a different place, it moves here: this place is the one that last had it.)
   delete from public.storage_aliases a
@@ -514,9 +535,10 @@ begin
     where a.owner_id = uid and lower(a.name) = lower(v_old)
   );
 
-  -- The new name is a current name from now on, so it is nobody's earlier name.
+  -- Renamed back to one of its own earlier names: that is its name again, not an earlier one.
   delete from public.storage_aliases a
-  where a.owner_id = uid and lower(a.name) = lower(v_name);
+  where a.owner_id = uid and lower(a.name) = lower(v_name)
+    and a.storage_location_id = rename_storage_location.location;
 
   begin
     update public.storage_locations s set name = v_name
@@ -574,6 +596,78 @@ $$;
 
 revoke all on function public.delete_storage_location(uuid) from public, anon;
 grant execute on function public.delete_storage_location(uuid) to authenticated;
+
+-- ---------------------------------------------------------------------------------------
+-- sync_file: sync a data file. This is sync_batch (0007, unchanged) behind one check.
+--
+-- The app works a sync out from the data it holds, and that is where a file's old name
+-- for a storage place is turned into the place's name today. A device that has not yet
+-- heard of a rename (the other device renamed the place a moment ago) still sends the old
+-- name, and sync_batch would then make the old place again and move every copy back into
+-- it. So a sync that uses a name which is no storage place today, but is an earlier name
+-- of one, is refused in plain words; the app reads the latest and he syncs again.
+--
+-- The names looked at are every place a storage name appears in what is sent: the list
+-- of places, each copy's place, and the file's own bag renames ("Bag 01" becomes
+-- "Thrilljoy Selling Bag 01"). For a bag rename, the old name counts only while the new
+-- name is not a place either: once the bag has its new name the rename is spent, and its
+-- old name may by then be an earlier name of something else. A sync worked out from
+-- up-to-date data never uses such a name, so it is never refused.
+-- ---------------------------------------------------------------------------------------
+create or replace function public.sync_file(payload jsonb)
+returns jsonb
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  uid uuid := (select auth.uid());
+  v_earlier text;
+  v_now text;
+begin
+  -- (Not signed in, or not in the expected shape: sync_batch says so in its own words.)
+  if uid is not null and jsonb_typeof(payload) = 'object' then
+    -- A rename under way at this very moment finishes first, and one that starts now waits
+    -- for this sync (rename_storage_location locks the place it renames).
+    perform 1 from public.storage_locations s where s.owner_id = uid order by s.id for update;
+
+    select a.name, s.name into v_earlier, v_now
+    from (
+      select x.name
+      from jsonb_to_recordset(coalesce(payload -> 'storage_locations', '[]'::jsonb)) as x(name text)
+      union all
+      select x.storage
+      from jsonb_to_recordset(coalesce(payload -> 'copies', '[]'::jsonb)) as x(storage text)
+      union all
+      select x.new_name
+      from jsonb_to_recordset(coalesce(payload -> 'storage_renames', '[]'::jsonb)) as x(new_name text)
+      union all
+      select x.old_name
+      from jsonb_to_recordset(coalesce(payload -> 'storage_renames', '[]'::jsonb)) as x(old_name text, new_name text)
+      where not exists (
+        select 1 from public.storage_locations t
+        where t.owner_id = uid and lower(t.name) = lower(x.new_name)
+      )
+    ) as used(name)
+    join public.storage_aliases a on a.owner_id = uid and lower(a.name) = lower(used.name)
+    join public.storage_locations s on s.id = a.storage_location_id and s.owner_id = uid
+    where not exists (
+      select 1 from public.storage_locations t
+      where t.owner_id = uid and lower(t.name) = lower(used.name)
+    )
+    order by lower(a.name)
+    limit 1;
+    if found then
+      raise exception 'This sync was stopped: the storage place % is now called %, and this device had not caught up yet. Look at the list again, then sync.', v_earlier, v_now;
+    end if;
+  end if;
+
+  return public.sync_batch(payload);
+end;
+$$;
+
+revoke all on function public.sync_file(jsonb) from public, anon;
+grant execute on function public.sync_file(jsonb) to authenticated;
 
 insert into public.schema_migrations (version) values ('0011_listing_text');
 

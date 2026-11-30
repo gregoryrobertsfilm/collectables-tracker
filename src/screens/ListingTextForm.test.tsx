@@ -84,11 +84,13 @@ describe('the saved-text edit screen', () => {
     expect(html).not.toContain('value="Draco Malfoy Chase PIX!"')
   })
 
-  it('a blank price box says which usual price it falls back to (one figure only)', () => {
+  it('a blank price box says it falls back to the figure’s target price and floor price, named as the figure page names them (one figure only)', () => {
     const { text } = draw('/figure/f-draco/text', withSaved)
-    // eBay's price is saved, so only Vinted and Mercari mention the usual price; all three floors are blank.
-    expect(text.match(/Blank uses your usual price, \$24\.99/g)).toHaveLength(2)
-    expect(text.match(/Blank uses your usual floor, \$18\.00/g)).toHaveLength(3)
+    // eBay's price is saved, so only Vinted and Mercari mention the target price; all three floors are blank.
+    expect(text.match(/Blank uses this figure’s target price, \$24\.99/g)).toHaveLength(2)
+    expect(text.match(/Blank uses this figure’s floor price, \$18\.00/g)).toHaveLength(3)
+    // No other name for it: "usual" is not what any screen calls that price.
+    expect(text).not.toContain('usual')
     expect(text).toMatch(/Prices .* eBay .* Vinted .* Mercari /)
   })
 
@@ -124,7 +126,8 @@ describe('the saved-text edit screen', () => {
     expect(text).toContain('Listing text Lucky Cat (Hero)')
     expect(text).toContain('0 / 80')
     expect(text).not.toContain('Blank uses your template')
-    expect(text).not.toContain('Blank uses your usual price')
+    expect(text).not.toContain('target price')
+    expect(text).not.toContain('floor price')
     expect(html).not.toMatch(/<input[^>]*value="[^"]+"/)
   })
 
@@ -149,8 +152,9 @@ describe('the saved-text edit screen', () => {
       // The figure's own saved title is not here; the set's template is.
       expect(html).not.toContain('value="Thrilljoy PIX! Draco Malfoy Chase"')
       expect(text).toContain('Blank uses your template: Thrilljoy PIX! Harry Potter set: Bellatrix + Draco Malfoy')
-      // A set has no usual price.
-      expect(text).not.toContain('Blank uses your usual price')
+      // A set has no target price of its own.
+      expect(text).not.toContain('target price')
+      expect(text).not.toContain('floor price')
       expect(text).toContain('Type one for this set…')
       expect(html).toMatch(new RegExp(`<a[^>]*href="/figure/${key}"[^>]*>.*?Back</a>`))
     }

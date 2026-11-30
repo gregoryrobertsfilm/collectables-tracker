@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Db } from '../../data/types'
 import { setFigures } from './targets'
 import { PLACEHOLDERS, figureValues, fillTemplate, placeholdersFor, setValues, tidyFilled, wrongKindPlaceholders } from './template'
-import { baseDb, figure, release } from './test-fixtures'
+import { baseDb, figure, release, sameNameDb } from './test-fixtures'
 
 const db = baseDb
 const fig = (id: string) => db.figures.find((f) => f.id === id)!
@@ -138,6 +138,96 @@ describe('tidying what an empty placeholder leaves behind', () => {
     expect(fill('{name} {variant} ...', values)).toBe('Aaron...')
     expect(fill('<p>{name} {variant} .</p>', values)).toBe('<p>Aaron.</p>')
     expect(fill('({name} {variant} !)', values)).toBe('(Aaron!)')
+  })
+
+  it('leaves a winking smiley alone, like the smiling one', () => {
+    expect(fill('Thanks for looking ;)', values)).toBe('Thanks for looking ;)')
+    expect(fill('Smile ;-) and bye', values)).toBe('Smile ;-) and bye')
+    expect(fill('{name} {variant} ;)', values)).toBe('Aaron ;)')
+    expect(tidyFilled('Thanks for looking ;)\nSmile ;-) and bye ;P')).toBe('Thanks for looking ;)\nSmile ;-) and bye ;P')
+    // A semicolon that ends something still loses the space before it.
+    expect(fill('a ; b', values)).toBe('a; b')
+    expect(fill('{name} {variant} ;', values)).toBe('Aaron;')
+    expect(fill('<p>{name} {variant} ;</p>', values)).toBe('<p>Aaron;</p>')
+    expect(fill('{name} , {license} ,', values)).toBe('Aaron, Hamilton,')
+  })
+
+  it('removes a separator left dangling inside an HTML element', () => {
+    // At the end of the element.
+    expect(fill('<p>{name} - {exclusive}</p>', values)).toBe('<p>Aaron</p>')
+    expect(fill('<p>{name}, {variant}, {exclusive}</p>', values)).toBe('<p>Aaron</p>')
+    expect(fill('<li>{name} | {exclusive} | {variant}</li>', values)).toBe('<li>Aaron</li>')
+    expect(fill('<b>{name}</b> - {exclusive}<br>', values)).toBe('<b>Aaron</b><br>')
+    expect(fill('<td>{name} / {exclusive}</td><td>{license}</td>', values)).toBe('<td>Aaron</td><td>Hamilton</td>')
+    // At the start of the element.
+    expect(fill('<p>{exclusive} - {name}</p>', values)).toBe('<p>Aaron</p>')
+    expect(fill('<p class="top">{exclusive} - <b>{name}</b></p>', values)).toBe('<p class="top"><b>Aaron</b></p>')
+    expect(fill('<br>{exclusive}, {name}', values)).toBe('<br>Aaron')
+    // Both sides empty: nothing is left between the tags, so the element goes too (see below).
+    expect(fill('<li>{exclusive} / {variant}</li>', values)).toBe('')
+    expect(fill('<td>{exclusive} / {variant}</td>', values)).toBe('<td></td>')
+    // Doubled in the middle: one stays.
+    expect(fill('<p>{name} - {exclusive} - {license}</p>', values)).toBe('<p>Aaron - Hamilton</p>')
+    // The same lines without tags, for comparison.
+    expect(fill('{name} - {exclusive}', values)).toBe('Aaron')
+    expect(fill('{exclusive} - {name}', values)).toBe('Aaron')
+  })
+
+  it('takes out an element that its empty placeholders left with nothing inside, like empty brackets', () => {
+    // An empty bullet or paragraph would show in the listing; the line goes, as "- {exclusive}" does without tags.
+    expect(fill('<ul>\n<li>{exclusive}</li>\n<li>Limited to {edition}</li>\n<li>{variant} - {exclusive}</li>\n</ul>', values)).toBe('<ul>\n<li>Limited to 3,000</li>\n</ul>')
+    expect(fill('<p>{name}</p>\n<p>{exclusive}</p>\n<p>{license}</p>', values)).toBe('<p>Aaron</p>\n<p>Hamilton</p>')
+    expect(fill('<P class="note">{exclusive}</p>', values)).toBe('')
+    // On a line with other words, and the dash that led to it goes with it.
+    expect(fill('<b>{name}</b> - <i>{exclusive}</i>', values)).toBe('<b>Aaron</b>')
+    expect(fill('<span>{exclusive}</span> - <span>{name}</span>', values)).toBe('<span>Aaron</span>')
+    expect(fill('<b>{name}</b> <i>({variant})</i> {license}', values)).toBe('<b>Aaron</b> Hamilton')
+    expect(fill('<ul><li>{exclusive}</li><li>{variant}</li></ul>{name}', values)).toBe('Aaron')
+    // A table cell stays, or the columns after it would shift.
+    expect(fill('<tr><td>Box</td><td>{exclusive}</td><td>{name}</td></tr>', values)).toBe('<tr><td>Box</td><td></td><td>Aaron</td></tr>')
+    expect(fill('<tr><th>{exclusive}</th><th>{name}</th></tr>', values)).toBe('<tr><th></th><th>Aaron</th></tr>')
+    // An empty element he typed himself is never touched, nor one that still holds words.
+    expect(fill('<div style="height: 10px"></div><p></p> <td> </td>{name}', values)).toBe('<div style="height: 10px"></div><p></p> <td> </td>Aaron')
+    expect(tidyFilled('<p></p>\n<li> </li>\n<b></b> - x')).toBe('<p></p>\n<li> </li>\n<b></b> - x')
+    expect(fill('<p><b>Exclusive:</b> {exclusive}</p>', values)).toBe('<p><b>Exclusive:</b></p>')
+    // Tags that do not match are left as typed.
+    expect(fill('<b>{exclusive}</i> {name}', values)).toBe('<b></i> Aaron')
+  })
+
+  it('keeps a separator that still has words on both sides, whatever tags the words are wrapped in', () => {
+    // The same answers as without the tags: "Aaron - Hamilton", "Thrilljoy - Aaron".
+    expect(fill('{name} - {exclusive} <b>{license}</b>', values)).toBe('Aaron - <b>Hamilton</b>')
+    expect(fill('<b>{brand}</b> {exclusive} - {name}', values)).toBe('<b>Thrilljoy</b> - Aaron')
+    expect(fill('<a href="x">{name}</a> - {exclusive} <i>{license}</i>', values)).toBe('<a href="x">Aaron</a> - <i>Hamilton</i>')
+    expect(fill('<p><b>{brand}</b> | {exclusive} | <b>{name}</b></p>', values)).toBe('<p><b>Thrilljoy</b> | <b>Aaron</b></p>')
+  })
+
+  it('keeps the space between two elements when the placeholder between them is empty', () => {
+    expect(fill('<b>{name}</b> {variant} <i>{license}</i>', values)).toBe('<b>Aaron</b> <i>Hamilton</i>')
+    expect(fill('<b>{name}</b> {variant} {license}', values)).toBe('<b>Aaron</b> Hamilton')
+    expect(fill('{name} {variant} <b>{license}</b>', values)).toBe('Aaron <b>Hamilton</b>')
+    // Just inside an element the space goes with the empty spot.
+    expect(fill('<p>{variant} {name}</p>', values)).toBe('<p>Aaron</p>')
+    expect(fill('<p>{name} {variant}</p>', values)).toBe('<p>Aaron</p>')
+    expect(fill('{name} {variant}<br>', values)).toBe('Aaron<br>')
+  })
+
+  it('does not take a "less than" or "greater than" sign, or an arrow, for a tag', () => {
+    expect(fill('{name} -> {variant}', values)).toBe('Aaron ->')
+    expect(fill('{name} > {variant} - {license}', values)).toBe('Aaron > - Hamilton')
+    expect(fill('{name} - {variant} < {license}', values)).toBe('Aaron - < Hamilton')
+  })
+
+  it('removes a separator left dangling before the full stop that ends the sentence', () => {
+    expect(fill('{name} - {exclusive}.', values)).toBe('Aaron.')
+    expect(fill('{name}, {exclusive}!', values)).toBe('Aaron!')
+    expect(fill('{name} - {exclusive}. Ships fast.', values)).toBe('Aaron. Ships fast.')
+    expect(fill('({name} - {exclusive}.)', values)).toBe('(Aaron.)')
+    expect(fill('<p>{name} | {exclusive}.</p>', values)).toBe('<p>Aaron.</p>')
+    expect(fill('{name} - {exclusive}...', values)).toBe('Aaron...')
+    // A point that starts a number or a word is words, so the dash still has something to separate.
+    expect(fill('{name} - {exclusive} .5 oz', values)).toBe('Aaron - .5 oz')
+    expect(fill('{name} - {exclusive} .com', values)).toBe('Aaron - .com')
   })
 
   it('never touches a hyphen inside a word or a comma inside a number', () => {
@@ -279,6 +369,18 @@ describe('the values for a set', () => {
     expect(values.name).toBe('Abe + Bea')
     expect(values.hero).toBe('Abe')
     expect(values.chase).toBe('Bea')
+  })
+
+  it('says a name the Hero and the Chase share once in {name}, and keeps it in {hero} and {chase}', () => {
+    const values = setValues(sameNameDb, sameNameDb.releases.find((r) => r.id === 'r-snow')!, setFigures(sameNameDb, 'r-snow'))
+    expect(values).toMatchObject({ name: 'Jon Snow', hero: 'Jon Snow', chase: 'Jon Snow', license: 'Game of Thrones' })
+    expect(fill('{brand} PIX! {name} Hero + Chase Set {license}', values)).toBe('Thrilljoy PIX! Jon Snow Hero + Chase Set Game of Thrones')
+    expect(fill('{hero} Hero + {chase} Chase', values)).toBe('Jon Snow Hero + Jon Snow Chase')
+    // Capitals and spaces at the ends do not make it a different name; the first spelling is used.
+    const shouty = setValues(db, rel('r-odd'), [figure('h', 'r-odd', 'Jon Snow', 'Hero'), figure('c', 'r-odd', ' JON SNOW ', 'Chase')])
+    expect(shouty.name).toBe('Jon Snow')
+    // Names that only start alike are both said.
+    expect(setValues(db, rel('r-three'), setFigures(db, 'r-three')).name).toBe('Beetlejuice + Beetlejuice (striped)')
   })
 
   it('never names the same figure as both Hero and Chase', () => {

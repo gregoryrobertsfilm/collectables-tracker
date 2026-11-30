@@ -110,7 +110,7 @@ function Form({ entry, figureId, forSet }: { entry: Entry; figureId: string; for
 
   const changedElsewhere = !busy && savedAsText(db, target) !== shown
   // What a blank box falls back to: the brand's template filled in for this figure or set,
-  // and (one figure only) the figure's usual price and floor. Worked out as if nothing were saved.
+  // and (one figure only) the figure's own target price and floor price. Worked out as if nothing were saved.
   const fallback = useMemo(() => effectiveText({ ...db, listingTexts: [] }, target), [db, target])
   const platforms = useMemo(() => [...db.platforms].sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name, 'en', { numeric: true })), [db.platforms])
   const presets = useMemo(() => [...db.packagePresets].sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name, 'en', { numeric: true })), [db.packagePresets])
@@ -218,7 +218,7 @@ function Form({ entry, figureId, forSet }: { entry: Entry; figureId: string; for
                   onChange={(value) => setState((current) => withPrice(current, site.id, 'price', value))}
                   inputMode="decimal"
                   placeholder="0.00"
-                  hint={boxes.price.trim() === '' && usual && usual.price.cents !== null ? `Blank uses your usual price, ${formatCents(usual.price.cents)}` : undefined}
+                  hint={boxes.price.trim() === '' && usual && usual.price.cents !== null ? `Blank uses this figure’s target price, ${formatCents(usual.price.cents)}` : undefined}
                 />
                 <TextBox
                   label="Floor"
@@ -226,7 +226,7 @@ function Form({ entry, figureId, forSet }: { entry: Entry; figureId: string; for
                   onChange={(value) => setState((current) => withPrice(current, site.id, 'floor', value))}
                   inputMode="decimal"
                   placeholder="Optional"
-                  hint={boxes.floor.trim() === '' && usual && usual.floor.cents !== null ? `Blank uses your usual floor, ${formatCents(usual.floor.cents)}` : undefined}
+                  hint={boxes.floor.trim() === '' && usual && usual.floor.cents !== null ? `Blank uses this figure’s floor price, ${formatCents(usual.floor.cents)}` : undefined}
                 />
               </div>
             </fieldset>

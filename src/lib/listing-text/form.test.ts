@@ -13,6 +13,9 @@ const presets: PackagePreset[] = [
 ]
 const db: Db = { ...baseDb, packagePresets: presets }
 
+/** The package is one choice, so a save that changes it sends all five of its columns. */
+const NO_PACKAGE = { package_preset_id: null, weight_oz: null, length_in: null, width_in: null, height_in: null }
+
 /** A database where Draco has this saved text (and these prices). */
 const withSaved = (more: Parameters<typeof savedText>[1], prices: Array<[string, number | null, number | null]> = []): Db => ({
   ...db,
@@ -211,9 +214,16 @@ describe('prices per site', () => {
 })
 
 describe('the package', () => {
-  it('sends a newly chosen preset, and only that', () => {
-    expect(sent(db, (s) => choosePackage(db, s, 'p-hero'))).toEqual({ package_preset_id: 'p-hero' })
-    expect(sent(withSaved({ package_preset_id: 'p-hero' }), (s) => choosePackage(db, s, 'p-chase'))).toEqual({ package_preset_id: 'p-chase' })
+  it('sends a newly chosen preset as a whole package: the preset, and the hand-typed numbers cleared', () => {
+    expect(sent(db, (s) => choosePackage(db, s, 'p-hero'))).toEqual({ ...NO_PACKAGE, package_preset_id: 'p-hero' })
+    expect(sent(withSaved({ package_preset_id: 'p-hero' }), (s) => choosePackage(db, s, 'p-chase'))).toEqual({ ...NO_PACKAGE, package_preset_id: 'p-chase' })
+  })
+
+  it('sends no package column at all when the package was not changed', () => {
+    for (const base of [db, withSaved({ package_preset_id: 'p-hero' }), withSaved({ weight_oz: 24, length_in: 10, width_in: 8, height_in: 6 }), withSaved({ weight_oz: 14 })]) {
+      const patch = sent(base, (s) => ({ ...s, ebay_title: 'Only the title' }))
+      expect(patch).toEqual({ ebay_title: 'Only the title' })
+    }
   })
 
   it('sends nothing when the same preset is still chosen', () => {
@@ -225,17 +235,17 @@ describe('the package', () => {
     const base = withSaved({ package_preset_id: 'p-hero', weight_oz: 99 })
     expect(patchAfter(base, (s) => s)).toEqual({ ok: true, patch: {}, changed: false })
     expect(sent(base, (s) => ({ ...s, vinted_title: 'V' }))).toEqual({ vinted_title: 'V' })
-    expect(sent(base, (s) => choosePackage(base, s, 'p-chase'))).toEqual({ package_preset_id: 'p-chase', weight_oz: null })
+    expect(sent(base, (s) => choosePackage(base, s, 'p-chase'))).toEqual({ ...NO_PACKAGE, package_preset_id: 'p-chase' })
   })
 
   it('sends a hand-typed package', () => {
     const typed = (s: TextFormState): TextFormState => ({ ...choosePackage(db, s, PACKAGE_CUSTOM), pounds: '1', ounces: '4', length: '9.5', width: '6', height: '6' })
-    expect(sent(db, typed)).toEqual({ weight_oz: 20, length_in: 9.5, width_in: 6, height_in: 6 })
-    expect(sent(db, (s) => ({ ...choosePackage(db, s, PACKAGE_CUSTOM), ounces: '14' }))).toEqual({ weight_oz: 14 })
-    expect(sent(db, (s) => ({ ...choosePackage(db, s, PACKAGE_CUSTOM), length: '9', width: '6', height: '6' }))).toEqual({ length_in: 9, width_in: 6, height_in: 6 })
+    expect(sent(db, typed)).toEqual({ package_preset_id: null, weight_oz: 20, length_in: 9.5, width_in: 6, height_in: 6 })
+    expect(sent(db, (s) => ({ ...choosePackage(db, s, PACKAGE_CUSTOM), ounces: '14' }))).toEqual({ ...NO_PACKAGE, weight_oz: 14 })
+    expect(sent(db, (s) => ({ ...choosePackage(db, s, PACKAGE_CUSTOM), length: '9', width: '6', height: '6' }))).toEqual({ ...NO_PACKAGE, length_in: 9, width_in: 6, height_in: 6 })
   })
 
-  it('starts the hand-typed boxes from the preset he had, and sends only what then differs', () => {
+  it('starts the hand-typed boxes from the preset he had, and sends the whole package he ends with', () => {
     const base = withSaved({ package_preset_id: 'p-chase' })
     const custom = choosePackage(base, startState(base, DRACO), PACKAGE_CUSTOM)
     expect(custom).toMatchObject({ preset: PACKAGE_CUSTOM, pounds: '1', ounces: '8', length: '10', width: '8.5', height: '6' })
@@ -247,10 +257,11 @@ describe('the package', () => {
     expect(choosePackage(db, state, PACKAGE_CUSTOM)).toMatchObject({ preset: PACKAGE_CUSTOM, pounds: '', ounces: '3', length: '' })
   })
 
-  it('changes one number of a hand-typed package without resending the rest', () => {
+  it('changes one number of a hand-typed package by sending the whole package, and nothing when the numbers are the same', () => {
     const base = withSaved({ weight_oz: 24, length_in: 10, width_in: 8, height_in: 6 })
-    expect(sent(base, (s) => ({ ...s, height: '7' }))).toEqual({ height_in: 7 })
-    expect(sent(base, (s) => ({ ...s, pounds: '2', ounces: '' }))).toEqual({ weight_oz: 32 })
+    expect(sent(base, (s) => ({ ...s, height: '7' }))).toEqual({ package_preset_id: null, weight_oz: 24, length_in: 10, width_in: 8, height_in: 7 })
+    expect(sent(base, (s) => ({ ...s, pounds: '2', ounces: '' }))).toEqual({ package_preset_id: null, weight_oz: 32, length_in: 10, width_in: 8, height_in: 6 })
+    // The same numbers written differently: nothing to send.
     expect(sent(base, (s) => ({ ...s, pounds: '', ounces: '24', length: '10.0' }))).toEqual({})
   })
 
@@ -260,19 +271,19 @@ describe('the package', () => {
   })
 
   it('goes back to no package', () => {
-    expect(sent(withSaved({ package_preset_id: 'p-hero' }), (s) => choosePackage(db, s, PACKAGE_NONE))).toEqual({ package_preset_id: null })
-    expect(sent(withSaved({ weight_oz: 14 }), (s) => choosePackage(db, s, PACKAGE_NONE))).toEqual({ weight_oz: null })
+    expect(sent(withSaved({ package_preset_id: 'p-hero' }), (s) => choosePackage(db, s, PACKAGE_NONE))).toEqual(NO_PACKAGE)
+    expect(sent(withSaved({ weight_oz: 14 }), (s) => choosePackage(db, s, PACKAGE_NONE))).toEqual(NO_PACKAGE)
     // A preset with hand-typed numbers left behind it: both go, or the old numbers would show again.
-    expect(sent(withSaved({ package_preset_id: 'p-hero', weight_oz: 99 }), (s) => choosePackage(db, s, PACKAGE_NONE))).toEqual({ package_preset_id: null, weight_oz: null })
+    expect(sent(withSaved({ package_preset_id: 'p-hero', weight_oz: 99 }), (s) => choosePackage(db, s, PACKAGE_NONE))).toEqual(NO_PACKAGE)
   })
 
   it('treats "type one" with every box blank as no package', () => {
     expect(sent(db, (s) => choosePackage(db, s, PACKAGE_CUSTOM))).toEqual({})
-    expect(sent(withSaved({ weight_oz: 14 }), (s) => ({ ...s, ounces: '' }))).toEqual({ weight_oz: null })
+    expect(sent(withSaved({ weight_oz: 14 }), (s) => ({ ...s, ounces: '' }))).toEqual(NO_PACKAGE)
   })
 
   it('ignores what is in the hand-typed boxes while a preset is chosen', () => {
-    expect(sent(db, (s) => ({ ...s, preset: 'p-hero', pounds: 'lots', length: '-1' }))).toEqual({ package_preset_id: 'p-hero' })
+    expect(sent(db, (s) => ({ ...s, preset: 'p-hero', pounds: 'lots', length: '-1' }))).toEqual({ ...NO_PACKAGE, package_preset_id: 'p-hero' })
   })
 
   it('refuses a weight or size that cannot be read', () => {
@@ -290,8 +301,99 @@ describe('the package', () => {
     expect(refused(db, custom({ height: '6' }))).toBe('Fill in the length, the width and the height, or leave all three blank.')
   })
 
+  it('never refuses a save over a package he did not touch, even one saved with a side missing', () => {
+    const lone = withSaved({ length_in: 12 })
+    expect(startState(lone, DRACO)).toMatchObject({ preset: PACKAGE_CUSTOM, length: '12', width: '', height: '' })
+    expect(sent(lone, (s) => ({ ...s, ebay_title: 'Just the title' }))).toEqual({ ebay_title: 'Just the title' })
+    // Once he changes it, it has to be whole.
+    expect(refused(lone, (s) => ({ ...s, length: '13' }))).toBe('Fill in the length, the width and the height, or leave all three blank.')
+    expect(sent(lone, (s) => ({ ...s, width: '8', height: '6' }))).toEqual({ ...NO_PACKAGE, length_in: 12, width_in: 8, height_in: 6 })
+  })
+
   it('refuses a newly chosen preset that is no longer in the list', () => {
     expect(refused(db, (s) => ({ ...s, preset: 'removed' }))).toBe('That package preset is no longer in your list. Choose another.')
+  })
+})
+
+describe('the package when his other device changed it after this form opened', () => {
+  /** What this device sends: the form opened on `then`, he makes `change`, and saves against `today` (what the other device left). */
+  const sentLate = (then: Db, today: Db, change: (state: TextFormState) => TextFormState): TextPatch => {
+    const opened = startState(then, DRACO)
+    const out = buildPatch(today, DRACO, opened, change(opened))
+    if (!out.ok) throw new Error(out.message)
+    return out.patch
+  }
+  /** The row after a save, the way the database writes it: only the columns sent change. */
+  const rowAfter = (today: Db, patch: TextPatch) => ({ ...NO_PACKAGE, ...today.listingTexts[0], ...patch })
+
+  it('"No package set" leaves no package, though the other device had typed one by hand meanwhile', () => {
+    const then = withSaved({ package_preset_id: 'p-hero' })
+    const today = withSaved({ weight_oz: 20, length_in: 10, width_in: 8, height_in: 6 })
+    const patch = sentLate(then, today, (s) => choosePackage(then, s, PACKAGE_NONE))
+    expect(patch).toEqual(NO_PACKAGE)
+    expect(rowAfter(today, patch)).toMatchObject(NO_PACKAGE)
+  })
+
+  it('a hand-typed weight lets go of the preset the other device had chosen meanwhile', () => {
+    const then = db
+    const today = withSaved({ package_preset_id: 'p-chase' })
+    const patch = sentLate(then, today, (s) => ({ ...choosePackage(then, s, PACKAGE_CUSTOM), pounds: '1' }))
+    expect(patch).toEqual({ ...NO_PACKAGE, weight_oz: 16 })
+    expect(rowAfter(today, patch)).toMatchObject({ package_preset_id: null, weight_oz: 16 })
+  })
+
+  it('one changed number of a hand-typed package saves the whole of it, never a lone number beside the other device’s preset', () => {
+    const then = withSaved({ weight_oz: 24, length_in: 10, width_in: 8, height_in: 6 })
+    const today = withSaved({ package_preset_id: 'p-hero' })
+    const patch = sentLate(then, today, (s) => ({ ...s, length: '12' }))
+    expect(patch).toEqual({ package_preset_id: null, weight_oz: 24, length_in: 12, width_in: 8, height_in: 6 })
+    const row = rowAfter(today, patch)
+    expect(row).toMatchObject({ package_preset_id: null, weight_oz: 24, length_in: 12, width_in: 8, height_in: 6 })
+    // So the form opens next time on a whole package, and a title-only save is not refused over a missing size.
+    const after: Db = { ...today, listingTexts: [row] }
+    expect(sent(after, (s) => ({ ...s, ebay_title: 'Just the title' }))).toEqual({ ebay_title: 'Just the title' })
+  })
+
+  it('still sends nothing for the package when he did not touch it, whatever the other device did', () => {
+    const then = withSaved({ package_preset_id: 'p-hero' })
+    const today = withSaved({ weight_oz: 20 })
+    expect(sentLate(then, today, (s) => ({ ...s, vinted_title: 'V' }))).toEqual({ vinted_title: 'V' })
+  })
+})
+
+describe('what the hand-typed boxes show when he switches between choices', () => {
+  const boxes = (state: TextFormState) => [state.pounds, state.ounces, state.length, state.width, state.height]
+  const onHero = withSaved({ package_preset_id: 'p-hero' })
+  const pick = (base: Db, ...choices: string[]) => choices.reduce((state, choice) => choosePackage(base, state, choice), startState(base, DRACO))
+
+  it('starts from the preset he is leaving each time, not from one he left earlier', () => {
+    expect(boxes(pick(onHero, PACKAGE_CUSTOM))).toEqual(['', '14', '9', '6', '6'])
+    const state = pick(onHero, PACKAGE_CUSTOM, 'p-chase', PACKAGE_CUSTOM)
+    expect(state.preset).toBe(PACKAGE_CUSTOM)
+    expect(boxes(state)).toEqual(['1', '8', '10', '8.5', '6'])
+    // And back again.
+    expect(boxes(pick(onHero, PACKAGE_CUSTOM, 'p-chase', PACKAGE_CUSTOM, 'p-hero', PACKAGE_CUSTOM))).toEqual(['', '14', '9', '6', '6'])
+    // Saved after changing one number, the rest are the numbers of the preset he started from.
+    expect(sent(onHero, () => ({ ...state, ounces: '12' }))).toEqual({ package_preset_id: null, weight_oz: 28, length_in: 10, width_in: 8.5, height_in: 6 })
+  })
+
+  it('keeps numbers he changed, whichever choices he passes through', () => {
+    const typed = { ...pick(onHero, PACKAGE_CUSTOM), ounces: '15' }
+    const back = choosePackage(onHero, choosePackage(onHero, typed, 'p-chase'), PACKAGE_CUSTOM)
+    expect(boxes(back)).toEqual(['', '15', '9', '6', '6'])
+    const viaNone = choosePackage(onHero, choosePackage(onHero, typed, PACKAGE_NONE), PACKAGE_CUSTOM)
+    expect(boxes(viaNone)).toEqual(['', '15', '9', '6', '6'])
+  })
+
+  it('shows blank boxes after "No package set", not a preset’s numbers he never typed', () => {
+    expect(boxes(pick(onHero, PACKAGE_CUSTOM, PACKAGE_NONE, PACKAGE_CUSTOM))).toEqual(['', '', '', '', ''])
+    expect(boxes(pick(db, PACKAGE_CUSTOM))).toEqual(['', '', '', '', ''])
+  })
+
+  it('keeps a saved hand-typed package in its boxes through "No package set" and back', () => {
+    const base = withSaved({ weight_oz: 20, length_in: 9.5, width_in: 6, height_in: 6 })
+    expect(boxes(pick(base, PACKAGE_NONE, PACKAGE_CUSTOM))).toEqual(['1', '4', '9.5', '6', '6'])
+    expect(boxes(pick(base, 'p-hero', PACKAGE_CUSTOM))).toEqual(['1', '4', '9.5', '6', '6'])
   })
 })
 
@@ -312,6 +414,7 @@ describe('everything at once', () => {
     expect(patch).toEqual({
       ebay_title: 'New title',
       ebay_description: '<p>Hello</p>',
+      ...NO_PACKAGE,
       package_preset_id: 'p-chase',
       prices: [
         { platform_id: 'ebay', price_cents: 3499 },

@@ -11,9 +11,12 @@ import { supabase } from '../lib/supabase'
 import {
   COPY_COLUMNS,
   DataError,
+  earlierNameOf,
+  earlierNameTaken,
   EXPENSE_COLUMNS,
   FIGURE_COLUMNS,
   friendlyDataError,
+  isNamed,
   LISTING_COLUMNS,
   LISTING_TEMPLATE_COLUMNS,
   LISTING_TEXT_COLUMNS,
@@ -28,11 +31,12 @@ import {
   RELEASE_COLUMNS,
   SALE_COLUMNS,
   SALE_COPY_COLUMNS,
+  sendSync,
   snapshotFromDb,
   STORAGE_ALIAS_COLUMNS,
   VARIANT_COLUMNS,
 } from './inventory'
-import { renameInSavedQuery, type RenamableGroup } from './saved-filters'
+import { renameInSavedQuery, repairSavedQuery, rewriteSavedFilters, type RenamableGroup } from './saved-filters'
 import {
   EMPTY_DB,
   type AppSettings,
@@ -260,7 +264,10 @@ export type Actions = {
   removePhoto: (id: string) => Promise<void>
   /** Makes one picture the main one for its figure (the one shown in lists). */
   setMainPhoto: (id: string) => Promise<void>
-  /** Makes the app match a data file, by ID, in one all-or-nothing step. Returns what the database changed. */
+  /**
+   * Makes the app match a data file, by ID, in one all-or-nothing step. Returns what the database changed.
+   * Refused, with the data read again, when the sync was worked out before this device heard of a renamed storage place.
+   */
   syncFromFile: (payload: SyncPayload) => Promise<Record<string, number>>
   /** Marks copies sold: the sale, the copies, the listing's quantity and any take-down tasks, in one step. */
   recordSale: (input: NewSale) => Promise<string>
@@ -295,6 +302,7 @@ export type Actions = {
   addRelease: (input: NewRelease) => Promise<{ release: Release; figures: Figure[] }>
   /** Adds a missing Hero or Chase to a release that already exists. */
   addFigure: (releaseId: string, name: string, variant: string) => Promise<Figure>
+  /** Finds the storage place of that name or makes it. A name that is another place's earlier name is refused. */
   addStorageLocation: (name: string) => Promise<StorageLocation>
   setFigureTag: (figureId: string, tagName: string, on: boolean) => Promise<void>
   setCopyTag: (copyId: string, tagName: string, on: boolean) => Promise<void>
@@ -397,6 +405,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
     latest.current = typeof change === 'function' ? change(latest.current) : change
     setDbState(latest.current)
   }, [])
+  /** Puts saved filters that were just rewritten in the database into memory. */
+  const putSavedFilters = useCallback(
+    (saved: SavedFilter[]) => {
+      if (saved.length > 0) setDb((current) => ({ ...current, savedFilters: saved.reduce(putById, current.savedFilters) }))
+    },
+    [setDb],
+  )
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [error, setError] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
@@ -425,7 +440,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
     setError(null)
     setBehind(false)
     setStatus('ready')
-  }, [setDb])
+    // A saved filter that still calls a storage place by an earlier name (the rewrite at the
+    // moment of the rename was missed: a lost answer, or a filter saved on the other device)
+    // would show an empty catalogue. Put it right now, quietly; this never fails the read.
+    void rewriteSavedFilters(client(), loaded.savedFilters, (query) => repairSavedQuery(query, loaded)).then(putSavedFilters)
+  }, [setDb, putSavedFilters])
 
   const reload = useCallback(async () => {
     setRefreshing(true)
@@ -702,23 +721,12 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
     /**
      * After a storage place or a selling site is renamed: saved filters that chose the old
-     * name are rewritten to the new one, so they keep working. The rename itself has already
-     * happened; a filter that cannot be rewritten is left as it was and never fails it.
+     * name are rewritten to the new one, so they keep working. The filters are read fresh
+     * first, so one saved on the other device a moment ago is included. The rename itself has
+     * already happened; a filter that cannot be rewritten is left as it was and never fails it.
      */
-    async function rewriteSavedFilters(group: RenamableGroup, oldName: string, newName: string) {
-      for (const filter of latest.current.savedFilters) {
-        const query = renameInSavedQuery(filter.query, group, oldName, newName)
-        // (A saved filter holds at most 2,000 characters.)
-        if (query === null || query.length > 2000) continue
-        try {
-          const { data, error: problem } = await client().from('saved_filters').update({ query }).eq('id', filter.id).select('id, name, query, sort_order').maybeSingle()
-          if (problem || !data) continue
-          const saved = data as SavedFilter
-          setDb((current) => ({ ...current, savedFilters: current.savedFilters.map((item) => (item.id === saved.id ? saved : item)) }))
-        } catch {
-          // No connection at that moment: this filter keeps the old name.
-        }
-      }
+    async function renameInSavedFilters(group: RenamableGroup, oldName: string, newName: string) {
+      putSavedFilters(await rewriteSavedFilters(client(), latest.current.savedFilters, (query) => renameInSavedQuery(query, group, oldName, newName), { readFirst: true }))
     }
 
     return {
@@ -894,10 +902,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
       },
 
       async syncFromFile(payload) {
-        const { data, error: problem } = await client().rpc('sync_batch', { payload })
-        if (problem) fail(problem)
+        // Refused when it was worked out before this device heard of a renamed storage place: the data
+        // is then read again, so the sync screen shows the plan afresh and the next tap sends the right one.
+        const counts = await sendSync(client(), payload, refresh)
         await reloadAfterWrite()
-        return (data ?? {}) as Record<string, number>
+        return counts
       },
 
       async recordSale(input) {
@@ -1186,6 +1195,15 @@ export function DataProvider({ children }: { children: ReactNode }) {
         const find = () => latest.current.storageLocations.find((s) => s.name.toLowerCase() === name.toLowerCase())
         const existing = find()
         if (existing) return existing
+        // A name another place used to have is still what a data file may call THAT place: a new place
+        // of that name would take its copies at the next sync. (This device may be behind, so look again first.)
+        if (earlierNameOf(latest.current, name)) {
+          await refresh().catch(() => {})
+          const now = find()
+          if (now) return now
+          const was = earlierNameOf(latest.current, name)
+          if (was) throw new DataError(earlierNameTaken(was), null)
+        }
         const nextOrder = latest.current.storageLocations.reduce((max, s) => Math.max(max, s.sort_order), 0) + 1
         const { data, error: problem } = await client()
           .from('storage_locations')
@@ -1449,9 +1467,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
         // so a data file that still uses it goes on matching this place.
         const { error: problem } = await client().rpc('rename_storage_location', { location: id, new_name: name })
         if (problem) {
-          // Refused on purpose (the name was taken, or the place removed, on the other device): read the latest before saying so.
+          // Refused on purpose (the name was taken, is another place's earlier name, or the place was removed on the other device): read the latest before saying so.
           if (problem.code === 'P0001') await refresh().catch(() => {})
-          fail(problem)
+          // No answer at all (the connection dropped): the rename may have been saved all the same. Look before
+          // saying it failed, so that the saved filters below are still rewritten with the old name in hand.
+          if (problem.code || !(await isNamed(client(), 'storage_locations', id, name))) fail(problem)
         }
         // It is renamed. Read the place and every earlier name back (a rename can also drop an
         // earlier name of another place); if that read fails, it is not reported as a failure.
@@ -1469,7 +1489,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
           loadedAt.current = 1
           await refresh().catch(() => setBehind(true))
         }
-        if (before) await rewriteSavedFilters('storage', before.name, name)
+        if (before) await renameInSavedFilters('storage', before.name, name)
       },
 
       async deleteStorageLocation(id) {
@@ -1515,18 +1535,22 @@ export function DataProvider({ children }: { children: ReactNode }) {
           .not('name', 'ilike', 'vinted')
           .select(PLATFORM_COLUMNS)
           .maybeSingle()
+        let saved = data as unknown as Platform | null
         if (problem) {
           if (problem.code === '23505') throw await nameTaken('selling site', name, other)
-          fail(problem)
+          // No answer at all (the connection dropped): the rename may have been saved all the same. A site keeps
+          // no earlier names, so this is the one moment its saved filters can be rewritten: look before failing.
+          if (problem.code || !(await isNamed(client(), 'platforms', id, name))) fail(problem)
+          saved = { ...before, name }
         }
-        if (!data) {
+        if (!saved) {
           await refresh().catch(() => {})
           const now = latest.current.platforms.find((site) => site.id === id)
           throw new DataError(now && isFixedSite(now.name) ? FIXED_SITE_RENAME : GONE, null)
         }
-        const saved = data as unknown as Platform
-        setDb((current) => ({ ...current, platforms: putById(current.platforms, saved) }))
-        await rewriteSavedFilters('platform', before.name, name)
+        const renamed = saved
+        setDb((current) => ({ ...current, platforms: putById(current.platforms, renamed) }))
+        await renameInSavedFilters('platform', before.name, name)
       },
 
       async deletePlatform(id) {
@@ -1563,7 +1587,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         }))
       },
     }
-  }, [setDb, refresh])
+  }, [setDb, refresh, putSavedFilters])
 
   const catalogue = useMemo(() => buildCatalogue(db), [db])
   const stats = useMemo(() => computeStats(snapshotFromDb(db)), [db])

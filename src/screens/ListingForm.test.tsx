@@ -61,7 +61,7 @@ const listing = (id: string, more: Partial<Listing>): Listing => ({
 })
 
 /**
- * Draco (usual price $24.99, floor $18.00) has a saved eBay title and description and an
+ * Draco (target price $24.99, floor price $18.00 on his figure page) has a saved eBay title and description and an
  * eBay price of $29.99; his Vinted title comes from the brand's template. The Harry
  * Potter set has its own saved text and an eBay price and floor.
  */
@@ -80,7 +80,7 @@ const withSaved: Db = {
 }
 
 describe('a new listing starts filled in from the saved listing text', () => {
-  it('on eBay: the saved eBay title and price, the figure’s usual floor, each saying where it came from', () => {
+  it('on eBay: the saved eBay title and price, the figure’s floor price, each saying where it came from', () => {
     const { html, text } = draw('/listing/new?figure=f-draco', withSaved)
     expect(site(html)).toBe('eBay')
     expect(box(html, 'Listing title')).toBe('Thrilljoy PIX! Draco Malfoy Chase')
@@ -88,22 +88,26 @@ describe('a new listing starts filled in from the saved listing text', () => {
     expect(box(html, 'Floor \\(auto-decline\\)')).toBe('18.00')
     expect(text).toContain('From your saved eBay title')
     expect(text).toContain('From your saved eBay price')
-    expect(text).toContain('Your usual floor for this figure')
+    // Named as the figure page's Value and prices card names it, which is where he changes it.
+    expect(text).toContain('This figure’s floor price')
+    expect(text).not.toContain('This figure’s target price')
   })
 
-  it('on Vinted: the Vinted title from the template, and his usual price and floor', () => {
+  it('on Vinted: the Vinted title from the template, and the figure’s target price and floor price', () => {
     const { html, text } = draw('/listing/new?figure=f-draco&site=vinted', withSaved)
     expect(site(html)).toBe('Vinted')
     expect(box(html, 'Listing title')).toBe('Draco Malfoy Chase PIX!')
     expect(box(html, 'List price')).toBe('24.99')
     expect(box(html, 'Floor \\(auto-decline\\)')).toBe('18.00')
     expect(text).toContain('From your template')
-    expect(text).toContain('Your usual price for this figure')
-    expect(text).toContain('Your usual floor for this figure')
+    expect(text).toContain('This figure’s target price')
+    expect(text).toContain('This figure’s floor price')
+    // One name only: nothing on any screen is called a "usual" price.
+    expect(text).not.toContain('Your usual')
     expect(text).not.toContain('From your saved')
   })
 
-  it('on any other site: the eBay title, and his usual price', () => {
+  it('on any other site: the eBay title, and the figure’s target price', () => {
     const { html, text } = draw('/listing/new?figure=f-draco&site=mercari', withSaved)
     expect(site(html)).toBe('Mercari')
     expect(box(html, 'Listing title')).toBe('Thrilljoy PIX! Draco Malfoy Chase')
@@ -131,12 +135,12 @@ describe('a new listing starts filled in from the saved listing text', () => {
     expect(text).not.toContain('From your')
   })
 
-  it('a figure with nothing saved, no template and no usual price: blank boxes and no hints', () => {
+  it('a figure with nothing saved, no template and no target price: blank boxes and no hints', () => {
     const { html, text } = draw('/listing/new?figure=f-cat', baseDb)
     expect(box(html, 'Listing title')).toBe('')
     expect(box(html, 'List price')).toBe('')
     expect(text).not.toContain('From your')
-    expect(text).not.toContain('Your usual')
+    expect(text).not.toContain('This figure’s')
     // The block still shows, saying nothing is written yet, with the way to write it.
     expect(text).toContain('Saved text for this listing Lucky Cat (Hero)')
     expect(text).toContain('Title Not written yet')
@@ -204,7 +208,7 @@ describe('an existing listing is never filled in', () => {
     expect(box(html, 'List price')).toBe('')
     expect(box(html, 'Floor \\(auto-decline\\)')).toBe('')
     expect(text).not.toContain('From your saved')
-    expect(text).not.toContain('Your usual')
+    expect(text).not.toContain('This figure’s')
   })
 
   it('a listing with its own values keeps them', () => {

@@ -23,7 +23,9 @@ import {
   siteRemoveText,
   siteRows,
   siteUseText,
-  storageRemoveBlock,
+  rowMode,
+  STORAGE_REMOVE_RULE,
+  storageCanRemove,
   storageRemoveText,
   storageRows,
   storageUseText,
@@ -134,6 +136,29 @@ describe('the variants offered when adding a figure', () => {
   })
 })
 
+describe('what a row of a list shows', () => {
+  it('shows what was asked for while the row can still do it', () => {
+    const can = { rename: true, remove: true }
+    expect(rowMode('view', can)).toBe('view')
+    expect(rowMode('rename', can)).toBe('rename')
+    expect(rowMode('remove', can)).toBe('remove')
+  })
+
+  it('goes back to the name and buttons when the "Remove?" question is open and removing is no longer possible', () => {
+    // The database refused (copies were put there on the other device) and the re-read took Remove away.
+    expect(rowMode('remove', { rename: true, remove: false })).toBe('view')
+    expect(rowMode('remove', { rename: false, remove: false })).toBe('view')
+  })
+
+  it('puts the rename box away when the row can no longer be renamed', () => {
+    // A site renamed to eBay or Vinted on the other device.
+    expect(rowMode('rename', { rename: false, remove: false })).toBe('view')
+    // Losing Remove does not close a rename that is under way.
+    expect(rowMode('rename', { rename: true, remove: false })).toBe('rename')
+    expect(rowMode('remove', { rename: false, remove: true })).toBe('remove')
+  })
+})
+
 describe('storage places', () => {
   const db: Db = {
     ...baseDb,
@@ -178,19 +203,26 @@ describe('storage places', () => {
     expect(row('s2').earlier).toEqual([])
   })
 
-  it('says how much each holds', () => {
-    expect(storageUseText(row('tub'))).toBe('2 copies · 1 sold copy still recorded here')
+  it('says how much each holds, in one short line', () => {
+    expect(storageUseText(row('tub'))).toBe('2 copies · 1 sold from here')
+    expect(storageUseText({ ...row('tub'), past: 3 })).toBe('2 copies · 3 sold from here')
     expect(storageUseText(row('s2'))).toBe('1 copy')
-    expect(storageUseText(row('old'))).toBe('No copies in stock · 2 sold copies still recorded here')
+    expect(storageUseText(row('old'))).toBe('Empty now · 2 sold from here')
+    // Short enough for one line of a phone beside the Rename button, even with big counts.
+    expect(storageUseText({ ...row('tub'), held: 125, past: 12 }).length).toBeLessThanOrEqual(30)
     expect(storageUseText(row('empty'))).toBe('Empty')
   })
 
-  it('only an empty place can be removed, and a used one says why', () => {
-    expect(storageRemoveBlock(row('empty'))).toBeNull()
-    expect(storageRemoveBlock(row('s2'))).toBe('1 copy is stored here, so it cannot be removed. Move it to another place first.')
-    expect(storageRemoveBlock(row('tub'))).toBe('2 copies are stored here (and 1 sold copy is still recorded here), so it cannot be removed. Move them to another place first.')
-    expect(storageRemoveBlock(row('old'))).toBe('2 sold copies are still recorded here, so it cannot be removed. The app keeps where a sold copy was stored.')
-    expect(storageRemoveBlock({ ...row('old'), past: 1 })).toBe('1 sold copy is still recorded here, so it cannot be removed. The app keeps where a sold copy was stored.')
+  it('only a place with nothing recorded in it can be removed, sold copies included', () => {
+    expect(storageCanRemove(row('empty'))).toBe(true)
+    expect(storageCanRemove(row('s2'))).toBe(false)
+    expect(storageCanRemove(row('tub'))).toBe(false)
+    // Nothing in stock, but a copy was sold from there: the database refuses, so no Remove is offered.
+    expect(storageCanRemove(row('old'))).toBe(false)
+  })
+
+  it('the rule said once above the list covers both reasons a place has no Remove button', () => {
+    expect(STORAGE_REMOVE_RULE).toBe('A place can be removed once nothing is stored in it. A place a copy was sold from stays, so the app still knows where that copy was kept.')
   })
 
   it('says what removing an empty place means, earlier names included', () => {
@@ -241,8 +273,10 @@ describe('selling sites', () => {
   it('a fixed site and a used site cannot be removed, and each says why', () => {
     expect(siteRemoveBlock(row('ebay'))).toBe('eBay is fixed: it cannot be renamed or removed.')
     expect(siteRemoveBlock(row('vinted'))).toBe('Vinted is fixed: it cannot be renamed or removed.')
-    expect(siteRemoveBlock(row('mercari'))).toBe('It has 1 listing and 2 sales, so it cannot be removed. Listings and sales are kept as history.')
-    expect(siteRemoveBlock({ ...row('mercari'), listings: 0 })).toBe('It has 2 sales, so it cannot be removed. Listings and sales are kept as history.')
+    // The counts are on the line above it (siteUseText), so they are not said a second time.
+    expect(siteRemoveBlock(row('mercari'))).toBe('It has been used, so it cannot be removed. Listings and sales are kept as history.')
+    expect(siteRemoveBlock({ ...row('mercari'), listings: 0 })).toBe('It has been used, so it cannot be removed. Listings and sales are kept as history.')
+    expect(siteRemoveBlock(row('mercari'))).not.toMatch(/\d/)
     expect(siteRemoveBlock(row('whatnot'))).toBeNull()
   })
 
@@ -306,6 +340,30 @@ describe('package presets', () => {
     expect(wrong.ok).toBe(false)
     if (!wrong.ok) expect(wrong.message).toContain('Height')
     expect(readPreset({ ...good, width: '0' }).ok).toBe(false)
+  })
+
+  it('never tells him to leave a box blank: a preset needs every box, so that advice would be refused next', () => {
+    const good = { name: 'Single Hero', pounds: '', ounces: '14', length: '9', width: '6', height: '6' }
+    const message = (boxes: typeof good) => {
+      const read = readPreset(boxes)
+      return read.ok ? 'read without a problem' : read.message
+    }
+    // A weight of zero, typed in either box or both.
+    for (const zero of [{ pounds: '0', ounces: '' }, { pounds: '', ounces: '0' }, { pounds: '0', ounces: '0' }]) {
+      expect(message({ ...good, ...zero })).toBe('The weight cannot be zero. Type it in pounds, ounces or both.')
+    }
+    // A size of zero, and a size that is not a number.
+    expect(message({ ...good, length: '0' })).toBe('Length cannot be zero. Type it in inches.')
+    expect(message({ ...good, height: '0.0' })).toBe('Height cannot be zero. Type it in inches.')
+    expect(message({ ...good, width: 'abc' })).toBe('Width should be a number of inches such as 9 or 9.5.')
+    // Doing what each of those messages says is accepted.
+    expect(readPreset({ ...good, pounds: '0', ounces: '14' }).ok).toBe(true)
+    expect(readPreset({ ...good, length: '9.5' }).ok).toBe(true)
+    // "Left blank" is still true advice for one of the two weight boxes: the other can carry the weight.
+    expect(message({ ...good, pounds: '1.5' })).toBe('Pounds should be a whole number such as 1, or left blank. Put the rest in the ounces box.')
+    // The messages that were already right are passed on untouched.
+    expect(message({ ...good, pounds: '151', ounces: '' })).toBe('The weight can be at most 150 pounds. Check the pounds and ounces boxes.')
+    expect(message({ ...good, width: '6.125' })).toBe('Width can have at most two numbers after the point, such as 9.25.')
   })
 
   it('sends only what he changed', () => {

@@ -534,7 +534,7 @@ describe('the full export', () => {
     expect(texts.rows.map((row) => [row.For, row.Kind, row['Listing text id']])).toEqual([
       ['Draco Malfoy (Hero)', 'One figure', 'tx-1'],
       ['Draco Malfoy (Chase)', 'One figure', 'tx-2'],
-      ['Draco Malfoy + Draco Malfoy (set)', 'A set', 'tx-3'],
+      ['Draco Malfoy (set)', 'A set', 'tx-3'],
     ])
     expect(rowWhere(texts, 'Listing text id', 'tx-2')).toMatchObject({
       Release: 'PIX! Harry Potter, vol. 1',
@@ -587,7 +587,7 @@ describe('the full export', () => {
     expect(read('listing-prices.csv').rows.map((row) => [row.For, row.Kind, row.Site, row['List price'], row['Floor price'], row['Figure code'], row['Release code'], row['Listing text id'], row['Site id']])).toEqual([
       ['Draco Malfoy (Hero)', 'One figure', 'eBay', '24.99', '18.00', 'F-001', 'R-001', 'tx-1', 'p-ebay'],
       ['Draco Malfoy (Hero)', 'One figure', 'Vinted', '20.00', '', 'F-001', 'R-001', 'tx-1', 'p-vinted'],
-      ['Draco Malfoy + Draco Malfoy (set)', 'A set', 'eBay', '', '0.00', '', 'R-001', 'tx-3', 'p-ebay'],
+      ['Draco Malfoy (set)', 'A set', 'eBay', '', '0.00', '', 'R-001', 'tx-3', 'p-ebay'],
     ])
   })
 

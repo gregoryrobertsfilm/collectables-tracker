@@ -17,6 +17,14 @@ import type { ImportData } from './model'
  * goes on using the old name. So every storage name from the file is first turned into the
  * app's current name when it is an "earlier name" of a place (`storageAliases`); otherwise
  * `sync_batch` would create the old place again and move the copies back into it.
+ *
+ * That turning relies on the data this device holds, which can be a few minutes old. So the
+ * app sends a sync to `sync_file` (migration 0011), which checks the same thing in the
+ * database and refuses a sync that still uses an earlier name: the app then reads the
+ * latest data and the plan is worked out again. `storageNameMap` below and that check must
+ * agree on which names count (the list of places, each copy's place, a bag rename's new
+ * name, and its old name while the new one is not a place either): a plan worked out from
+ * up-to-date data must never be refused.
  */
 
 export type SyncPayload = Omit<ImportData, 'sales' | 'sale_copies'> & {

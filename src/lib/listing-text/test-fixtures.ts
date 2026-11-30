@@ -54,3 +54,14 @@ export const baseDb: Db = {
     figure('f-king', 'r-king', 'King George', 'Chase', { label: 'King George #05 (Chase)', box_number: '05' }),
   ],
 }
+
+/**
+ * The same, plus a release whose Hero and Chase share a name, as four of his real sets do
+ * (Beast, Albus Dumbledore, Jon Snow, Post Malone). Kept apart from baseDb so the tests
+ * that count baseDb's releases and sets are not disturbed.
+ */
+export const sameNameDb: Db = {
+  ...baseDb,
+  releases: [...baseDb.releases, release('r-snow', 'PIX! Jon Snow', { license: 'Game of Thrones' })],
+  figures: [...baseDb.figures, figure('f-snow-chase', 'r-snow', 'Jon Snow', 'Chase'), figure('f-snow-hero', 'r-snow', 'Jon Snow', 'Hero')],
+}
