@@ -314,7 +314,7 @@ describe('the full export', () => {
       'Bought on': '2026-11-01',
       'Bought from': 'Target',
       'On a live listing': 'yes (this exact copy)',
-      'Listed on': 'eBay',
+      'Site (when this exact copy is attached)': 'eBay',
       Tags: 'damaged box',
       'Sold in sale': '',
       'Added on': '2026-11-20',

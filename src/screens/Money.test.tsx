@@ -176,8 +176,8 @@ describe('the Money screen, drawn to text', () => {
 
   it('shows the same months as a table, newest first, with a dash for profit when nothing sold had a cost', () => {
     const { text } = draw('/money', shop)
-    const november = text.indexOf('November 2026 $26.00 $16.00 $0.00 $8.99 $7.01 $42.00')
-    const october = text.indexOf('October 2026 $12.00 — $12.00 $0.00 $12.00 $0.00')
+    const november = text.indexOf('Nov 2026 $26.00 $16.00 $0.00 $8.99 $7.01 $42.00')
+    const october = text.indexOf('Oct 2026 $12.00 — $12.00 $0.00 $12.00 $0.00')
     expect(november).toBeGreaterThan(0)
     expect(october).toBeGreaterThan(november)
   })

@@ -9,10 +9,11 @@ import { useData } from '../data/store'
 import type { SaleStatus } from '../data/types'
 import { entryLabel, type ListingView } from '../lib/catalogue/build'
 import { applyFilter, emptyFilter } from '../lib/catalogue/filter'
-import { moneyText, readMoney, todayIso } from '../lib/form-values'
+import { dateProblem, moneyText, readMoney, todayIso } from '../lib/form-values'
 import { listingName } from '../lib/listings/check'
 import { bpToPercentText, estimateFee, formatCents, formatCentsOrUnknown, saleNet, saleProfit, timesCents } from '../lib/money'
 import { planSale, saleChoices } from '../lib/sales/plan'
+import { costGapText } from '../lib/sales/summary'
 
 const NEW_SITE = '__new_site__'
 /**
@@ -230,6 +231,10 @@ function SaleDetails({ listing, figureIds }: { listing: ListingView | null; figu
     if (!priceRead.ok) return setError(priceRead.message)
     if (priceRead.cents === null) return setError('Type the sale price.')
     for (const read of [shippingRead, feeRead, labelRead, otherRead]) if (!read.ok) return setError(read.message)
+    if (soldOn.trim() !== '') {
+      const dateWrong = dateProblem(soldOn)
+      if (dateWrong) return setError(dateWrong)
+    }
     if (!shippingRead.ok || !feeRead.ok || !labelRead.ok || !otherRead.ok) return
     setBusy(true)
     const text = (value: string) => (value.trim() === '' ? null : value.trim())
@@ -449,7 +454,7 @@ function SaleDetails({ listing, figureIds }: { listing: ListingView | null; figu
             ) : (
               <>
                 <span className="block text-headline tabular-nums">You keep {formatCents(net)}</span>
-                <span className="block text-sm tabular-nums text-ink-2">{profit === null ? 'cost unknown' : `profit ${formatCents(profit)}`}</span>
+                <span className="block text-sm tabular-nums text-ink-2">{profit === null ? costGapText(chosen.map((id) => db.copies.find((copy) => copy.id === id)?.cost_cents ?? null)) : `profit ${formatCents(profit)}`}</span>
               </>
             )}
           </p>

@@ -7,11 +7,11 @@ import { FigurePhoto, PhotoStack, PhotoTile } from '../components/Photo'
 import { Button, Card, inputClass, Notice, StickyBar } from '../components/ui'
 import { useData, type SaleFields, type SalePatch } from '../data/store'
 import type { Copy, SaleStatus } from '../data/types'
-import { changedFields, moneyText, readMoney } from '../lib/form-values'
+import { changedFields, dateProblem, moneyText, readMoney } from '../lib/form-values'
 import { entryLabel, type Catalogue } from '../lib/catalogue/build'
 import { listingName } from '../lib/listings/check'
 import { formatCents, saleNet, saleProfit } from '../lib/money'
-import { saleRows, type SaleRow } from '../lib/sales/summary'
+import { costGapText, saleRows, type SaleRow } from '../lib/sales/summary'
 import { SALE_STATUS_LABEL } from './Sales'
 
 /** The catalogue entry a sold copy belongs to: its figure, or its release's sealed blind boxes. */
@@ -128,6 +128,14 @@ function Form({ row }: { row: SaleRow }) {
       return null
     }
     const text = (value: string) => (value.trim() === '' ? null : value.trim())
+    // A date typed as 11/29/26 on a computer becomes the year 0026. Only a date he changed is checked, so an old record can still be edited.
+    if (soldOn.trim() !== '' && soldOn !== (s.sold_on ?? '')) {
+      const problem = dateProblem(soldOn)
+      if (problem) {
+        setError(problem)
+        return null
+      }
+    }
     const after: SaleFields = {
       platform_id: platform,
       sold_on: text(soldOn),
@@ -254,7 +262,7 @@ function Form({ row }: { row: SaleRow }) {
                 <span className="eyebrow">Net</span>
                 <span className="text-stat tabular-nums">{formatCents(net)}</span>
               </span>
-              <span className="tabular-nums text-ink-2">{profit === null ? 'cost unknown' : `profit ${formatCents(profit)}`}</span>
+              <span className="tabular-nums text-ink-2">{profit === null ? costGapText(row.copies.map((copy) => copy.cost_cents)) : `profit ${formatCents(profit)}`}</span>
             </>
           )}
         </p>

@@ -22,11 +22,13 @@ import {
   periodName,
   periodOf,
   periodText,
+  plainDate,
   saleLines,
   series,
   stepPeriod,
   stockValue,
   summarise,
+  undatedPurchases,
   type MoneyFilter,
   type Period,
   type SaleLine,
@@ -587,13 +589,39 @@ describe('series: the same figures over time', () => {
     expect(series(undated, saleLines(undated), NO_FILTER, 'year', today)).toEqual([])
   })
 
-  it('does not make thousands of empty months out of a mistyped year', () => {
-    const typo: Db = { ...shop, sales: [...shop.sales, sale('S-old', 'ebay', '0202-01-05', 100)] }
-    const months = series(typo, saleLines(typo), NO_FILTER, 'month', today)
-    expect(months).toHaveLength(600)
-    expect(months.at(-1)!.key).toBe('2026-11')
-    expect(months[0].key).toBe('1976-12')
-    expect(series(typo, saleLines(typo), NO_FILTER, 'year', today)).toHaveLength(600)
+  it('treats a mistyped year as "date not recorded": no centuries of empty months, and no crash', () => {
+    // The database accepts both of these for a sale: 11/29/26 typed on a computer, and a year with a digit too many.
+    for (const slip of ['0026-11-29', '20261-11-29', '2026-11', 'yesterday', '1999-12-31']) {
+      const typo: Db = { ...shop, sales: [...shop.sales, sale('S-slip', 'ebay', slip, 100)], saleCopies: shop.saleCopies }
+      const lines = saleLines(typo)
+      expect(lines.find((line) => line.sale.id === 'S-slip')!.date).toBeNull()
+      // The chart is exactly what it was without the slip.
+      expect(series(typo, lines, NO_FILTER, 'month', today).map((point) => [point.key, point.net])).toEqual(
+        series(shop, saleLines(shop), NO_FILTER, 'month', today).map((point) => [point.key, point.net]),
+      )
+      expect(series(typo, lines, NO_FILTER, 'year', today)).toHaveLength(series(shop, saleLines(shop), NO_FILTER, 'year', today).length)
+      expect(firstRecordDate(typo)).toBe(firstRecordDate(shop))
+      // It still counts in all time, and the undated note owns up to it.
+      const before = summarise(shop, saleLines(shop), NO_FILTER, ALL_TIME)
+      const all = summarise(typo, lines, NO_FILTER, ALL_TIME)
+      expect(all.net).toBe(before.net + 100)
+      expect(all.undated).toEqual({ sales: before.undated.sales + 1, net: before.undated.net + 100 })
+      // And it is in no year, so years plus undated still add up to all time.
+      expect(summarise(typo, lines, NO_FILTER, { kind: 'year', year: '2026' }).net).toBe(summarise(shop, saleLines(shop), NO_FILTER, { kind: 'year', year: '2026' }).net)
+    }
+  })
+
+  it('knows a usable date from a slip', () => {
+    expect(plainDate('2026-11-30')).toBe('2026-11-30')
+    expect(plainDate('2000-01-01')).toBe('2000-01-01')
+    for (const bad of [null, undefined, '', '1999-12-31', '0026-11-29', '20261-11-29', '2026-1-5', '2026-11-30T10:00:00Z']) expect(plainDate(bad)).toBeNull()
+  })
+
+  it('owns up to purchases with no date, which are in no month', () => {
+    expect(undatedPurchases(EMPTY_DB)).toEqual({ count: 0, total: 0 })
+    const db: Db = { ...BASE, purchases: [purchase('P-1', '2026-11-20', 3500), purchase('P-2', null, 700), purchase('P-3', null, 50)] }
+    expect(undatedPurchases(db)).toEqual({ count: 2, total: 750 })
+    expect(series(db, saleLines(db), NO_FILTER, 'month', today).map((point) => point.purchases)).toEqual([3500])
   })
 })
 

@@ -128,12 +128,33 @@ function monthText(months: number): string {
   return `${String(Math.floor(clamped / 12)).padStart(4, '0')}-${String((clamped % 12) + 1).padStart(2, '0')}`
 }
 
+/**
+ * A stored date the money screens can place in a month: exactly YYYY-MM-DD, year 2000 or
+ * later. Anything else (blank, or a slip such as the year 0026 or 20261, which the
+ * database accepts for a sale) is treated as "date not recorded": it still counts in all
+ * time and shows in the undated note, where it can be seen and corrected, and it can never
+ * stretch the chart back centuries or break it.
+ */
+export function plainDate(text: string | null | undefined): string | null {
+  return typeof text === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(text) && text >= '2000-01-01' ? text : null
+}
+
 function recordDates(db: Db): string[] {
   const dates: string[] = []
-  for (const sale of db.sales) if (sale.status !== 'refunded' && sale.sold_on !== null) dates.push(sale.sold_on)
-  for (const expense of db.expenses) if (expense.spent_on) dates.push(expense.spent_on)
-  for (const purchase of db.purchases) if (purchase.bought_on !== null) dates.push(purchase.bought_on)
+  const add = (text: string | null) => {
+    const date = plainDate(text)
+    if (date !== null) dates.push(date)
+  }
+  for (const sale of db.sales) if (sale.status !== 'refunded') add(sale.sold_on)
+  for (const expense of db.expenses) add(expense.spent_on)
+  for (const purchase of db.purchases) add(purchase.bought_on)
   return dates
+}
+
+/** Purchases with no usable date: they are in no month or year, so the screen says so. */
+export function undatedPurchases(db: Db): { count: number; total: Cents } {
+  const undated = db.purchases.filter((purchase) => plainDate(purchase.bought_on) === null)
+  return { count: undated.length, total: sumCents(undated.map((purchase) => purchase.total_cents)) }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -234,7 +255,7 @@ export function saleLines(db: Db): SaleLine[] {
     const net = netOf(sale)
     const sold = (soldBySale.get(sale.id) ?? []).sort((a, b) => byCodeThenId(a.copy, b.copy))
     if (sold.length === 0) {
-      lines.push({ sale, copy: null, brandId: null, bucket: null, platformId: sale.platform_id, date: sale.sold_on, priceShare: sale.sale_price_cents, netShare: net, cost: null, profit: null })
+      lines.push({ sale, copy: null, brandId: null, bucket: null, platformId: sale.platform_id, date: plainDate(sale.sold_on), priceShare: sale.sale_price_cents, netShare: net, cost: null, profit: null })
       continue
     }
     const prices = priceShares(sale.sale_price_cents, sold.map((item) => item.stored))
@@ -246,7 +267,7 @@ export function saleLines(db: Db): SaleLine[] {
         brandId: brandOfRelease.get(copy.release_id) ?? null,
         bucket: copy.bucket,
         platformId: sale.platform_id,
-        date: sale.sold_on,
+        date: plainDate(sale.sold_on),
         priceShare: prices[i],
         netShare: nets[i],
         cost: copy.cost_cents,
@@ -346,7 +367,7 @@ export function summarise(db: Db, lines: SaleLine[], filter: MoneyFilter, period
   const figures = tally(matching.filter((line) => inPeriod(line.date, period)))
   const undated = matching.filter((line) => line.date === null)
   const dropped = lines.filter((line) => line.copy === null && inPeriod(line.date, period) && !lineMatches(line, filter) && lineMatches(line, { ...NO_FILTER, platformId: filter.platformId }))
-  const expenses = db.expenses.filter((expense) => inPeriod(expense.spent_on, period))
+  const expenses = db.expenses.filter((expense) => inPeriod(plainDate(expense.spent_on), period))
   const supplies = filterOn(filter) ? null : sumCents(expenses.map((expense) => expense.amount_cents))
   return {
     ...figures,
@@ -409,7 +430,10 @@ export function series(db: Db, lines: SaleLine[], filter: MoneyFilter, by: 'mont
   }
   keys.reverse()
 
-  const keyOf = (date: string | null) => (date === null ? null : periodText(periodOf(by, date)))
+  const keyOf = (text: string | null) => {
+    const date = plainDate(text)
+    return date === null ? null : periodText(periodOf(by, date))
+  }
   const group = <T>(rows: T[], dateOf: (row: T) => string | null): Map<string, T[]> => {
     const out = new Map<string, T[]>()
     for (const row of rows) {

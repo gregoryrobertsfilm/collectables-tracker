@@ -401,8 +401,8 @@ function MonthCard({ name, month }: { name: string; month: MonthFigures }) {
         </div>
         <div className="min-w-0 flex-1 basis-32">
           <dt className="text-sm text-hero-ink-2">Profit</dt>
-          <dd className="flex min-h-[2.375rem] items-end text-title tabular-nums">{month.copiesWithCost > 0 ? formatCents(month.profitKnown) : 'Cost unknown'}</dd>
-          <dd className="text-sm text-hero-ink-2">{month.copiesWithCost > 0 ? `on ${copies(month.copiesWithCost)} with a cost entered` : 'no sold copy has a cost entered'}</dd>
+          <dd className="flex min-h-[2.375rem] items-end text-title tabular-nums">{month.copiesWithCost > 0 || month.sales === 0 ? formatCents(month.profitKnown) : 'Cost unknown'}</dd>
+          <dd className="text-sm text-hero-ink-2">{month.copiesWithCost > 0 ? `on ${copies(month.copiesWithCost)} with a cost entered` : month.sales === 0 ? 'nothing sold yet this month' : 'no sold copy has a cost entered'}</dd>
         </div>
       </dl>
       {unknownFrom.length > 0 && month.copiesWithCost > 0 ? (

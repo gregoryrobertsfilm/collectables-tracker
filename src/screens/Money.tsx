@@ -39,6 +39,7 @@ import {
   stepPeriod,
   stockValue,
   summarise,
+  undatedPurchases,
   type MoneyFilter,
   type MoneySummary,
   type Period,
@@ -92,6 +93,7 @@ export function Money() {
   const coverage = useMemo(() => costCoverage(db, filter), [db, filter])
   const stock = useMemo(() => stockValue(db, filter), [db, filter])
   const first = useMemo(() => firstRecordDate(db), [db])
+  const undated = useMemo(() => undatedPurchases(db), [db])
 
   // Like the catalogue's filter: a change of view replaces the address, so Back leaves the screen in one step.
   const go = (next: MoneyView) => setParams(moneyQuery(next, today), { replace: true })
@@ -110,7 +112,7 @@ export function Money() {
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:grid-rows-[auto_auto_1fr]">
         <SummaryCard summary={summary} coverage={coverage} view={view} today={today} words={words} address={address} />
         <div className="min-w-0 lg:col-start-2 lg:row-span-3 lg:row-start-1">
-          <OverTime points={points} view={view} showAll={showAll} setShowAll={setShowAll} go={go} address={address} />
+          <OverTime points={points} undated={undated} view={view} showAll={showAll} setShowAll={setShowAll} go={go} address={address} />
         </div>
         <StockCard db={db} stock={stock} filter={filter} />
         <MoreLinks />
@@ -326,12 +328,12 @@ function SummaryCard({
 
       <div className="border-t border-line pt-3">
         <h3>Costs entered</h3>
-        <div aria-hidden="true" className="mt-2 h-2 overflow-hidden rounded-full bg-accent-soft">
+        <div aria-hidden="true" className="mt-2 h-2 overflow-hidden rounded-full bg-surface-2">
           <div className="h-full rounded-full bg-accent" style={{ width: `${percentFilled(coverage.withCost, coverage.total)}%`, minWidth: coverage.withCost > 0 ? 4 : 0 }} />
         </div>
         <p className="mt-2 text-sm text-ink-2">
           {coverage.total === 0 ? (
-            'No copies you own match this filter.'
+            filter.brandId !== null || filter.bucket !== null ? 'No copies you own match this filter.' : 'You do not own any copies yet.'
           ) : (
             <>
               <span className="font-semibold text-ink tabular-nums">
@@ -386,7 +388,7 @@ function SummaryCard({
 
 const MEASURE_WORDS: Record<Measure, string> = { net: 'net received', bottom: 'bottom line', spent: 'spent on purchases' }
 
-function OverTime({ points, view, showAll, setShowAll, go, address }: { points: SeriesPoint[]; view: MoneyView; showAll: boolean; setShowAll: (next: boolean) => void; go: Go; address: Address }) {
+function OverTime({ points, undated, view, showAll, setShowAll, go, address }: { points: SeriesPoint[]; undated: { count: number; total: number }; view: MoneyView; showAll: boolean; setShowAll: (next: boolean) => void; go: Go; address: Address }) {
   const navigate = useNavigate()
   const { period, filter, by } = view
   const filtered = filterOn(filter)
@@ -470,34 +472,34 @@ function OverTime({ points, view, showAll, setShowAll, go, address }: { points: 
           </p>
 
           {/* The same months as a real table: every amount is here without touching the chart. */}
-          <div className="-mx-4 mt-2 overflow-x-auto overscroll-x-contain">
+          <div className="-mx-4 mt-2 overflow-x-auto overscroll-x-contain" tabIndex={0} role="region" aria-label={`Amounts by ${by}. Scrolls sideways.`}>
             <table className="w-full border-collapse text-sm tabular-nums">
               <caption className="sr-only">
                 The same {unit} as a table, newest first. Choosing a {by} opens it.
               </caption>
               <thead>
                 <tr className="text-xs font-semibold text-ink-3">
-                  <th scope="col" className="sticky left-0 bg-surface py-2 pr-3 pl-4 text-left font-semibold">
+                  <th scope="col" className="sticky left-0 bg-surface py-2 pr-3 pl-4 text-left align-bottom font-semibold">
                     {by === 'month' ? 'Month' : 'Year'}
                   </th>
-                  <th scope="col" className="px-3 py-2 text-right font-semibold whitespace-nowrap">
+                  <th scope="col" className="px-3 py-2 text-right align-bottom font-semibold">
                     Net received
                   </th>
-                  <th scope="col" className="px-3 py-2 text-right font-semibold whitespace-nowrap">
+                  <th scope="col" className="px-3 py-2 text-right align-bottom font-semibold">
                     Profit (cost known)
                   </th>
-                  <th scope="col" className={`py-2 pl-3 text-right font-semibold whitespace-nowrap ${filtered ? 'pr-4' : 'pr-3'}`}>
+                  <th scope="col" className={`py-2 pl-3 text-right align-bottom font-semibold ${filtered ? 'pr-4' : 'pr-3'}`}>
                     Proceeds (cost unknown)
                   </th>
                   {filtered ? null : (
                     <>
-                      <th scope="col" className="px-3 py-2 text-right font-semibold whitespace-nowrap">
+                      <th scope="col" className="px-3 py-2 text-right align-bottom font-semibold">
                         Supplies
                       </th>
-                      <th scope="col" className="px-3 py-2 text-right font-semibold whitespace-nowrap">
+                      <th scope="col" className="px-3 py-2 text-right align-bottom font-semibold">
                         Bottom line
                       </th>
-                      <th scope="col" className="py-2 pr-4 pl-3 text-right font-semibold whitespace-nowrap">
+                      <th scope="col" className="py-2 pr-4 pl-3 text-right align-bottom font-semibold">
                         Spent on purchases
                       </th>
                     </>
@@ -520,7 +522,7 @@ function OverTime({ points, view, showAll, setShowAll, go, address }: { points: 
                     >
                       <th scope="row" className={`sticky left-0 py-0 pr-3 pl-4 text-left font-semibold whitespace-nowrap ${shade}`}>
                         <Link to={to} replace aria-current={on ? 'true' : undefined} className="inline-flex min-h-11 items-center text-accent active:opacity-70">
-                          {point.label}
+                          {by === 'month' ? `${point.shortLabel} ${point.year}` : point.label}
                         </Link>
                       </th>
                       <td className={`px-3 text-right ${lossClass(point.net)}`}>{formatCents(point.net)}</td>
@@ -541,6 +543,17 @@ function OverTime({ points, view, showAll, setShowAll, go, address }: { points: 
           </div>
           <p className="mt-2 text-sm text-ink-3">A dash under Profit means no copy sold then had a cost entered.</p>
         </>
+      ) : null}
+
+      {!filtered && undated.count > 0 ? (
+        <p className="mt-3 border-t border-line pt-3 text-sm text-ink-2">
+          {undated.count === 1 ? '1 purchase has' : `${undated.count} purchases have`} no date recorded ({formatCents(undated.total)}), so {undated.count === 1 ? 'it is' : 'they are'} in no month or year.{' '}
+          {undated.count === 1 ? 'It is' : 'They are'} listed under{' '}
+          <Link to="/purchases" className="font-semibold text-accent underline underline-offset-2">
+            Purchases and supplies
+          </Link>
+          .
+        </p>
       ) : null}
     </Card>
   )

@@ -22,7 +22,7 @@ import type { Cents } from '../money'
 export type Cell = string | number | boolean | null | undefined
 
 /** The byte-order mark every CSV file here starts with. */
-export const BOM = '﻿'
+export const BOM = '\uFEFF'
 
 const LINE_END = '\r\n'
 

@@ -87,6 +87,17 @@ export function saleRows(db: Db, catalogue: Catalogue): SaleRow[] {
     })
 }
 
+/**
+ * What to say next to a sale's net when its profit cannot be shown: "cost unknown" when no
+ * copy has a cost, "cost entered for 1 of 2 copies" for a bundle with only some. (The
+ * Sales log and the Money screen then show the profit on the copies that do have one.)
+ */
+export function costGapText(costs: Array<Cents | null | undefined>): string {
+  const known = costs.filter((cost) => cost !== null && cost !== undefined).length
+  if (known === 0 || known === costs.length) return 'cost unknown'
+  return `cost entered for ${known} of ${costs.length} copies`
+}
+
 /** "2026-11" -> "November 2026" (or just "November"). */
 export function monthName(month: string, withYear = true): string {
   const [year, number] = month.split('-').map(Number)
