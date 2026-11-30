@@ -100,6 +100,9 @@ function Form({ row }: { row: SaleRow }) {
   const [storedSplit] = useState(() => storedShares(db.saleCopies.filter((item) => item.sale_id === s.id)))
   const [typedShares, setTypedShares] = useState<TypedShares>(() => typedFromStored(s.sale_price_cents, inSplitOrder(row.copies).map((copy) => copy.id), storedSplit))
   const [splitTouched, setSplitTouched] = useState(false)
+  // True after a split was sent and no clear answer came back: it may or may not be stored, so the
+  // next save sends what the screen shows instead of comparing with the split as the screen opened.
+  const [splitUnsure, setSplitUnsure] = useState(false)
   // A sale with a stored split opens with its amount boxes showing, and they stay while he retypes them.
   const [splitOpen, setSplitOpen] = useState(storedSplit !== null)
   const splitting = soldCopies.length >= 2 && !refunded
@@ -174,7 +177,7 @@ function Form({ row }: { row: SaleRow }) {
     if (!patch) return
     // A split typed by hand must add up to the sale price as it now stands on this screen.
     if (splitting && split.custom && (split.problem || !split.shares)) return setError(split.problem ?? 'Check the amounts under “How the price is split”.')
-    const newSplit = splitting ? splitChange(split, storedSplit, splitTouched) : null
+    const newSplit = !splitting ? null : splitUnsure ? (split.custom ? split.shares : []) : splitChange(split, storedSplit, splitTouched)
     setBusy('save')
     try {
       await actions.updateSale(s.id, patch)
@@ -187,15 +190,18 @@ function Form({ row }: { row: SaleRow }) {
       // What this screen has just saved is no longer a difference: trying again sends only the split,
       // and "changed on your other device" keeps meaning the other device.
       setOriginal((before) => ({ ...before, ...patch }))
+      // "Mark shipped" is saved now: the box below must say so, or trying again would put it back.
+      setStatus(nextStatus)
       // After the sale itself, because the split has to add up to the price just saved.
       try {
         await actions.setSaleSplit(s.id, newSplit)
       } catch (problem) {
         const message = problem instanceof Error ? problem.message : ''
-        // Refused by the database on purpose (its message says what to do); trying again would be refused again.
-        const refused = / Nothing was changed\.$/.test(message)
+        // The database answered and changed nothing (a refusal, or it is not set up for this): its message says what to do, and trying again would fail again.
+        const refused = /Nothing was changed\./.test(message)
+        setSplitUnsure(!refused)
         const lead = Object.keys(patch).length > 0 ? 'Your other changes were saved, but the split of the price was not.' : 'The split of the price was not saved.'
-        setError(`${lead} ${message.replace(/ Nothing was changed\.$/, '')}${refused ? '' : ' Tap Save changes to try again.'}`.replace(/\s+/g, ' ').trim())
+        setError(`${lead} ${message.replace(/\s*Nothing was changed\./, '')}${refused ? '' : ' Tap Save changes to try again.'}`.replace(/\s+/g, ' ').trim())
         setBusy(null)
         return
       }

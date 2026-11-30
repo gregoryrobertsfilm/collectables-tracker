@@ -739,9 +739,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
           // Two or more copies: the sale and how its price is split are saved in one step, both or
           // neither. An empty list means "split evenly", and is sent on purpose: if an earlier try
           // of this same sale got through with a hand split, it is cleared.
-          return sale.copy_ids.length >= 2
-            ? client().rpc('record_sale_split', { payload: { ...sale, code }, shares: shares ?? [] })
-            : client().rpc('record_sale', { payload: { ...sale, code } })
+          if (sale.copy_ids.length < 2) return client().rpc('record_sale', { payload: { ...sale, code } })
+          return client()
+            .rpc('record_sale_split', { payload: { ...sale, code }, shares: shares ?? [] })
+            .then((result) =>
+              // Published a moment before migration 0010: the new function is not there yet, so no earlier
+              // try can have stored a split to clear, and an even split needs nothing new.
+              result.error?.code === 'PGRST202' && !shares?.length ? client().rpc('record_sale', { payload: { ...sale, code } }) : result,
+            )
         })
         await reloadAfterWrite()
         return id
