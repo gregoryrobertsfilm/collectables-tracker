@@ -171,6 +171,33 @@ describe('the brand follows the form he taps, until he picks a brand himself', (
     )
   })
 
+  // As above, plus ONE release under Funko Pop that is not a figure on its own: a Pop saved on the Hero and Chase
+  // form, which the app allowed before Pops had a form of their own. Releases are never removed, so it stays.
+  const strayRelease: Db = {
+    ...realBrands,
+    releases: [
+      ...realBrands.releases,
+      ...['a', 'b', 'c'].map((id) => release(`r-pop-${id}`, `Pop ${id}`, { brand_id: 'funko', standalone: true })),
+      release('r-stray', 'Loki', { brand_id: 'funko', standalone: false }),
+    ],
+  }
+
+  it('one release saved the other way under Funko Pop does not send a new Pop to another brand', () => {
+    expect(strayRelease.releases.filter((r) => r.brand_id === 'funko').map((r) => r.standalone)).toEqual([true, true, true, true, true, false])
+    // Tapping “A figure on its own (a Pop)” still moves the brand to Funko Pop, not to Handmade by Robots
+    // (a Pop filed there could never be matched to his Funko file, and a figure’s brand cannot be changed).
+    expect(brandForKind(strayRelease, strayRelease.brands, 'thrilljoy', 'alone')).toBe('funko')
+    expect(brandForKind(strayRelease, strayRelease.brands, 'funko', 'alone')).toBe('funko')
+    // A Pop under Funko Pop gets no warning; a Hero and Chase release there does, and it does not claim "everything".
+    expect(brandKindWarning(strayRelease, strayRelease.brands, 'funko', 'alone')).toBeNull()
+    expect(brandKindWarning(strayRelease, strayRelease.brands, 'funko', 'pair')).toBe(
+      'This will be filed under Funko Pop, where almost everything so far is a figure on its own. If it belongs to another brand, change the Brand box first: the brand cannot be changed afterwards.',
+    )
+    // And with Funko Pop first, the form still opens on the Pop form.
+    const funkoPopFirst: Db = { ...strayRelease, brands: strayRelease.brands.map((brand) => (brand.id === 'funko' ? { ...brand, sort_order: 0 } : brand)) }
+    expect(chosenKind(newForm(funkoPopFirst).html)).toBe('A figure on its own (a Pop)')
+  })
+
   it('says nothing when they fit, for a brand with nothing in it yet, or when there is only one brand', () => {
     expect(brandKindWarning(baseDb, brands, 'funko', 'alone')).toBeNull()
     expect(brandKindWarning(baseDb, brands, 'thrilljoy', 'pair')).toBeNull()
@@ -260,6 +287,15 @@ describe('the warning about a Pop that is already in the catalogue', () => {
   it('does not mention a box number when none was typed', () => {
     const { text } = draw(<SamePopWarning figure={{ ...burr, label: 'Aaron Burr', box_number: null }} withBox={false} />, baseDb)
     expect(text).toContain('You already have Aaron Burr, with the same name. If this one')
+  })
+
+  it('with the box number left blank and one of that name already here, says so more softly, with the same link', () => {
+    const { html, text } = draw(<SamePopWarning figure={burr} withBox={false} nameOnly />, baseDb)
+    expect(text).toContain(
+      'You already have Aaron Burr #02, and you left the box number blank. If this is that one, open it instead of adding it again. If it is a different one, type its box number, or tap “Add it anyway”. Open Aaron Burr #02',
+    )
+    expect(text).not.toContain('with the same name')
+    expect(html).toContain('href="/figure/f-burr"')
   })
 })
 

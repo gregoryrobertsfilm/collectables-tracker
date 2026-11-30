@@ -17,7 +17,7 @@ import { EMPTY_DB, type Db } from './types'
  * touched. Add to this whenever a migration adds a function.
  */
 const MIGRATIONS = fileURLToPath(new URL('../../supabase/migrations/', import.meta.url))
-const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql', '0008_photos.sql', '0009_purchases_and_expenses.sql', '0010_sale_split.sql', '0011_listing_text.sql', '0012_hunt_signed_links.sql']
+const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql', '0008_photos.sql', '0009_purchases_and_expenses.sql', '0010_sale_split.sql', '0011_listing_text.sql', '0012_hunt_signed_links.sql', '0013_sync_refunded_copies.sql']
 const U1 = '11111111-1111-1111-1111-111111111111'
 const U2 = '22222222-2222-2222-2222-222222222222'
 
@@ -59,12 +59,35 @@ describe('the database changes, rehearsed on a throwaway database', () => {
              (select string_agg(p.proname || ' ' || md5(pg_get_functiondef(p.oid)) || ' ' || coalesce(p.proacl::text, '-'), E'\n' order by p.proname, p.oid)
               from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prokind = 'f' and p.proname <> 'sync_file_linked') as shape`)).rows as Row[])[0].shape
     let hlExistingBefore = ''
+    // ...and again just after 0012 (0013, which follows it, re-makes one existing function on purpose).
+    let hlExistingAfter = ''
+    // 0013 re-makes sync_batch_unchecked and must touch nothing else. Everything there is (every column, rule and
+    // function, with who may run it, whose rights it runs with and its settings), with that one function's text
+    // kept apart so it can be compared word for word.
+    const rfEverything = async (): Promise<{ shape: string; sync: string }> => ((await db.query(`
+      select (select string_agg(c.table_name || '.' || c.column_name || ' ' || c.data_type || ' ' || c.is_nullable || ' ' || coalesce(c.column_default, '-'), E'\n' order by c.table_name, c.ordinal_position)
+              from information_schema.columns c where c.table_schema = 'public')
+          || E'\n' ||
+             (select string_agg(t.relname || ' ' || k.conname || ' ' || pg_get_constraintdef(k.oid), E'\n' order by t.relname, k.conname)
+              from pg_constraint k join pg_class t on t.oid = k.conrelid where k.connamespace = 'public'::regnamespace)
+          || E'\n' ||
+             (select string_agg(p.proname || ' ' || pg_get_function_identity_arguments(p.oid) || ' ' || case when p.proname = 'sync_batch_unchecked' then 'compared apart' else md5(pg_get_functiondef(p.oid)) end
+                                || ' ' || coalesce(p.proacl::text, '-') || ' ' || p.prosecdef::text || ' ' || coalesce(p.proconfig::text, '-') || ' ' || p.proowner::regrole::text || ' ' || p.prorettype::regtype::text,
+                                E'\n' order by p.proname, p.oid)
+              from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prokind = 'f') as shape,
+             (select pg_get_functiondef(p.oid) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = 'sync_batch_unchecked') as sync`)).rows as Row[])[0] as { shape: string; sync: string }
+    let rfBefore = { shape: '', sync: '' }
     for (const file of FILES) {
       // Sites that already exist when 0005 runs (as in the real database) must get their fee presets.
       if (file.startsWith('0005')) await db.exec(`insert into public.platforms (owner_id, name) values ('${U2}', 'eBay'), ('${U2}', 'Vinted')`)
       if (file.startsWith('0012')) hlExistingBefore = await hlExisting()
+      if (file.startsWith('0013')) {
+        hlExistingAfter = await hlExisting()
+        rfBefore = await rfEverything()
+      }
       await db.exec(readFileSync(MIGRATIONS + file, 'utf8'))
     }
+    const rfAfter = await rfEverything()
     const presets = (await db.query(`select name, fee_bp, fee_fixed_cents, fee_on_tax from public.platforms order by name`)).rows as Row[]
 
     const failures: string[] = []
@@ -1582,7 +1605,78 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     ok('and I can still sign a copy of mine that another user tried to sign', (await hlSig(hlSigned3))!.signed_by === 'Daveed Diggs' && (await hlSig(hlSigned3))!.authenticated_by === 'PSA' && (await hlSig(hlSigned3))!.owner_id === U1)
     ok('my release that shares an ID with theirs kept its own name', (await q('select name from public.releases where id = $1', [hlFileRel]))[0].name === 'From the file')
 
+    // --- sync_file_linked: a linked copy that was marked "on its way" becomes "in hand" (the file lists what he holds).
+    // He added two copies of the Pop by hand as on their way. One has arrived and is in the file as FKC-0003, in a
+    // storage place; he also marked one of the file's own copies (FKC-0002) as on its way by hand, which is his to say.
+    const owCopy = await one(`insert into public.copies (code, release_id, figure_id, bucket, status, cost_cents, source_note) values ('AC-0010', $1, $2, 'kaitlyn', 'incoming', 700, 'Added in the app') returning id`, [hlRel, hlFig])
+    const owStill = await one(`insert into public.copies (code, release_id, figure_id, bucket, status, source_note) values ('AC-0011', $1, $2, 'kaitlyn', 'incoming', 'Added in the app') returning id`, [hlRel, hlFig])
+    await q(`update public.copies set status = 'incoming' where code = 'FKC-0002'`)
+    const owFile = { ...hlFile, file_name: 'arrived.xlsx', copies: [...hlFile.copies, { code: 'FKC-0003', release_code: 'FK-002', figure_code: 'FK-002', bucket: 'kaitlyn', storage: 'Top shelf', boxed: true, source_note: 'Funko file' }] }
+    // Refused (the sync itself refuses the file): the status is put back with the ID.
+    await raises('a linked sync that is refused', () => hlLink({ copies: [{ id: owCopy, code: 'FKC-0003' }] }, []), /The file is empty or not in the expected shape\./)
+    let owRow = (await q('select code, status from public.copies where id = $1', [owCopy]))[0]
+    ok('a refused linked sync leaves the copy on its way, under its own ID', owRow.code === 'AC-0010' && owRow.status === 'incoming', JSON.stringify(owRow))
+    const owCounts = await hlLink({ copies: [{ id: owCopy, code: 'FKC-0003' }] }, owFile)
+    owRow = (await q('select code, status, cost_cents, storage_location_id, source_note from public.copies where id = $1', [owCopy]))[0]
+    ok('a linked copy that was on its way is in hand, in the place the file says, with its cost kept', owCounts.copies_added === 0 && owRow.code === 'FKC-0003' && owRow.status === 'in_hand' && owRow.cost_cents === 700
+      && owRow.storage_location_id === ltBag2 && owRow.source_note === 'Funko file', JSON.stringify({ owCounts, owRow }))
+    ok('a copy on its way that was not linked stays on its way', (await copyStatus(owStill)) === 'incoming' && (await hlCodeOf('copies', owStill)) === 'AC-0011')
+    ok('and so does a copy from the file that he marked as on its way himself: the sync keeps a status set in the app', (await q(`select status from public.copies where code = 'FKC-0002'`))[0].status === 'incoming')
+    await q(`update public.copies set status = 'in_hand' where code = 'FKC-0002'`)
+    await q('delete from public.copies where id = $1', [owStill])
+
+    // --- 0013: a copy that was sold and then refunded leaves stock with a sync like any other copy, and can come back.
+    // Three copies from the file, in stock. One is sold and the sale refunded (back in stock, the sale kept as history);
+    // one is sold through a sale that stands; one was never sold. Then all three are gone from the file.
+    const rfCopy = async (code: string) => one(`insert into public.copies (code, release_id, figure_id, bucket, status, source_note) values ($1, $2, $3, 'for_sale', 'in_hand', 'From the file') returning id`, [code, hlFileRel, hlFileFig])
+    const rfRefunded = await rfCopy('C-8001'), rfSold = await rfCopy('C-8002'), rfPlain = await rfCopy('C-8003')
+    const RF1 = '10000000-0000-4000-8000-0000000000f1', RF2 = '10000000-0000-4000-8000-0000000000f2'
+    await sell({ new_id: RF1, code: 'S-801', platform_id: vinted, listing_id: null, sold_on: '2026-11-29', sale_price_cents: 1000, status: 'complete', copy_ids: [rfRefunded] })
+    await q('select public.refund_sale($1)', [RF1])
+    await sell({ new_id: RF2, code: 'S-802', platform_id: vinted, listing_id: null, sold_on: '2026-11-29', sale_price_cents: 1000, status: 'to_ship', copy_ids: [rfSold] })
+    ok('after the refund the copy is back in stock and its refunded sale is kept', (await copyStatus(rfRefunded)) === 'in_hand' && (await sale(RF1)).status === 'refunded'
+      && (await hlCount('sale_copies', 'copy_id = $1', [rfRefunded])) === 1 && (await copyStatus(rfSold)) === 'sold')
+    // What the app sends for a file these have left, worked out by the app's own rule from the same rows.
+    const rfDb = async (): Promise<Db> => ({
+      ...EMPTY_DB,
+      copies: (await q('select id, code, release_id, figure_id, bucket, storage_location_id, status, cost_cents from public.copies')) as Db['copies'],
+      sales: (await q('select id, code, status from public.sales')) as Db['sales'],
+      saleCopies: (await q('select sale_id, copy_id from public.sale_copies')) as Db['saleCopies'],
+    })
+    const rfData = (copies: Row[]): ImportData => ({ file_name: 'refunds.xlsx', brands: [], storage_locations: [], storage_renames: [], platforms: [], releases: [], figures: [], copies, listings: [], listing_figures: [], listing_copies: [], sales: [], sale_copies: [] } as unknown as ImportData)
+    // (One copy of the family stays in the file, so the app knows which IDs this file speaks for.)
+    const rfStays = { code: 'C-0001', release_code: 'R-001', figure_code: 'F-001', bucket: 'for_sale', storage: null, status: 'in_hand', flaw: false }
+    const rfLeaving = buildSync(rfData([rfStays]), await rfDb(), '2026-11-30')
+    ok('the app lists the refunded copy and the never-sold copy as leaving, not the one on a sale that stands',
+      ['C-8001', 'C-8003'].every((code) => rfLeaving.payload.retire_copy_codes.includes(code)) && !rfLeaving.payload.retire_copy_codes.includes('C-8002'), JSON.stringify(rfLeaving.payload.retire_copy_codes))
+    const rfGone = (await q('select public.sync_file($1::jsonb) as counts', [JSON.stringify({ file_name: 'refunds.xlsx', retire_copy_codes: ['C-8001', 'C-8002', 'C-8003'], retire_note: 'Left the file.' })]))[0].counts
+    let rfRow = (await q('select status, source_note from public.copies where id = $1', [rfRefunded]))[0]
+    ok('a sync takes the refunded copy out of stock, with the note, as well as the copy that was never sold', rfGone.copies_retired === 2 && rfRow.status === 'sold' && /Left the file\.$/.test(rfRow.source_note)
+      && (await copyStatus(rfPlain)) === 'sold', JSON.stringify({ rfGone, rfRow }))
+    rfRow = (await q('select status, source_note from public.copies where id = $1', [rfSold]))[0]
+    ok('a copy on a sale that stands is never touched', rfRow.status === 'sold' && rfRow.source_note === 'From the file', JSON.stringify(rfRow))
+    const rfGoneAgain = (await q('select public.sync_file($1::jsonb) as counts', [JSON.stringify({ file_name: 'refunds.xlsx', retire_copy_codes: ['C-8001', 'C-8002', 'C-8003'], retire_note: 'Left the file.' })]))[0].counts
+    ok('the same sync again has nothing left to take out', rfGoneAgain.copies_retired === 0, JSON.stringify(rfGoneAgain))
+    // A later file lists all three again: the two a sync took out come back in stock; the one sold for real stays sold.
+    const rfListed = ['C-8001', 'C-8002', 'C-8003'].map((code) => ({ ...rfStays, code }))
+    const rfBack = buildSync(rfData([rfStays, ...rfListed]), await rfDb(), '2026-11-30')
+    ok('the app says which two come back, by the same rule', JSON.stringify(rfBack.summary.returning) === JSON.stringify(['C-8001 Sealed blind box', 'C-8003 Sealed blind box']) && !rfBack.payload.retire_copy_codes.some((code) => code.startsWith('C-800')),
+      JSON.stringify([rfBack.summary.returning, rfBack.payload.retire_copy_codes]))
+    await q('select public.sync_file($1::jsonb)', [JSON.stringify({ file_name: 'refunds.xlsx', copies: rfListed.map((row) => ({ ...row, source_note: 'Back in the file' })) })])
+    ok('listed again, the refunded copy and the never-sold copy are back in stock; the one on a sale that stands stays sold', (await copyStatus(rfRefunded)) === 'in_hand' && (await copyStatus(rfPlain)) === 'in_hand'
+      && (await copyStatus(rfSold)) === 'sold' && (await q('select source_note from public.copies where id = $1', [rfSold]))[0].source_note === 'From the file')
+
     await db.exec('reset role')
+    // 0013 changed the two conditions about sales in sync_batch_unchecked, and nothing else anywhere.
+    const rfOld1 = `(public.copies.status = 'sold' and not exists (select 1 from public.sale_copies sc where sc.copy_id = public.copies.id))`
+    const rfNew1 = `(public.copies.status = 'sold' and not exists (select 1 from public.sale_copies sc join public.sales s on s.id = sc.sale_id where sc.copy_id = public.copies.id and s.status <> 'refunded'))`
+    const rfOld2 = `and not exists (select 1 from public.sale_copies sc where sc.copy_id = c.id);`
+    const rfNew2 = `and not exists (select 1 from public.sale_copies sc join public.sales s on s.id = sc.sale_id where sc.copy_id = c.id and s.status <> 'refunded');`
+    ok('0013 leaves every column, rule and other function as it was, and who may run the sync as it was', rfBefore.shape.length > 1000 && rfAfter.shape === rfBefore.shape,
+      rfAfter.shape.split('\n').filter((line) => !rfBefore.shape.split('\n').includes(line)).join(' | '))
+    ok('0013 changes only the two conditions about sales in the sync', rfBefore.sync.split(rfOld1).length === 2 && rfBefore.sync.split(rfOld2).length === 2 && rfAfter.sync !== rfBefore.sync
+      && rfAfter.sync === rfBefore.sync.replace(rfOld1, rfNew1).replace(rfOld2, rfNew2))
+    ok('the refunded-copies migration is recorded', (await q(`select count(*)::int n from public.schema_migrations where version = '0013_sync_refunded_copies'`))[0].n === 1)
     const hlTables = ['hunt_items', 'copy_signatures']
     const locks12 = await q(`select c.relname, c.relrowsecurity as rls, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies,
       has_table_privilege('anon', c.oid, 'select') as anon_read, has_table_privilege('anon', c.oid, 'insert') or has_table_privilege('anon', c.oid, 'update') or has_table_privilege('anon', c.oid, 'delete') as anon_write,
@@ -1602,7 +1696,6 @@ describe('the database changes, rehearsed on a throwaway database', () => {
       from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = 'sync_file_linked'`)
     ok('sync_file_linked is for the signed-in user only, runs with their rights, and looks nowhere by default', acl12.length === 1 && acl12[0].args === 'links jsonb, payload jsonb' && acl12[0].anon === false && acl12[0].auth === true
       && acl12[0].everyone === false && acl12[0].prosecdef === false && acl12[0].empty_path === 1, JSON.stringify(acl12))
-    const hlExistingAfter = await hlExisting()
     ok('nothing that existed before was changed: every column, rule and function is as it was', hlExistingBefore.length > 1000 && hlExistingAfter === hlExistingBefore,
       hlExistingAfter.split('\n').filter((line) => !hlExistingBefore.split('\n').includes(line)).concat(hlExistingBefore.split('\n').filter((line) => !hlExistingAfter.split('\n').includes(line))).join(' | '))
     ok('the hunt list migration is recorded', (await q(`select count(*)::int n from public.schema_migrations where version = '0012_hunt_signed_links'`))[0].n === 1)

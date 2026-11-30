@@ -307,6 +307,13 @@ export type Actions = {
    * Left out or empty: a plain sync. If the database cannot link yet, this fails; it never syncs without the links.
    */
   syncFromFile: (payload: SyncPayload, links?: Links | null) => Promise<Record<string, number>>
+  /**
+   * Reads everything from the database again and hands back the data just read. Unlike `reload` it FAILS
+   * (throws) when the read fails, so the caller knows it is not looking at the latest. For the sync screen:
+   * a sync is worked out from the data this device holds, matches by ID and cannot be undone, so it must be
+   * worked out from what the database holds now, not from what was read minutes or hours ago.
+   */
+  readAgain: () => Promise<Db>
   /** Marks copies sold: the sale, the copies, the listing's quantity and any take-down tasks, in one step. */
   recordSale: (input: NewSale) => Promise<string>
   /** Changes a sale. Only the fields given are written. */
@@ -965,6 +972,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
           ...current,
           photos: current.photos.map((item) => (item.figure_id === photo.figure_id ? { ...item, is_main: item.id === id } : item)),
         }))
+      },
+
+      async readAgain() {
+        await refresh()
+        return latest.current
       },
 
       async syncFromFile(payload, links) {

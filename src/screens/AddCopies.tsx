@@ -11,7 +11,7 @@ import { useData } from '../data/store'
 import { BUCKET_LABEL, BUCKETS, type Bucket, type Brand, type CopyStatus, type Db, type Figure, type Release } from '../data/types'
 import { figureLabel, sealedKey } from '../lib/catalogue/build'
 import { applyFilter, emptyFilter } from '../lib/catalogue/filter'
-import { brandIsStandalone, buildStandalone, emptyStandaloneForm, findSamePop, POP_NAME_MAX, popLabel, tidyBox, usedValues, type StandaloneForm } from '../lib/figures/standalone'
+import { brandIsStandalone, buildStandalone, emptyStandaloneForm, POP_NAME_MAX, popAlreadyHere, popLabel, tidyBox, usedValues, type StandaloneForm } from '../lib/figures/standalone'
 import { listedVariant, nextVariant, variantChoices } from '../lib/settings-lists'
 
 const SEALED = '__sealed__'
@@ -317,12 +317,17 @@ function SuggestBox({ label, value, onChange, suggestions, placeholder }: { labe
   )
 }
 
-/** Shown before a figure on its own is added when one with the same name and box number is already in the catalogue. */
-export function SamePopWarning({ figure, withBox }: { figure: Figure; withBox: boolean }) {
+/**
+ * Shown before a figure on its own is added when one with the same name and box number is already in the catalogue.
+ * `nameOnly`: the box number was left blank and the one already here has one, so only the names are the same.
+ */
+export function SamePopWarning({ figure, withBox, nameOnly = false }: { figure: Figure; withBox: boolean; nameOnly?: boolean }) {
   return (
     <Notice tone="warn">
       <p>
-        You already have {figureLabel(figure)}, with the same name{withBox ? ' and box number' : ''}. If this one really is different, tap “Add it anyway”.
+        {nameOnly
+          ? `You already have ${figureLabel(figure)}, and you left the box number blank. If this is that one, open it instead of adding it again. If it is a different one, type its box number, or tap “Add it anyway”.`
+          : `You already have ${figureLabel(figure)}, with the same name${withBox ? ' and box number' : ''}. If this one really is different, tap “Add it anyway”.`}
       </p>
       <Link to={`/figure/${encodeURIComponent(figure.id)}`} className="-mb-2 inline-flex min-h-11 items-center font-semibold underline">
         Open {figureLabel(figure)}
@@ -334,6 +339,7 @@ export function SamePopWarning({ figure, withBox }: { figure: Figure; withBox: b
 /** What a brand holds so far: Hero and Chase releases, figures on their own, or nothing yet. */
 function brandHolds(db: Pick<Db, 'releases'>, brandId: string): NewKind | 'nothing' {
   if (!db.releases.some((release) => release.brand_id === brandId)) return 'nothing'
+  // By what most of its releases are: one release saved the other way by mistake does not change the answer.
   return brandIsStandalone(db, brandId) ? 'alone' : 'pair'
 }
 
@@ -377,9 +383,12 @@ export function brandKindWarning(db: Pick<Db, 'releases'>, brands: Pick<Brand, '
   if (name === undefined) return null
   const holds = brandHolds(db, brand)
   if (holds === 'nothing' || holds === kind) return null
+  // "Everything", unless the brand holds a little of the other kind too.
+  const mine = db.releases.filter((release) => release.brand_id === brand)
+  const all = mine.every((release) => release.standalone) || mine.every((release) => !release.standalone) ? 'everything' : 'almost everything'
   return kind === 'alone'
-    ? `This will be filed under ${name}, where everything so far is a Hero and Chase release. If it belongs to another brand, change the Brand box first: the brand cannot be changed afterwards.`
-    : `This will be filed under ${name}, where everything so far is a figure on its own. If it belongs to another brand, change the Brand box first: the brand cannot be changed afterwards.`
+    ? `This will be filed under ${name}, where ${all} so far is a Hero and Chase release. If it belongs to another brand, change the Brand box first: the brand cannot be changed afterwards.`
+    : `This will be filed under ${name}, where ${all} so far is a figure on its own. If it belongs to another brand, change the Brand box first: the brand cannot be changed afterwards.`
 }
 
 /** The ids a new form makes up once: one for the release and one for each figure row. */
@@ -416,7 +425,7 @@ export function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; 
     setBrand(id)
   }
   // Which form: his own choice once he has tapped the control; until then it follows the brand
-  // (a brand whose releases are all figures on their own, such as Funko Pop, starts on that form).
+  // (a brand whose releases are mostly figures on their own, such as Funko Pop, starts on that form).
   const [chosenKind, setChosenKind] = useState<NewKind | null>(null)
   // And the other way round: until he has picked a brand himself, the brand follows the form he taps
   // ("A figure on its own (a Pop)" moves it to Funko Pop), so a Pop is not filed under the first brand by accident.
@@ -459,8 +468,11 @@ export function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; 
   // (The figure this very form saved on an earlier tap whose answer was lost is not "one already here":
   // the next tap brings it up to date, it does not add another.)
   const others = useMemo(() => ({ releases: db.releases, figures: db.figures.filter((figure) => figure.id !== ids.alone.figures[0]) }), [db.releases, db.figures, ids])
-  const samePop = alone && brand !== '' ? findSamePop(others, brand, pop.name, pop.box_number, popVariant) : null
-  const warned = samePop !== null && warnedAbout === samePop.id
+  // The Pop already here that this one may be: the same name and box number, or (the box number left blank) the same
+  // name with a box number. That second one is not "the same name and box number", but it may well be the same Pop,
+  // and a twin made here can never be linked to the data file later. So it is warned about too, more softly.
+  const alreadyHere = alone && brand !== '' ? popAlreadyHere(others, brand, pop.name, pop.box_number, popVariant) : null
+  const warned = alreadyHere !== null && warnedAbout === alreadyHere.figure.id
   const label = alone && pop.name.trim() !== '' ? popLabel(pop.name, pop.box_number, popVariant) : ''
   const brandName = brands.find((b) => b.id === brand)?.name ?? ''
   const brandWarning = brandKindWarning(db, brands, brand, kind)
@@ -518,9 +530,10 @@ export function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; 
       setError(built.message)
       return
     }
-    // One with the same name and box number is already here: say so first, and add it only on a second tap.
-    if (samePop && !warned) {
-      setWarnedAbout(samePop.id)
+    // One with the same name and box number is already here (or the same name, with the box number left blank):
+    // say so first, and add it only on a second tap.
+    if (alreadyHere && !warned) {
+      setWarnedAbout(alreadyHere.figure.id)
       setError(null)
       return
     }
@@ -622,7 +635,7 @@ export function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; 
         <div className="space-y-2">
           {error ? <Notice tone="bad">{error}</Notice> : null}
           {brandWarning ? <Notice tone="warn">{brandWarning}</Notice> : null}
-          {warned && samePop ? <SamePopWarning figure={samePop} withBox={tidyBox(pop.box_number) !== null} /> : null}
+          {warned && alreadyHere ? <SamePopWarning figure={alreadyHere.figure} withBox={tidyBox(pop.box_number) !== null} nameOnly={alreadyHere.nameOnly} /> : null}
           <Button busy={busy} onClick={save} className="w-full">
             {!alone ? 'Add this release' : warned ? 'Add it anyway' : 'Add this figure'}
           </Button>

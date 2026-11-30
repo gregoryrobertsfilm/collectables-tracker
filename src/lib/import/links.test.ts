@@ -421,8 +421,10 @@ describe('a Thrilljoy figure added by hand that the file now has', () => {
 
     const otherRelease = app({ releases: [thrilljoyRelease('r1', 'AR-001', 'PIX! Draco Malfoy (Quidditch)')], figures: [appFigure('f1', 'AF-001', 'r1', 'Draco Malfoy', { variant: 'Hero' })] })
     expect(suggestLinks(data, otherRelease).suggestions).toEqual([])
+    // Another figure name in the same release is never taken for the same figure: it is offered only as a guess
+    // (`nameDiffers`), which the screen leaves unticked. See “under another name” below.
     const otherName = app({ releases: [thrilljoyRelease('r1', 'AR-001', 'PIX! Draco Malfoy')], figures: [appFigure('f1', 'AF-001', 'r1', 'Draco', { variant: 'Hero' })] })
-    expect(suggestLinks(data, otherName).suggestions).toEqual([])
+    expect(suggestLinks(data, otherName).suggestions.map((s) => [s.fileFigureCode, s.appFigureId, s.nameDiffers])).toEqual([['F-125', 'f1', { releaseName: 'PIX! Draco Malfoy', variant: 'Hero' }]])
     const otherVariant = app({ releases: [thrilljoyRelease('r1', 'AR-001', 'PIX! Draco Malfoy')], figures: [appFigure('f1', 'AF-001', 'r1', 'Draco Malfoy', { variant: 'Rare Chase' })] })
     expect(suggestLinks(data, otherVariant).suggestions).toEqual([])
   })
@@ -557,6 +559,170 @@ describe('a Thrilljoy figure added by hand that the file now has', () => {
       figures: [appFigure('f1', 'AF-001', 'r1', 'Draco Malfoy', { variant: 'Chase' }), appFigure('f2', 'AF-002', 'r2', 'Draco Malfoy', { variant: 'Chase' })],
     })
     expect(suggestLinks(data, db)).toEqual({ suggestions: [], ambiguous: ['Draco Malfoy (Chase)'], contested: [] })
+  })
+})
+
+describe('a Hero or Chase added by hand under another name than the file uses', () => {
+  const thrilljoyRelease = (id: string, code: string | null, name: string) => appRelease(id, code, name, { brand_id: 'thrilljoy', standalone: false })
+  // In his real Thrilljoy file 23 of the 27 two-figure releases give the Hero and the Chase different names,
+  // and the file's wording is its own: "The Penguin", "Avatar State Aang", "Blue Spirit".
+
+  // R-011 "PIX! Batman" came from the file with only its Hero. On the phone he added the Chase to that release
+  // ("A figure of this release that isn't listed here"), typing "Penguin", with one copy. The next file lists it
+  // as F-099 "The Penguin" (Chase) with copy C-0184.
+  const batman = thrilljoyRelease('r-batman', 'R-011', 'PIX! Batman')
+  const hero = appFigure('f-batman', 'F-020', 'r-batman', 'Batman', { variant: 'Hero' })
+  const penguinFile = file({
+    releases: [fileRelease('R-011', 'PIX! Batman')],
+    figures: [fileFigure('F-020', 'R-011', 'Batman', 'Hero'), fileFigure('F-099', 'R-011', 'The Penguin', 'Chase')],
+    copies: [fileCopy('C-0184', 'F-099', { release_code: 'R-011' })],
+  })
+  const typed = (name: string, over: Partial<Figure> = {}) =>
+    app({ releases: [batman], figures: [hero, appFigure('f-penguin', 'AF-001', 'r-batman', name, { variant: 'Chase', ...over })], copies: [appCopy('c-penguin', 'AC-0001', 'f-penguin', 'r-batman')] })
+
+  it('in a release the file already gave the app: offered as a guess, with its copy, and never silently added twice', () => {
+    const found = suggestLinks(penguinFile, typed('Penguin'))
+    expect(found).toEqual({
+      suggestions: [
+        {
+          fileFigureCode: 'F-099',
+          fileLabel: 'The Penguin (Chase)',
+          appFigureId: 'f-penguin',
+          appLabel: 'Penguin (Chase)',
+          release: null,
+          copies: [{ appCopyId: 'c-penguin', fileCopyCode: 'C-0184' }],
+          fileCopiesToAdd: 0,
+          appCopiesLeft: 0,
+          nameDiffers: { releaseName: 'PIX! Batman', variant: 'Chase' },
+        },
+      ],
+      ambiguous: [],
+      contested: [],
+    })
+    // Ticked: one Chase and one copy. Left alone (it starts unticked on the screen): the file's are added as more.
+    const links = linksFor(found.suggestions)
+    expect(links).toEqual({ releases: [], figures: [{ id: 'f-penguin', code: 'F-099' }], copies: [{ id: 'c-penguin', code: 'C-0184' }] })
+    const linked = buildSync(penguinFile, applyLinks(typed('Penguin'), links), '2026-11-30').summary
+    expect([linked.figures, linked.copies]).toEqual([{ add: 0, existing: 2 }, { add: 0, existing: 1 }])
+    const plain = buildSync(penguinFile, typed('Penguin'), '2026-11-30').summary
+    expect([plain.figures, plain.copies]).toEqual([{ add: 1, existing: 1 }, { add: 1, existing: 0 }])
+  })
+
+  it('typed exactly as the file has it, it is an ordinary match, not a guess', () => {
+    for (const name of ['The Penguin', 'the penguin!']) {
+      const suggestion = only(suggestLinks(penguinFile, typed(name)))
+      expect(suggestion).toMatchObject({ fileFigureCode: 'F-099', appFigureId: 'f-penguin', release: null })
+      expect(suggestion.nameDiffers).toBeUndefined()
+    }
+    // Even when the file has since renamed the release itself: it is the very same release (the same ID).
+    const renamed = { ...penguinFile, releases: [fileRelease('R-011', 'PIX! Batman Returns')] }
+    expect(only(suggestLinks(renamed, typed('The Penguin'))).nameDiffers).toBeUndefined()
+    expect(only(suggestLinks(renamed, typed('Penguin'))).nameDiffers).toEqual({ releaseName: 'PIX! Batman Returns', variant: 'Chase' })
+  })
+
+  it('needs the same variant, the same brand, and a figure the file has that the app has not', () => {
+    // A Rare Chase is not the file's Chase.
+    expect(suggestLinks(penguinFile, typed('Penguin', { variant: 'Rare Chase' })).suggestions).toEqual([])
+    // A Hero added by hand to that release is not the file's new Chase either.
+    expect(suggestLinks(penguinFile, typed('Bruce Wayne', { variant: 'Hero' })).suggestions).toEqual([])
+    // The same release name under another brand.
+    const otherBrand = app({ releases: [{ ...batman, brand_id: 'funko' }], figures: [hero, appFigure('f-penguin', 'AF-001', 'r-batman', 'Penguin', { variant: 'Chase' })] })
+    expect(suggestLinks(penguinFile, otherBrand).suggestions).toEqual([])
+    // Once the file's Chase is in the app there is nothing left to offer.
+    const already = app({ releases: [batman], figures: [hero, appFigure('F-099', 'F-099', 'r-batman', 'The Penguin', { variant: 'Chase' }), appFigure('f-penguin', 'AF-001', 'r-batman', 'Penguin', { variant: 'Chase' })] })
+    expect(suggestLinks(penguinFile, already).suggestions).toEqual([])
+  })
+
+  it('a release of the same name that carries ANOTHER file ID is a different release: no guess', () => {
+    const other = app({ releases: [thrilljoyRelease('r-other', 'R-050', 'PIX! Batman')], figures: [appFigure('f-penguin', 'AF-001', 'r-other', 'Penguin', { variant: 'Chase' })] })
+    expect(suggestLinks(penguinFile, other)).toEqual({ suggestions: [], ambiguous: [], contested: [] })
+  })
+
+  it('two hand-made Chases in the release, neither named as the file names it: not clear which, so it is listed and not linked', () => {
+    const two = app({ releases: [batman], figures: [hero, appFigure('f-a', 'AF-001', 'r-batman', 'Penguin', { variant: 'Chase' }), appFigure('f-b', 'AF-002', 'r-batman', 'Oswald', { variant: 'Chase' })] })
+    expect(suggestLinks(penguinFile, two)).toEqual({ suggestions: [], ambiguous: ['The Penguin (Chase)'], contested: [] })
+  })
+
+  it('an exact name beats a guess: the other hand-made Chase is left alone', () => {
+    const two = app({ releases: [batman], figures: [hero, appFigure('f-a', 'AF-001', 'r-batman', 'Oswald', { variant: 'Chase' }), appFigure('f-b', 'AF-002', 'r-batman', 'The Penguin', { variant: 'Chase' })] })
+    const suggestion = only(suggestLinks(penguinFile, two))
+    expect(suggestion).toMatchObject({ fileFigureCode: 'F-099', appFigureId: 'f-b' })
+    expect(suggestion.nameDiffers).toBeUndefined()
+  })
+
+  // A whole release added by hand: "PIX! Zuko" with Hero "Zuko" and a Chase he also typed as "Zuko".
+  // The file has R-002 with F-003 Zuko (Hero) and F-004 Blue Spirit (Chase).
+  const zukoFile = file({ releases: [fileRelease('R-002', 'PIX! Zuko')], figures: [fileFigure('F-003', 'R-002', 'Zuko', 'Hero'), fileFigure('F-004', 'R-002', 'Blue Spirit', 'Chase')] })
+  const zukoApp = app({
+    releases: [thrilljoyRelease('r-zuko', 'AR-001', 'PIX! Zuko')],
+    figures: [appFigure('f-hero', 'AF-001', 'r-zuko', 'Zuko', { variant: 'Hero' }), appFigure('f-chase', 'AF-002', 'r-zuko', 'Zuko', { variant: 'Chase' })],
+  })
+
+  it('in a release added by hand: the Hero is a match, the Chase a guess, and both are offered', () => {
+    const { suggestions, ambiguous, contested } = suggestLinks(zukoFile, zukoApp)
+    expect([ambiguous, contested]).toEqual([[], []])
+    expect(suggestions.map((s) => [s.fileFigureCode, s.appFigureId, s.nameDiffers ?? null, s.release])).toEqual([
+      // The guess does not hold the Hero's release back: left unticked it is treated like a figure the file does not list.
+      ['F-003', 'f-hero', null, { appReleaseId: 'r-zuko', fileReleaseCode: 'R-002' }],
+      // The guess itself goes with the release only when the Hero does.
+      ['F-004', 'f-chase', { releaseName: 'PIX! Zuko', variant: 'Chase' }, { appReleaseId: 'r-zuko', fileReleaseCode: 'R-002', withFigureIds: ['f-hero'] }],
+    ])
+    // The Chase ticked too: one release, one Hero, one Chase.
+    const all = linksFor(suggestions)
+    expect(all).toEqual({
+      releases: [{ id: 'r-zuko', code: 'R-002' }],
+      figures: [
+        { id: 'f-hero', code: 'F-003' },
+        { id: 'f-chase', code: 'F-004' },
+      ],
+      copies: [],
+    })
+    const linked = buildSync(zukoFile, applyLinks(zukoApp, all), '2026-11-30').summary
+    expect([linked.releases, linked.figures]).toEqual([{ add: 0, existing: 1 }, { add: 0, existing: 2 }])
+    // As the screen starts (the guess unticked): the Hero and its release are linked as they always were, and the
+    // file's Chase is added next to his. No worse than before, and now there is a row to tick.
+    const heroOnly = linksFor([suggestions[0]])
+    expect(heroOnly).toEqual({ releases: [{ id: 'r-zuko', code: 'R-002' }], figures: [{ id: 'f-hero', code: 'F-003' }], copies: [] })
+    const part = buildSync(zukoFile, applyLinks(zukoApp, heroOnly), '2026-11-30').summary
+    expect([part.releases, part.figures]).toEqual([{ add: 0, existing: 1 }, { add: 1, existing: 1 }])
+    // Only the guess ticked: the release waits for its Hero, and the sync moves the Chase to the file's release.
+    expect(linksFor([suggestions[1]])).toEqual({ releases: [], figures: [{ id: 'f-chase', code: 'F-004' }], copies: [] })
+  })
+})
+
+describe('a Pop typed the way the catalogue shows a Chase, with the Chase tick left off', () => {
+  // His nine real Funko Chases are shown as "Rumi (Glow Chase) #2430", "Mickey Mouse (Die-Cast Chase) #07".
+  // The form saves the tick, not the name: "Rumi (Glow Chase)" with the tick off is saved as Standard.
+  const rumi = filePop('FK-095', 'Rumi', '2430', { variant: 'Chase', label: 'Rumi (Glow Chase) #2430' })
+  const data = file({ pops: [rumi], copies: [fileCopy('FKC-0039', 'FK-095')] })
+  const handMade = (name: string, over: Partial<Figure> = {}) => {
+    const made = handPop(1, name, '2430', over)
+    return app({ pops: [made], copies: [appCopy('c1', 'AC-0001', 'f1', 'r1')] })
+  }
+
+  it('is matched to the file’s Chase: the name itself says Chase, and the label and box number agree', () => {
+    const found = suggestLinks(data, handMade('Rumi (Glow Chase)'))
+    expect(found.ambiguous).toEqual([])
+    expect(only(found)).toMatchObject({ fileFigureCode: 'FK-095', appFigureId: 'f1', appLabel: 'Rumi (Glow Chase) #2430', copies: [{ appCopyId: 'c1', fileCopyCode: 'FKC-0039' }], fileCopiesToAdd: 0 })
+    const { summary } = buildSync(data, applyLinks(handMade('Rumi (Glow Chase)'), linksFor(found.suggestions)), '2026-11-30')
+    expect([summary.figures, summary.copies]).toEqual([{ add: 0, existing: 1 }, { add: 0, existing: 1 }])
+  })
+
+  it('with the tick on it matched already, and still does', () => {
+    expect(only(suggestLinks(data, handMade('Rumi (Glow Chase)', { variant: 'Chase' }))).appFigureId).toBe('f1')
+    expect(only(suggestLinks(data, handMade('Rumi', { variant: 'Chase', label: 'Rumi (Chase) #2430' }))).appFigureId).toBe('f1')
+  })
+
+  it('a plain "Rumi #2430" that is not marked as a Chase is still never taken for the Chase', () => {
+    expect(suggestLinks(data, handMade('Rumi'))).toEqual({ suggestions: [], ambiguous: [], contested: [] })
+    // Nor is a name that only has the word in it, outside brackets.
+    const elliott = filePop('FK-300', 'Chase Elliott', '09', { variant: 'Chase', label: 'Chase Elliott (Chase) #09' })
+    expect(suggestLinks(file({ pops: [elliott] }), app({ pops: [handPop(1, 'Chase Elliott', '09')] })).suggestions).toEqual([])
+  })
+
+  it('the name, label and box number must still agree', () => {
+    expect(suggestLinks(data, app({ pops: [handPop(1, 'Rumi (Glow Chase)', '2431')] })).suggestions).toEqual([])
+    expect(suggestLinks(data, app({ pops: [handPop(1, 'Mira (Glow Chase)', '2430')] })).suggestions).toEqual([])
   })
 })
 
@@ -1013,6 +1179,19 @@ describe('the app’s data once the links are applied', () => {
     expect(linked.copies[1]).toBe(db.copies[1])
     expect(linked.brands).toBe(db.brands)
     expect({ ...linked.copies[0], code: 'AC-0001' }).toEqual(db.copies[0])
+  })
+
+  it('a linked copy that was marked as on its way is in hand afterwards, as the database makes it; nothing else about it changes', () => {
+    const waiting = { ...db, copies: [{ ...db.copies[0], status: 'incoming' as CopyStatus }, ...db.copies.slice(1)] }
+    const suggestion = only(suggestLinks(data, waiting))
+    const first = waiting.copies[0]
+    expect(suggestion.copies.map((pair) => pair.appCopyId)).toContain(first.id)
+    const linked = applyLinks(waiting, linksFor([suggestion]))
+    const after = linked.copies.find((copy) => copy.id === first.id)!
+    expect(after).toEqual({ ...first, code: suggestion.copies.find((pair) => pair.appCopyId === first.id)!.fileCopyCode, status: 'in_hand' })
+    // A copy on its way that is not linked stays on its way, and the data handed in is not changed.
+    expect(applyLinks(waiting, { releases: [], figures: [], copies: [] })).toBe(waiting)
+    expect(first.status).toBe('incoming')
   })
 
   it('hands back the same data when there is nothing to link', () => {

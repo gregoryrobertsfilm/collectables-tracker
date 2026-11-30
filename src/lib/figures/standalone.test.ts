@@ -1,6 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import { EMPTY_DB, type Db, type Figure, type Release } from '../../data/types'
-import { boxKey, brandIsStandalone, buildStandalone, emptyStandaloneForm, findSamePop, labelStem, nameKey, popLabel, tidyBox, usedValues, type StandaloneForm } from './standalone'
+import {
+  boxKey,
+  brandIsStandalone,
+  buildStandalone,
+  emptyStandaloneForm,
+  findPopByName,
+  findSamePop,
+  labelStem,
+  nameKey,
+  namesVariant,
+  popAlreadyHere,
+  popLabel,
+  tidyBox,
+  usedValues,
+  type StandaloneForm,
+} from './standalone'
 
 const release = (id: string, over: Partial<Release> = {}): Release => ({
   id,
@@ -138,12 +153,23 @@ describe('whether a brand’s figures stand alone', () => {
     expect(brandIsStandalone(mixed, 'funko')).toBe(true)
   })
 
-  it('is false for a Hero and Chase brand, for a brand with both kinds, and for a brand with nothing yet', () => {
+  it('is false for a Hero and Chase brand, and for a brand with nothing yet', () => {
     expect(brandIsStandalone(mixed, 'thrilljoy')).toBe(false)
-    const both: Db = { ...mixed, releases: [...mixed.releases, release('AR-001', { brand_id: 'funko', standalone: false })] }
-    expect(brandIsStandalone(both, 'funko')).toBe(false)
     expect(brandIsStandalone(mixed, 'new-brand')).toBe(false)
     expect(brandIsStandalone(EMPTY_DB, 'funko')).toBe(false)
+  })
+
+  it('goes by what MOST of the brand’s releases are: one release saved the other way by mistake does not flip the brand', () => {
+    // A Pop saved on the Hero and Chase form (the app allowed that before Pops had a form of their own), under Funko.
+    // Releases are never removed, so with "every release" this one would make Funko a Hero and Chase brand for good.
+    const stray: Db = { ...mixed, releases: [...mixed.releases, release('AR-001', { brand_id: 'funko', standalone: false })] }
+    expect(brandIsStandalone(stray, 'funko')).toBe(true)
+    // And the other way round: a Hero and Chase brand with one stray figure on its own stays one.
+    const pairs: Db = { ...EMPTY_DB, releases: [release('R-001', { brand_id: 'thrilljoy', standalone: false }), release('R-002', { brand_id: 'thrilljoy', standalone: false }), release('AR-002', { brand_id: 'thrilljoy' })] }
+    expect(brandIsStandalone(pairs, 'thrilljoy')).toBe(false)
+    // An even split is not "most".
+    const even: Db = { ...EMPTY_DB, releases: [release('FK-001'), release('AR-001', { standalone: false })] }
+    expect(brandIsStandalone(even, 'funko')).toBe(false)
   })
 })
 
@@ -237,6 +263,64 @@ describe('finding a Pop that is already in the app', () => {
   it('finds nothing for a blank name', () => {
     expect(findSamePop(db, 'funko', '  ', '02')).toBeNull()
     expect(findSamePop(db, 'funko', '!!!', '')).toBeNull()
+  })
+})
+
+describe('the box number left blank: a Pop with the same name that has one', () => {
+  const burr = pop('FK-001', 'Aaron Burr', '02')
+  const noBox = pop('FK-020', 'Freddy Funko', null)
+  const scooby = pop('FK-098', 'Scooby-Doo', '11', { label: 'Scooby-Doo (Art Series) #11' })
+  // He has five Pops called "Art the Clown"; three are enough here, one of them a Chase.
+  const art = [pop('FK-031', 'Art the Clown', '1590'), pop('FK-030', 'Art the Clown', '1593', { variant: 'Chase', label: 'Art the Clown (Glasses, Chase) #1593' }), pop('FK-032', 'Art the Clown', '1796', { label: 'Art the Clown (Signed) #1796' })]
+  const thrilljoy = { release: release('R-001', { brand_id: 'thrilljoy', name: 'PIX! Aaron Burr', standalone: false }), figure: figure('F-001', 'Aaron Burr', { release_id: 'R-001', variant: 'Hero' }) }
+  const db = dbOf([burr, noBox, scooby, ...art, thrilljoy])
+
+  it('the strict check finds nothing, so without this the form saved a second "Aaron Burr" without a word', () => {
+    expect(findSamePop(db, 'funko', 'Aaron Burr', '')).toBeNull()
+    expect(findSamePop(db, 'funko', 'Art the Clown', null)).toBeNull()
+  })
+
+  it('finds the Pop of that name whatever its box number, by its own name or the name on its label', () => {
+    expect(findPopByName(db, 'funko', 'Aaron Burr')?.id).toBe('FK-001')
+    expect(findPopByName(db, 'funko', ' aaron  BURR! ')?.id).toBe('FK-001')
+    expect(findPopByName(db, 'funko', 'Scooby-Doo')?.id).toBe('FK-098')
+    expect(findPopByName(db, 'funko', 'Scooby-Doo (Art Series)')?.id).toBe('FK-098')
+    expect(findPopByName(db, 'funko', 'Freddy Funko')?.id).toBe('FK-020')
+  })
+
+  it('finds nothing for a name no Pop has, a blank name, or another brand’s figure', () => {
+    expect(findPopByName(db, 'funko', 'Alexander Hamilton')).toBeNull()
+    expect(findPopByName(db, 'funko', 'Aaron')).toBeNull()
+    expect(findPopByName(db, 'funko', '  ')).toBeNull()
+    expect(findPopByName(db, 'thrilljoy', 'Freddy Funko')).toBeNull()
+    expect(findPopByName(db, 'thrilljoy', 'Aaron Burr')?.id).toBe('F-001')
+  })
+
+  it('of several with that name, returns the closest: the ordinary one for an ordinary one, the Chase for a Chase, the label typed whole', () => {
+    expect(findPopByName(db, 'funko', 'Art the Clown', 'Standard')?.id).toBe('FK-031')
+    expect(findPopByName(db, 'funko', 'Art the Clown', 'Chase')?.id).toBe('FK-030')
+    expect(findPopByName(db, 'funko', 'Art the Clown (Signed)', 'Standard')?.id).toBe('FK-032')
+  })
+
+  it('what the Add form warns about: the same name and box number first; with the box left blank, the same name', () => {
+    expect(popAlreadyHere(db, 'funko', 'Aaron Burr', '02')).toEqual({ figure: burr.figure, nameOnly: false })
+    // The box number left blank (he did not have it to hand in the shop): a softer warning, before anything is saved.
+    expect(popAlreadyHere(db, 'funko', 'Aaron Burr', '')).toEqual({ figure: burr.figure, nameOnly: true })
+    expect(popAlreadyHere(db, 'funko', 'Art the Clown', null, 'Standard')).toEqual({ figure: art[0].figure, nameOnly: true })
+    // Two Pops with no box number and the same name are "the same name and box number", as before.
+    expect(popAlreadyHere(db, 'funko', 'Freddy Funko', '')).toEqual({ figure: noBox.figure, nameOnly: false })
+    // A box number was typed and it is another one: a different Pop of that name, no warning.
+    expect(popAlreadyHere(db, 'funko', 'Aaron Burr', '03')).toBeNull()
+    expect(popAlreadyHere(db, 'funko', 'Alexander Hamilton', '')).toBeNull()
+  })
+})
+
+describe('whether a name says its variant itself', () => {
+  it('only in brackets', () => {
+    expect(namesVariant('Rumi (Glow Chase)', 'chase')).toBe(true)
+    expect(namesVariant('Art the Clown (Glasses, Chase) #1593', 'Chase')).toBe(true)
+    expect(namesVariant('Chase Elliott', 'chase')).toBe(false)
+    expect(namesVariant('Rumi', 'chase')).toBe(false)
   })
 })
 

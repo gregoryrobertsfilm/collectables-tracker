@@ -1,5 +1,5 @@
 import type { Bucket, Copy, Db, Figure, Release } from '../../data/types'
-import { boxKey, labelStem, nameKey } from '../figures/standalone'
+import { boxKey, labelStem, nameKey, namesVariant } from '../figures/standalone'
 import type { ImportCopy, ImportData, ImportFigure, ImportRelease } from './model'
 import { returningCopies, storageNameMap } from './sync'
 
@@ -54,7 +54,9 @@ export type LinkSuggestion = {
    * suggestion of their own for this same file release: the release takes the file's code
    * only when those are linked too (`linksFor` checks this against what was ticked). Left
    * out when there are none. A hand-made figure of the release that the file does not list
-   * is not in it: it simply stays in the release, under its own ID.
+   * is not in it: it simply stays in the release, under its own ID. Nor is a figure whose
+   * suggestion is only a guess about its name (`nameDiffers`): that row starts unticked, and
+   * a guess he never ticks must not keep a release from being linked.
    *
    * `sealedCopies`: the release's sealed blind boxes added by hand, paired with the file's
    * new sealed boxes of that release. They are linked only when the release is (a sealed
@@ -74,6 +76,16 @@ export type LinkSuggestion = {
    * The screen must say so before he taps: a sync cannot be undone.
    */
   cleared?: ClearedDetail[]
+  /**
+   * Only on a GUESS about a Hero or Chase: the two are the same variant of the same release
+   * (the release already carries the file's ID, or is a hand-made release of the same
+   * name), but their NAMES differ ("Penguin" typed by hand, "The Penguin" in the file). A
+   * release has one figure of each variant, so they are most likely the same figure; but
+   * linking writes the file's name over his for good, so the screen must offer such a row
+   * UNTICKED, with both names and why. Carries the file release's name and the variant for
+   * the wording. Left out on every other row.
+   */
+  nameDiffers?: { releaseName: string; variant: string }
 }
 
 /** A hand-made copy and the file copy whose ID it takes. */
@@ -192,16 +204,29 @@ function standaloneNames(name: string, label: string | null): Set<string> {
  * How much a hand-made figure looks like the same real thing as a figure in the file:
  *  3 = everything there is to compare agrees, the whole label included;
  *  2 = the name and the box number agree (two Pops can share both: "Wednesday Addams #811"
- *      and "Wednesday Addams (Diamond, Spirit) #811"), or, for a Hero or Chase, the release
- *      name, the figure name and the variant do;
- *  1 = a Pop that matches by name alone, because one side has no box number;
+ *      and "Wednesday Addams (Diamond, Spirit) #811"), or, for a Hero or Chase, the release,
+ *      the figure name and the variant do;
+ *  1 = a guess: a Pop that matches by name alone, because one side has no box number; or a
+ *      Hero or Chase that is the same variant of the same release under ANOTHER name;
  *  0 = it does not look the same.
+ *
+ * "The same release", for a Hero or Chase: the hand-made figure sits in a release that
+ * already carries the file release's ID (he added the Chase to a release the file gave the
+ * app), or in a release of the same name (for a guess: one added by hand, with no file ID
+ * of its own).
  */
 function likeness(file: { figure: ImportFigure; release: ImportRelease }, app: { figure: Figure; release: Release }): 0 | 1 | 2 | 3 {
   if (file.release.standalone) {
     // A Pop: the same name (or label), and the same box number when both have one. A Chase
     // is never taken for the ordinary one: they often share a name and a box number.
-    if (isChase(file.figure.variant) !== isChase(app.figure.variant)) return 0
+    if (isChase(file.figure.variant) !== isChase(app.figure.variant)) {
+      // Unless the one NOT marked as a Chase says so in its own name: "Rumi (Glow Chase)" typed
+      // the way the catalogue shows a Chase, with the "This one is a Chase" tick left off. The
+      // name, label and box number still have to agree below, and the sync then writes the
+      // file's variant over the linked figure, which puts the forgotten tick right.
+      const unmarked = isChase(file.figure.variant) ? app.figure : file.figure
+      if (!namesVariant(unmarked.name, 'chase') && !(unmarked.label !== null && namesVariant(unmarked.label, 'chase'))) return 0
+    }
     const fileNames = standaloneNames(file.figure.name, file.figure.label)
     const appNames = standaloneNames(app.figure.name, app.figure.label)
     if (![...fileNames].some((name) => appNames.has(name))) return 0
@@ -214,16 +239,19 @@ function likeness(file: { figure: ImportFigure; release: ImportRelease }, app: {
     if (fileBox !== appBox) return 0
     return labelStem(file.figure.label ?? file.figure.name) === labelStem(app.figure.label ?? app.figure.name) ? 3 : 2
   }
-  // Hero and Chase: the same release name, the same figure name and the same variant.
+  // Hero and Chase: the same release, the same variant, and the same figure name.
   const releaseName = nameKey(file.release.name)
   const figureName = nameKey(file.figure.name)
-  const same =
-    releaseName !== '' &&
-    figureName !== '' &&
-    releaseName === nameKey(app.release.name) &&
-    figureName === nameKey(app.figure.name) &&
-    lower(file.figure.variant) === lower(app.figure.variant)
-  return same ? 2 : 0
+  if (figureName === '' || lower(file.figure.variant) !== lower(app.figure.variant)) return 0
+  const sameReleaseName = releaseName !== '' && releaseName === nameKey(app.release.name)
+  // The hand-made figure sits in the very release the file's figure belongs to.
+  const sameRecord = app.release.code !== null && app.release.code === file.release.code
+  if (figureName === nameKey(app.figure.name)) return sameReleaseName || sameRecord ? 2 : 0
+  // A release has one figure of each variant, so the same variant of the same release under
+  // another name ("Penguin" for the file's "The Penguin") is most likely the same figure.
+  // Only a guess, though: it is offered unticked (`nameDiffers`), never linked by itself.
+  // (A release of the same name that carries ANOTHER file ID is a different release.)
+  return sameRecord || (sameReleaseName && isHandMadeCode(app.release.code)) ? 1 : 0
 }
 
 type FileSide = { copy: ImportCopy; storage: string; place: string | null }
@@ -298,6 +326,9 @@ function pairCopies(fileCopies: FileSide[], appCopies: AppSide[]): Paired[] {
  * Only a file figure whose ID is NOT in the app is looked at, and only hand-made figures
  * (no ID, or one of the app's own) of the same brand are offered for it. A hand-made
  * figure is suggested for one file figure at most.
+ *
+ * A Hero or Chase that is the same variant of the same release under another name is
+ * suggested too, marked `nameDiffers`: a guess, for the screen to offer unticked.
  *
  * Nothing is suggested when it is not clear which goes with which:
  *  - `ambiguous`: file figures that two or more hand-made figures look like;
@@ -405,9 +436,17 @@ export function suggestLinks(
   // and part the Hero from its Chase. But a figure that looks like a figure in the file and
   // could not be linked (it was not clear which is which) holds the release back, as does a
   // row he unticks (`linksFor`): then the release is left alone and the sync moves the
-  // linked figure to the file's release.
+  // linked figure to the file's release. (Not a row that is only a guess about a name: see
+  // `guessed` below.)
   const linkedTo = new Map<string, string>()
   for (const [row, app] of chosen) linkedTo.set(app.figure.id, row.release.code)
+  // A Hero or Chase matched under another name is a guess that starts unticked. Left
+  // unticked it is treated like a figure the file does not list: it stays in the release and
+  // does not hold the release back (so it is in no other row's `withFigureIds`). Otherwise a
+  // guess he never ticks would part a Hero that is certainly the file's from its release.
+  const differsInName = (row: Wanted) => row.likeness === 1 && !row.release.standalone
+  const guessed = new Set<string>()
+  for (const [row, app] of chosen) if (differsInName(row)) guessed.add(app.figure.id)
   const lookalike = new Set<string>()
   for (const row of wanted) for (const candidate of row.candidates) lookalike.add(candidate.figure.id)
   const figuresOfRelease = new Map<string, Figure[]>()
@@ -485,7 +524,7 @@ export function suggestLinks(
     let release: LinkSuggestion['release'] = null
     if (mayRecode(app, row.release.code) && claims.get(row.release.code)?.size === 1) {
       const others = (figuresOfRelease.get(app.release.id) ?? [])
-        .filter((figure) => figure.id !== app.figure.id && linkedTo.get(figure.id) === row.release.code)
+        .filter((figure) => figure.id !== app.figure.id && linkedTo.get(figure.id) === row.release.code && !guessed.has(figure.id))
         .map((figure) => figure.id)
       release = { appReleaseId: app.release.id, fileReleaseCode: row.release.code }
       if (others.length > 0) release.withFigureIds = others
@@ -502,6 +541,7 @@ export function suggestLinks(
       release,
       ...paired,
       ...(cleared.length > 0 ? { cleared } : {}),
+      ...(differsInName(row) ? { nameDiffers: { releaseName: row.release.name, variant: row.figure.variant } } : {}),
     })
   }
 
@@ -700,6 +740,10 @@ export function linksFor(chosen: LinkSuggestion[], copyRows: CopyLinkSuggestion[
  * The app's data as it will be once the links are applied (codes replaced), so buildSync
  * can work the sync out. Never mutates `db`: rows that change are copied, the rest are the
  * same objects. With no links the same `db` is handed back.
+ *
+ * One thing besides the code: a linked copy that was marked "on its way" becomes "in hand",
+ * as the database function does (`sync_file_linked`). The file lists what he holds, in a
+ * storage place, so a copy of his that is in the file has arrived.
  */
 export function applyLinks(db: Db, links: Links): Db {
   const recode = <T extends { id: string; code: string | null }>(rows: T[], list: Array<{ id: string; code: string }> | undefined): T[] => {
@@ -716,7 +760,11 @@ export function applyLinks(db: Db, links: Links): Db {
   }
   const releases = recode(db.releases, links.releases)
   const figures = recode(db.figures, links.figures)
-  const copies = recode(db.copies, links.copies)
+  const arrived = new Set((links.copies ?? []).map((link) => link.id))
+  const recoded = recode(db.copies, links.copies)
+  const copies = recoded.some((copy) => copy.status === 'incoming' && arrived.has(copy.id))
+    ? recoded.map((copy) => (copy.status === 'incoming' && arrived.has(copy.id) ? { ...copy, status: 'in_hand' as const } : copy))
+    : recoded
   if (releases === db.releases && figures === db.figures && copies === db.copies) return db
   return { ...db, releases, figures, copies }
 }

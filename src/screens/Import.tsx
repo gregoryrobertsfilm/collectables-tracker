@@ -63,8 +63,9 @@ export function matchedByNameOnly(suggestion: LinkSuggestion, data: ImportData, 
  *
  * `choices` holds the rows he has ticked or unticked himself (by those keys). A row he has
  * not touched is ticked, unless it is a guess: a figure row that rests on the name alone,
- * and every row of `checkRows`. Those are linked only when he ticks them, because linking
- * writes the file's owner and place over the hand-made record and cannot be undone.
+ * a Hero or Chase whose two names differ (`suggestion.nameDiffers`), and every row of
+ * `checkRows`. Those are linked only when he ticks them, because linking writes the file's
+ * name, owner and place over the hand-made record and cannot be undone.
  *
  * `returning` is a warning, never a link: copies that this sync puts back in stock, of a
  * figure (or sealed boxes of a release) that also has copies added by hand which nothing
@@ -74,6 +75,9 @@ export function matchedByNameOnly(suggestion: LinkSuggestion, data: ImportData, 
  * that the file has too, whether those boxes are linked with it (they go with the release,
  * and the release is linked only when every figure of it offered here is ticked). It is
  * given once per release, on the first ticked row.
+ *
+ * `arriving` counts the copies about to be linked that are marked "on its way": linked,
+ * each becomes "in hand" (the file lists what he holds), and the plan says so.
  */
 // oxlint-disable-next-line react/only-export-components -- the screen's own working-out, exported so it can be tested
 export function linkedSync(data: ImportData, db: Db, choices: ReadonlyMap<string, boolean>, today: string) {
@@ -81,8 +85,10 @@ export function linkedSync(data: ImportData, db: Db, choices: ReadonlyMap<string
   const copyRows = found.copyLinks ?? []
   const checkRows = found.copyChecks ?? []
   const nameOnly = new Set(found.suggestions.filter((suggestion) => matchedByNameOnly(suggestion, data, db)).map(linkKey))
+  // A guess about a figure: the name alone (a Pop), or the same Hero or Chase of the same release under another name.
+  const guesses = new Set([...nameOnly, ...found.suggestions.filter((suggestion) => suggestion.nameDiffers).map(linkKey)])
   const ticked = new Set([
-    ...found.suggestions.map(linkKey).filter((key) => choices.get(key) ?? !nameOnly.has(key)),
+    ...found.suggestions.map(linkKey).filter((key) => choices.get(key) ?? !guesses.has(key)),
     ...copyRows.map((row) => row.key).filter((key) => choices.get(key) ?? true),
     // A pair that differs in owner or state is only a guess: never linked unless he ticks it himself.
     ...checkRows.map((row) => row.key).filter((key) => choices.get(key) ?? false),
@@ -106,8 +112,99 @@ export function linkedSync(data: ImportData, db: Db, choices: ReadonlyMap<string
     const appCopyIds = row.appCopyIds.filter((id) => !linkedCopies.has(id))
     if (appCopyIds.length > 0) returning.push({ ...row, appCopyIds, handMadeInStock: appCopyIds.length })
   }
+  const onItsWay = new Set(db.copies.filter((copy) => copy.status === 'incoming').map((copy) => copy.id))
+  const arriving = links.copies.filter((copy) => onItsWay.has(copy.id)).length
   const linkedDb = applyLinks(db, links)
-  return { found, copyRows, checkRows, returning, nameOnly, ticked, sealed, links, linkedDb, plan: buildSync(data, linkedDb, today) }
+  return { found, copyRows, checkRows, returning, nameOnly, ticked, sealed, links, linkedDb, arriving, plan: buildSync(data, linkedDb, today) }
+}
+
+/** Everything `linkedSync` works out. */
+export type Worked = ReturnType<typeof linkedSync>
+
+/**
+ * True when two workings-out of the same file would show him the same screen and send the
+ * same thing: the same rows with the same words, the same ticks, the same IDs to change,
+ * the same numbers in the plan, the same warnings, and the same sync.
+ */
+// oxlint-disable-next-line react/only-export-components -- the screen's own working-out, exported so it can be tested
+export function samePlan(a: Worked, b: Worked): boolean {
+  const shown = (worked: Worked) =>
+    JSON.stringify([
+      worked.found,
+      [...worked.ticked].sort(),
+      [...worked.nameOnly].sort(),
+      [...worked.sealed].sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)),
+      worked.returning,
+      worked.links,
+      worked.arriving,
+      // (The order the device happens to hold its records in is not part of what he looked at.)
+      { ...worked.plan.summary, retiringWithData: [...worked.plan.summary.retiringWithData].sort() },
+      // (Nor is the day the sync is made: a list made just before midnight is still the same list.)
+      {
+        ...worked.plan.payload,
+        retire_copy_codes: [...worked.plan.payload.retire_copy_codes].sort(),
+        end_listing_codes: [...worked.plan.payload.end_listing_codes].sort(),
+        retire_note: '',
+        ended_on: '',
+      },
+    ])
+  return shown(a) === shown(b)
+}
+
+/** Why a sync was not sent after the data was read again. Each says that nothing was changed. */
+// oxlint-disable-next-line react/only-export-components -- the screen's own wording, exported so it can be tested
+export const NOT_READ_AGAIN = 'Your data could not be read again just now, so nothing was synced and nothing was changed. Check your connection, then try again.'
+// oxlint-disable-next-line react/only-export-components -- the screen's own wording, exported so it can be tested
+export const CHANGED_ELSEWHERE =
+  'Your data was changed on another device after this list was made, so nothing was synced and nothing was changed. The list above now shows the latest. Look at it again, then sync.'
+
+/**
+ * The last step before a sync is sent: read the data AGAIN and work the whole thing out
+ * afresh, because the list on screen was made from what this device held, and that can be
+ * minutes or hours old (a copy added on the phone since, a Pop renamed there). A sync
+ * matches by ID and cannot be undone: worked out from old data it would add as new a copy
+ * he added by hand on the other device a moment ago, or link a record that is no longer
+ * what the row on screen says it is. The database can only check the links it is sent.
+ *
+ * Sends nothing itself. Hands back what to send only when the fresh working-out is the very
+ * one he was looking at (`samePlan`). Otherwise it says why not, in plain words, and the
+ * screen (which draws from the data just read) shows the new list for him to look at.
+ */
+// oxlint-disable-next-line react/only-export-components -- the screen's own working-out, exported so it can be tested
+export async function planToSend(
+  shown: Worked,
+  readAgain: () => Promise<Db>,
+  work: (fresh: Db) => Worked,
+): Promise<{ ok: true; links: Worked['links']; payload: Worked['plan']['payload'] } | { ok: false; message: string }> {
+  let fresh: Db
+  try {
+    fresh = await readAgain()
+  } catch {
+    return { ok: false, message: NOT_READ_AGAIN }
+  }
+  const again = work(fresh)
+  if (!samePlan(shown, again)) return { ok: false, message: CHANGED_ELSEWHERE }
+  return { ok: true, links: again.links, payload: again.plan.payload }
+}
+
+/**
+ * What a tap on "Sync now" does: `planToSend`, and only when that hands back the very list
+ * he was looking at, the sync itself, with the links in the same step (both are saved, or
+ * neither; with nothing ticked it is the plain sync). Hands back the counts and how many
+ * figures and copies were linked, or why nothing was sent. A sync the database refuses
+ * throws, as `syncFromFile` does.
+ */
+// oxlint-disable-next-line react/only-export-components -- the screen's own working-out, exported so it can be tested
+export async function syncAfterReadingAgain(
+  shown: Worked,
+  actions: { readAgain: () => Promise<Db>; syncFromFile: (payload: Worked['plan']['payload'], links?: Worked['links'] | null) => Promise<Record<string, number>> },
+  work: (fresh: Db) => Worked,
+): Promise<{ ok: true; counts: Record<string, number>; linked: { figures: number; copies: number } } | { ok: false; message: string }> {
+  const ready = await planToSend(shown, actions.readAgain, work)
+  if (!ready.ok) return ready
+  const sending = ready.links.releases.length + ready.links.figures.length + ready.links.copies.length > 0 ? ready.links : null
+  const counts = sending ? await actions.syncFromFile(ready.payload, sending) : await actions.syncFromFile(ready.payload)
+  return { ok: true, counts, linked: { figures: sending?.figures.length ?? 0, copies: sending?.copies.length ?? 0 } }
 }
 
 /** The sealed blind boxes of a ticked row's release: how many were matched to the file's, and whether they are linked with it. */
@@ -267,6 +364,14 @@ export function ReturningList({ lines }: { lines: string[] }) {
   )
 }
 
+/** In the plan: what happens to the copies about to be linked that are marked as on their way. */
+// oxlint-disable-next-line react/only-export-components -- the screen's own wording, exported so it can be tested
+export function arrivingText(count: number): string {
+  return count === 1
+    ? '1 copy you are linking is marked as on its way. The file lists it, so it will be marked as in hand.'
+    : `${count} copies you are linking are marked as on their way. The file lists them, so they will be marked as in hand.`
+}
+
 /** What the Sync button says: "Sync anyway" only when the file changes no rows and nothing is being linked. */
 // oxlint-disable-next-line react/only-export-components -- the screen's own wording, exported so it can be tested
 export function syncButtonLabel(nothingNew: boolean, linking: boolean): string {
@@ -285,6 +390,10 @@ export function linkedSummary(figures: number, copies: number): string {
 
 /** What a sync will do with one suggestion, in plain words: ticked (linked) or not. */
 function linkOutcome(suggestion: LinkSuggestion, ticked: boolean, nameOnly: boolean): string {
+  const differs = suggestion.nameDiffers
+  if (!ticked && differs) {
+    return `Both are the ${differs.variant} of ${differs.releaseName}, and a release has one of each, but the names differ, so the app cannot tell whether they are the same figure. Not linked unless you tick this: the sync adds the file’s ${suggestion.fileLabel} as a second figure, and the one you added by hand stays as it is. Tick it only if they are the same.`
+  }
   if (!ticked && nameOnly) {
     return `One of the two has no box number, so the app cannot tell whether they are the same figure. Not linked unless you tick this: the sync adds the file’s ${suggestion.fileLabel} as a second figure, and the one you added by hand stays as it is. Tick it only if they are the same.`
   }
@@ -298,7 +407,12 @@ function linkOutcome(suggestion: LinkSuggestion, ticked: boolean, nameOnly: bool
     parts.push(`${copiesText(suggestion.appCopiesLeft)} you added by hand ${one ? 'is' : 'are'} not in the file and ${one ? 'stays as it is' : 'stay as they are'}`)
   }
   // A ticked row that rests on the name alone keeps saying so: this cannot be undone after the sync.
-  const first = `${nameOnly ? 'Ticked by you. Only the name was compared, because one of the two has no box number. ' : ''}It takes the file’s ID, so it is updated instead of added twice.`
+  const why = differs
+    ? `Ticked by you. The names differ: yours becomes the file’s, ${suggestion.fileLabel}. `
+    : nameOnly
+      ? 'Ticked by you. Only the name was compared, because one of the two has no box number. '
+      : ''
+  const first = `${why}It takes the file’s ID, so it is updated instead of added twice.`
   if (parts.length === 0) return `${first} ${FILE_REPLACES}`
   const rest = parts.join('; ')
   return `${first} ${rest[0].toUpperCase()}${rest.slice(1)}. ${FILE_REPLACES}`
@@ -307,7 +421,8 @@ function linkOutcome(suggestion: LinkSuggestion, ticked: boolean, nameOnly: bool
 /**
  * "Looks the same as something you added by hand": one row per figure in the file that
  * matches a figure added in the app. A row starts ticked, except one that matches on the
- * name alone (see `matchedByNameOnly`), which starts unticked and says why. A ticked row
+ * name alone (see `matchedByNameOnly`) and a Hero or Chase whose two names differ
+ * (`suggestion.nameDiffers`), which start unticked and say why. A ticked row
  * is linked by the sync (the hand-made record takes the file's ID); an unticked one is
  * added as a second figure. A ticked row also says what the file's values replace, warns
  * about each Pop detail typed by hand that the file would clear or reword (`cleared`), and
@@ -369,6 +484,7 @@ export function LinksCard({
   const tickedCopyRows = tickedRows.length
   const oneCopy = rows.length === 1 && rows[0].copies.length === 1
   const anyNameOnly = suggestions.some((suggestion) => nameOnly.has(linkKey(suggestion)))
+  const anyNameDiffers = suggestions.some((suggestion) => suggestion.nameDiffers)
   return (
     <>
       {suggestions.length > 0 ? (
@@ -377,7 +493,9 @@ export function LinksCard({
           <p className="text-sm text-ink-2">
             A sync matches by ID, and what you add in the app has an ID of its own, so the file would add {suggestions.length === 1 ? 'this figure' : 'these figures'} a second time. A ticked
             row is linked: the figure you added takes the file’s ID. Untick a row if they really are two different figures.
-            {anyNameOnly ? ' A row that matches on the name alone starts unticked: tick it only if it is the same figure. A link cannot be undone after the sync.' : ''}
+            {anyNameOnly ? ' A row that matches on the name alone starts unticked: tick it only if it is the same figure.' : ''}
+            {anyNameDiffers ? ' A row where the two names differ starts unticked: tick it only if it is the same figure.' : ''}
+            {anyNameOnly || anyNameDiffers ? ' A link cannot be undone after the sync.' : ''}
           </p>
           <ul className="space-y-2">
             {suggestions.map((suggestion) => {
@@ -394,7 +512,8 @@ export function LinksCard({
                     <input type="checkbox" className="mt-0.5 size-5 shrink-0 accent-[var(--color-accent)]" checked={on} disabled={disabled} onChange={() => onToggle(key)} />
                     <span className="min-w-0">
                       <span className="block break-words font-medium">
-                        {suggestion.fileLabel} (in the file) {byName ? 'has the same name as' : 'is the same as'} {suggestion.appLabel} that you added {date ? `on ${date}` : 'by hand'}
+                        {suggestion.fileLabel} (in the file) {suggestion.nameDiffers ? 'may be' : byName ? 'has the same name as' : 'is the same as'} {suggestion.appLabel} that you added{' '}
+                        {date ? `on ${date}` : 'by hand'}
                       </span>
                       <span className="mt-0.5 block text-sm text-ink-2">{linkOutcome(suggestion, on, byName)}</span>
                       {boxes ? <span className="mt-0.5 block text-sm text-ink-2">{sealedText(boxes)}</span> : null}
@@ -494,6 +613,8 @@ export function Import() {
 
   // Worked out afresh whenever the data is read again or a tick changes, so a suggestion that no longer applies
   // (linked already, or changed on his other device) drops out, and every number below is the number the sync will give.
+  // The data IS read again when a file is opened (`open`) and once more just before a sync is sent (`sync`): what this
+  // device holds can be hours old, and a sync worked out from old data adds twins that can never be linked afterwards.
   const worked = useMemo(() => (file && status === 'ready' ? linkedSync(file.data, db, choices, todayIso()) : null), [file, db, status, choices])
   const found = worked?.found ?? null
   const links = worked?.links ?? null
@@ -525,8 +646,19 @@ export function Import() {
     try {
       const sheets = await readSpreadsheetFile(picked)
       const result = parseWorkbook(sheets, { fileName: picked.name })
-      if (!result.ok) setProblems(result.problems)
-      else setFile({ fileName: picked.name, data: result.data, notes: result.notes, checks: readFileChecks(sheets) })
+      if (!result.ok) {
+        setProblems(result.problems)
+        return
+      }
+      // The list of what this file changes must be made from the data as it is NOW, not as this device last
+      // read it (a copy added on the phone since would be missing, and the sync would add it a second time).
+      try {
+        await actions.readAgain()
+      } catch {
+        setError('Your data could not be read again just now, so the file was not opened. Nothing was changed. Check your connection and choose the file again.')
+        return
+      }
+      setFile({ fileName: picked.name, data: result.data, notes: result.notes, checks: readFileChecks(sheets) })
     } catch (problem) {
       setError(
         problem instanceof ReaderUnavailableError
@@ -569,16 +701,21 @@ export function Import() {
   }
 
   async function sync() {
-    if (!plan || busy) return
+    if (!file || !worked || busy) return
     setBusy('sync')
     setError(null)
     setSyncError(null)
-    // The links go with the payload in one step: both are saved, or neither. With nothing ticked this is the plain sync.
-    const sending = linking ? links : null
     try {
-      const counts = sending ? await actions.syncFromFile(plan.payload, sending) : await actions.syncFromFile(plan.payload)
-      setLinkedCount({ figures: sending?.figures.length ?? 0, copies: sending?.copies.length ?? 0 })
-      setDone(counts)
+      // Read the data again and work the sync out afresh. It is sent only when that gives the very list he is
+      // looking at; if anything changed on his other device meanwhile, the new list is shown and nothing is sent.
+      const today = todayIso()
+      const result = await syncAfterReadingAgain(worked, actions, (fresh) => linkedSync(file.data, fresh, choices, today))
+      if (!result.ok) {
+        setSyncError(result.message)
+        return
+      }
+      setLinkedCount(result.linked)
+      setDone(result.counts)
     } catch (problem) {
       // (When the database stopped the sync because a storage place was renamed on his other device, or because
       // something chosen to be linked had changed, the data has been read again by now: the lists above are worked
@@ -679,6 +816,12 @@ export function Import() {
                 {plan.summary.renames.length > 0 ? (
                   <li>
                     <strong>Bags renamed:</strong> {plan.summary.renames.map((r) => `${r.old_name} → ${r.new_name}`).join(', ')}
+                  </li>
+                ) : null}
+                {/* A linked copy that was marked "on its way": the file lists it, so it has arrived. */}
+                {worked && worked.arriving > 0 ? (
+                  <li>
+                    <strong>On its way:</strong> {arrivingText(worked.arriving)}
                   </li>
                 ) : null}
                 {/* A place he renamed in the app (Settings → Storage places): the file's old name is read as that place. */}

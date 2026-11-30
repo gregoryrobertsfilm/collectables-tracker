@@ -8,7 +8,9 @@ import type { ImportCopy, ImportData } from './model'
  * Figure ID, Release ID, Listing ID), which never change between versions of a file:
  *  - a row already in the app is updated, a new row is added, nothing is ever duplicated;
  *  - a copy that has left the file is taken out of stock (kept as history, never deleted),
- *    and comes back into stock when a later file lists it again (`returningCopies`);
+ *    and comes back into stock when a later file lists it again (`returningCopies`); a copy
+ *    on a sale that still stands is never touched, one whose sale was refunded is treated
+ *    like any other copy (`copiesOnStandingSale`);
  *  - a listing that has left the file is ended (kept as history);
  *  - sales are not touched: Greg adds sales by hand.
  * The database function `sync_batch` applies it all in one step and keeps anything typed
@@ -112,16 +114,30 @@ export function storageNameMap(data: Pick<ImportData, 'storage_locations' | 'sto
 }
 
 /**
+ * The copies that are on a sale that still stands: one that has not been refunded. A
+ * refund puts the copy back in stock and keeps the sale as history, marked refunded, so a
+ * copy whose only sales were refunded has no sale behind it any more.
+ *
+ * This is what "on a sale" means to a sync, here and in the database (`sync_batch_unchecked`
+ * as re-made in migration 0013: `s.status <> 'refunded'`). Keep the two the same.
+ */
+export function copiesOnStandingSale(db: Pick<Db, 'saleCopies' | 'sales'>): Set<string> {
+  const refunded = new Set(db.sales.filter((sale) => sale.status === 'refunded').map((sale) => sale.id))
+  return new Set(db.saleCopies.filter((row) => !refunded.has(row.sale_id)).map((row) => row.copy_id))
+}
+
+/**
  * The copies a sync of this file puts BACK in stock: a copy in the app that is out of stock
  * ("sold") with no sale behind it, which is what an earlier sync does to a copy that left
  * the file, and that the file now lists again. Each with the file's row for it.
  *
- * This must stay the same rule as the database's (migration 0007, `sync_batch`: a copy
- * whose status is 'sold' and that is on no sale becomes 'in_hand'). A copy sold through a
- * real sale, and a shipped one, are history and are left exactly as they are.
+ * This must stay the same rule as the database's (`sync_batch_unchecked`, migrations 0007
+ * and 0013: a copy whose status is 'sold' and that is on no sale that still stands becomes
+ * 'in_hand'). A copy sold through a real sale, and a shipped one, are history and are left
+ * exactly as they are. A sale that was refunded does not count (`copiesOnStandingSale`).
  */
-export function returningCopies(data: Pick<ImportData, 'copies'>, db: Pick<Db, 'copies' | 'saleCopies'>): Array<{ file: ImportCopy; app: Copy }> {
-  const onSale = new Set(db.saleCopies.map((row) => row.copy_id))
+export function returningCopies(data: Pick<ImportData, 'copies'>, db: Pick<Db, 'copies' | 'saleCopies' | 'sales'>): Array<{ file: ImportCopy; app: Copy }> {
+  const onSale = copiesOnStandingSale(db)
   const outOfStock = new Map<string, Copy>()
   for (const copy of db.copies) if (copy.code !== null && copy.status === 'sold' && !onSale.has(copy.id)) outOfStock.set(copy.code, copy)
   const out: Array<{ file: ImportCopy; app: Copy }> = []
@@ -179,8 +195,14 @@ export function buildSync(data: ImportData, db: Db, today: string): { payload: S
   // Thrilljoy copy, and a copy added in the app (its own kind of ID) is never retired.
   const copyFamily = family(copies.map((copy) => copy.code))
   const listingFamily = family(data.listings.map((listing) => listing.code))
+  // In stock, and on no sale that still stands: exactly the copies the database will take out of stock,
+  // so the list he reads before syncing is the list the sync carries out. (A copy that was sold and then
+  // refunded is in stock again with its refunded sale kept as history: it leaves like any other.)
+  const onSale = copiesOnStandingSale(db)
   const leaving = copyFamily
-    ? db.copies.filter((copy) => copy.code !== null && copyFamily.test(copy.code) && !fileCopyCodes.has(copy.code) && (copy.status === 'in_hand' || copy.status === 'incoming'))
+    ? db.copies.filter(
+        (copy) => copy.code !== null && copyFamily.test(copy.code) && !fileCopyCodes.has(copy.code) && (copy.status === 'in_hand' || copy.status === 'incoming') && !onSale.has(copy.id),
+      )
     : []
   const attached = new Set(db.listingCopies.map((row) => row.copy_id))
   const tagged = new Set(db.copyTags.map((row) => row.copy_id))

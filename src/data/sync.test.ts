@@ -53,7 +53,7 @@ const path = (name: string) => fileURLToPath(new URL(`../../${name}`, import.met
 const THRILLJOY = path('Thrilljoy Starting Data for Claude Code - Greg.xlsx')
 const FUNKO = path('Funko Starting Data for Claude Code - Greg.xlsx')
 const MIGRATIONS = path('supabase/migrations/')
-const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql', '0008_photos.sql', '0009_purchases_and_expenses.sql', '0010_sale_split.sql', '0011_listing_text.sql', '0012_hunt_signed_links.sql']
+const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql', '0008_photos.sql', '0009_purchases_and_expenses.sql', '0010_sale_split.sql', '0011_listing_text.sql', '0012_hunt_signed_links.sql', '0013_sync_refunded_copies.sql']
 const present = existsSync(THRILLJOY) && existsSync(FUNKO)
 const U1 = '11111111-1111-1111-1111-111111111111'
 
@@ -886,6 +886,83 @@ describe.skipIf(!present)("syncing Greg's two real files, rehearsed on a throwaw
     expect(buildSync(nextThrilljoy, aangAfter, TODAY).summary.nothingNew).toBe(true)
     await db.exec('rollback')
     expect(await one('select code from public.releases where id = $1', [aang.id])).toEqual({ code: aang.code })
+
+    // ================================================================================================
+    // A Chase added by hand to a release that is already in the app from the file ("A figure of this
+    // release that isn't listed here"), typed under ANOTHER name than the file later uses, with one
+    // copy marked as on its way. The next file lists that Chase, and the copy in a bag. Tried both
+    // ways, then undone.
+    // ================================================================================================
+    const solo = thrilljoy.data.releases.find((release) => {
+      const figures = thrilljoy.data.figures.filter((figure) => figure.release_code === release.code)
+      return figures.length === 1 && figures[0].variant === 'Hero'
+    })!
+    const soloHero = thrilljoy.data.figures.find((figure) => figure.release_code === solo.code)!
+    const soloRelease = await one('select id from public.releases where code = $1', [solo.code])
+    const withChase: ImportData = {
+      ...thrilljoy.data,
+      figures: [...thrilljoy.data.figures, { ...soloHero, code: 'F-950', name: 'The Shadow Version', variant: 'Chase', how_to_tell: null, other_names: null }],
+      copies: [...thrilljoy.data.copies, { ...sample, code: 'C-0950', release_code: solo.code, figure_code: 'F-950', cost_cents: null, condition_note: null, flaw: false }],
+    }
+    const typedChase = await insert('figures', { release_id: soloRelease.id, code: await nextCode('AF', 3, 'figures'), name: 'Shadow', variant: 'Chase' })
+    const onItsWay = await insert('copies', {
+      release_id: soloRelease.id, figure_id: typedChase.id, code: await nextCode('AC', 4, 'copies'), bucket: sample.bucket, storage_location_id: null, boxed: sample.boxed, has_sleeve: null, has_coa: null,
+      in_protector: null, flaw: false, condition_note: null, cost_cents: 2100, status: 'incoming', source_note: 'Added in the app',
+    })
+    const chaseBefore = await read()
+    const chaseFound = suggestLinks(withChase, chaseBefore)
+    // Offered, as a guess: the same variant of the very same release, under another name. Before, nothing was offered
+    // at all and the sync silently added a second Chase and a second copy.
+    expect(chaseFound).toEqual({
+      suggestions: [
+        {
+          fileFigureCode: 'F-950',
+          fileLabel: 'The Shadow Version (Chase)',
+          appFigureId: typedChase.id,
+          appLabel: 'Shadow (Chase)',
+          release: null,
+          copies: [{ appCopyId: onItsWay.id, fileCopyCode: 'C-0950' }],
+          fileCopiesToAdd: 0,
+          appCopiesLeft: 0,
+          nameDiffers: { releaseName: solo.name, variant: 'Chase' },
+        },
+      ],
+      ambiguous: [],
+      contested: [],
+    })
+    const chasesOf = async () => n(`select count(*) n from public.figures where release_id = '${soloRelease.id}' and variant = 'Chase'`)
+    const copiesOfChases = async () => n(`select count(*) n from public.copies c join public.figures f on f.id = c.figure_id where f.release_id = '${soloRelease.id}' and f.variant = 'Chase' and c.status in ('in_hand', 'incoming')`)
+    // Left unticked (as the row starts): the file's Chase and its copy are added as more, and his stay as they are.
+    const chasePlain = buildSync(withChase, chaseBefore, TODAY)
+    expect([chasePlain.summary.figures.add, chasePlain.summary.copies.add]).toEqual([1, 1])
+    await db.exec('begin')
+    expect(await send(chasePlain.payload)).toMatchObject({ figures_added: 1, copies_added: 1 })
+    expect([await chasesOf(), await copiesOfChases()]).toEqual([2, 2])
+    expect(await one('select f.name, c.status from public.figures f join public.copies c on c.figure_id = f.id where c.id = $1', [onItsWay.id])).toEqual({ name: 'Shadow', status: 'incoming' })
+    await db.exec('rollback')
+    // Ticked by him: one Chase and one copy. The figure takes the file's ID and name; the copy takes the file's ID,
+    // keeps its cost, is in the bag the file says, and is no longer "on its way".
+    const chaseLinks = linksFor(chaseFound.suggestions)
+    expect(chaseLinks).toEqual({ releases: [], figures: [{ id: typedChase.id, code: 'F-950' }], copies: [{ id: onItsWay.id, code: 'C-0950' }] })
+    const chaseLinkedDb = applyLinks(chaseBefore, chaseLinks)
+    expect(chaseLinkedDb.copies.find((copy) => copy.id === onItsWay.id)).toMatchObject({ code: 'C-0950', status: 'in_hand' })
+    const chaseLinked = buildSync(withChase, chaseLinkedDb, TODAY)
+    expect([chaseLinked.summary.figures.add, chaseLinked.summary.copies.add]).toEqual([0, 0])
+    await db.exec('begin')
+    expect(await sendLinked(chaseLinks, chaseLinked.payload)).toMatchObject({ figures_added: 0, copies_added: 0, releases_added: 0, copies_retired: 0 })
+    expect([await chasesOf(), await copiesOfChases()]).toEqual([1, 1])
+    expect(await one('select code, name, variant, release_id from public.figures where id = $1', [typedChase.id])).toEqual({ code: 'F-950', name: 'The Shadow Version', variant: 'Chase', release_id: soloRelease.id })
+    expect(await one('select c.code, c.status, c.cost_cents, s.name as stored_in from public.copies c left join public.storage_locations s on s.id = c.storage_location_id where c.id = $1', [onItsWay.id])).toEqual({
+      code: 'C-0950',
+      status: 'in_hand',
+      cost_cents: 2100,
+      stored_in: sample.storage,
+    })
+    const chaseAfter = await read()
+    expect(suggestLinks(withChase, chaseAfter)).toEqual({ suggestions: [], ambiguous: [], contested: [] })
+    expect(buildSync(withChase, chaseAfter, TODAY).summary.nothingNew).toBe(true)
+    await db.exec('rollback')
+    expect(await one('select code, status from public.copies where id = $1', [onItsWay.id])).toEqual({ code: onItsWay.code, status: 'incoming' })
 
     await db.exec('reset role')
     await db.close()

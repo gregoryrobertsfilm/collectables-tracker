@@ -4,7 +4,26 @@ import { describe, expect, it, vi } from 'vitest'
 import { EMPTY_DB, type Copy, type Db, type Figure, type Release } from '../data/types'
 import type { CopyDifference, CopyLinkSuggestion, LinkSuggestion, ReturningCopies } from '../lib/import/links'
 import type { ImportCopy, ImportData, ImportFigure, ImportRelease } from '../lib/import/model'
-import { Import, linkedSummary, linkedSync, linkKey, LinksCard, matchedByNameOnly, ReturningList, returningHeading, returningWarning, ReturningWarnings, syncButtonLabel, type SealedOutcome } from './Import'
+import {
+  arrivingText,
+  CHANGED_ELSEWHERE,
+  Import,
+  linkedSummary,
+  linkedSync,
+  linkKey,
+  LinksCard,
+  matchedByNameOnly,
+  NOT_READ_AGAIN,
+  planToSend,
+  ReturningList,
+  returningHeading,
+  returningWarning,
+  ReturningWarnings,
+  samePlan,
+  syncAfterReadingAgain,
+  syncButtonLabel,
+  type SealedOutcome,
+} from './Import'
 
 /**
  * The sync screen's "Looks the same as something you added by hand" card drawn to text (no
@@ -187,6 +206,46 @@ describe('the links card', () => {
     expect(text).toContain('A ticked row is linked: the figure you added takes the file’s ID. Untick a row if they really are two different figures.')
     expect(text).not.toContain('name alone')
     expect(text).not.toContain('has the same name as')
+    expect(text).not.toContain('names differ')
+    expect(text).not.toContain('may be')
+  })
+
+  describe('a Hero or Chase that is the same variant of the same release under another name', () => {
+    // He typed "Penguin" for the Chase of PIX! Batman; the file calls it "The Penguin".
+    const penguin = suggestion({
+      fileFigureCode: 'F-099',
+      fileLabel: 'The Penguin (Chase)',
+      appFigureId: 'fig-penguin',
+      appLabel: 'Penguin (Chase)',
+      release: null,
+      fileCopiesToAdd: 0,
+      nameDiffers: { releaseName: 'PIX! Batman', variant: 'Chase' },
+    })
+
+    it('unticked (as it starts): shows both names, says why it is only a guess and what the sync does without the tick', () => {
+      const { html, text } = card({ suggestions: [suggestion(), penguin], unticked: [linkKey(penguin)], addedOn: { 'fig-penguin': '2026-11-30T12:00:00Z' } })
+      // Not "is the same as": the names differ.
+      expect(text).toContain('The Penguin (Chase) (in the file) may be Penguin (Chase) that you added on 30 Nov 2026')
+      expect(text).not.toContain('The Penguin (Chase) (in the file) is the same as')
+      expect(text).toContain(
+        'Both are the Chase of PIX! Batman, and a release has one of each, but the names differ, so the app cannot tell whether they are the same figure. Not linked unless you tick this: the sync adds the file’s The Penguin (Chase) as a second figure, and the one you added by hand stays as it is. Tick it only if they are the same.',
+      )
+      expect(html.match(/<input type="checkbox"/g)).toHaveLength(2)
+      expect(html.match(/checked=""/g)).toHaveLength(1)
+      expect(text).toContain('1 of 2 ticked.')
+      expect(text).toContain('A row where the two names differ starts unticked: tick it only if it is the same figure. A link cannot be undone after the sync.')
+      expect(text).not.toContain('name alone')
+    })
+
+    it('ticked by him: says the file’s name replaces his, and everything a ticked row says', () => {
+      const { html, text } = card({ suggestions: [penguin] })
+      expect(html).toMatch(/<input type="checkbox"[^>]*checked=""/)
+      expect(text).toContain('The Penguin (Chase) (in the file) may be Penguin (Chase) that you added by hand')
+      expect(text).toContain(
+        `Ticked by you. The names differ: yours becomes the file’s, The Penguin (Chase). It takes the file’s ID, so it is updated instead of added twice. 1 copy you added by hand is matched to the file. ${REPLACES}`,
+      )
+      expect(text).not.toContain('Not linked')
+    })
   })
 
   it('shows names exactly as they are, never as markup', () => {
@@ -858,6 +917,215 @@ describe('what the sync screen works out', () => {
     expect(links).toEqual({ releases: [], figures: [], copies: [] })
     expect(linkedDb).toBe(plainApp)
     expect(plan.summary.figures).toEqual({ add: 1, existing: 1 })
+  })
+})
+
+describe('a Chase added by hand to a release from the file, under another name than the file uses', () => {
+  const TODAY = '2026-11-30'
+  const TJ = 'Thrilljoy PIX!'
+  const tjFigure = (code: string, name: string, variant: string): ImportFigure => ({
+    code, release_code: 'R-011', name, variant, how_to_tell: null, other_names: null, label: null, box_number: null, pop_line: null, product_type: null, special_feature: null, stickers: null, sticker_info: null,
+  })
+  // The file: PIX! Batman with its Hero (already in the app) and, new, its Chase "The Penguin" with one copy.
+  const tjData: ImportData = {
+    ...data,
+    file_name: 'Thrilljoy.xlsx',
+    brands: [{ name: TJ }],
+    releases: [{ brand: TJ, code: 'R-011', name: 'PIX! Batman', license: null, edition_size: null, exclusive: null, barcode: null, box_number: null, url: null, notes: null, standalone: false }],
+    figures: [tjFigure('F-020', 'Batman', 'Hero'), tjFigure('F-099', 'The Penguin', 'Chase')],
+    copies: [{ ...fileCopy('C-0020', 'F-020'), release_code: 'R-011' }, { ...fileCopy('C-0184', 'F-099'), release_code: 'R-011' }],
+  }
+  // The app: the release and its Hero from an earlier file; the Chase added by hand as "Penguin", with one copy.
+  const tjApp: Db = {
+    ...EMPTY_DB,
+    brands: [{ id: 'tj', name: TJ, sort_order: 1 }],
+    releases: [{ ...release('rel-batman', 'R-011', 'PIX! Batman', ''), brand_id: 'tj', box_number: null, standalone: false }],
+    figures: [
+      { ...figure('fig-batman', 'F-020', 'rel-batman', 'Batman', ''), variant: 'Hero', label: null, box_number: null },
+      { ...figure('fig-penguin', 'AF-001', 'rel-batman', 'Penguin', ''), variant: 'Chase', label: null, box_number: null },
+    ],
+    copies: [copy('copy-batman', 'C-0020', 'fig-batman', 'rel-batman'), copy('copy-penguin', 'AC-0001', 'fig-penguin', 'rel-batman')],
+  }
+
+  it('is offered as a row, unticked: nothing is linked by itself, and the plan counts the file’s Chase and copy as new', () => {
+    const worked = linkedSync(tjData, tjApp, new Map(), TODAY)
+    expect(worked.found.suggestions).toHaveLength(1)
+    expect(worked.found.suggestions[0]).toMatchObject({ fileFigureCode: 'F-099', appFigureId: 'fig-penguin', nameDiffers: { releaseName: 'PIX! Batman', variant: 'Chase' } })
+    expect(worked.ticked.size).toBe(0)
+    expect(worked.links).toEqual({ releases: [], figures: [], copies: [] })
+    expect(worked.linkedDb).toBe(tjApp)
+    expect([worked.plan.summary.figures, worked.plan.summary.copies]).toEqual([{ add: 1, existing: 1 }, { add: 1, existing: 1 }])
+    // The card drawn from it: one box, not ticked, with both names.
+    const { html, text } = card({ suggestions: worked.found.suggestions, unticked: worked.found.suggestions.map(linkKey).filter((key) => !worked.ticked.has(key)) })
+    expect(html.match(/<input type="checkbox"/g)).toHaveLength(1)
+    expect(html).not.toContain('checked=""')
+    expect(text).toContain('The Penguin (Chase) (in the file) may be Penguin (Chase) that you added by hand')
+  })
+
+  it('is linked once he ticks it: the figure and its copy take the file’s IDs and nothing is added; unticking takes the link away', () => {
+    const key = linkKey(linkedSync(tjData, tjApp, new Map(), TODAY).found.suggestions[0])
+    const ticked = linkedSync(tjData, tjApp, new Map([[key, true]]), TODAY)
+    expect([...ticked.ticked]).toEqual([key])
+    expect(ticked.links).toEqual({ releases: [], figures: [{ id: 'fig-penguin', code: 'F-099' }], copies: [{ id: 'copy-penguin', code: 'C-0184' }] })
+    expect([ticked.plan.summary.figures, ticked.plan.summary.copies]).toEqual([{ add: 0, existing: 2 }, { add: 0, existing: 2 }])
+    const again = linkedSync(tjData, tjApp, new Map([[key, false]]), TODAY)
+    expect(again.links).toEqual({ releases: [], figures: [], copies: [] })
+  })
+})
+
+describe('the data is read again just before a sync is sent', () => {
+  const TODAY = '2026-11-30'
+  const work = (choices: ReadonlyMap<string, boolean> = new Map()) => (db: Db) => linkedSync(data, db, choices, TODAY)
+  // The computer's memory: King George and Aaron Burr both came from the file, one copy each. The file lists a new
+  // copy of Aaron Burr, FKC-0003.
+  const stale: Db = {
+    ...app,
+    releases: [app.releases[0], release('rel-burr', 'FK-002', 'Aaron Burr #02', '02')],
+    figures: [app.figures[0], figure('fig-burr', 'FK-002', 'rel-burr', 'Aaron Burr', '02')],
+    copies: [app.copies[0], copy('copy-burr-file', 'FKC-0002', 'fig-burr', 'rel-burr')],
+  }
+
+  it('a copy added by hand on his other device since the list was made: nothing is sent, and the next list links it', async () => {
+    // On the phone he has just added that very copy by hand (AC-0001). The computer has not heard of it.
+    const fresh: Db = { ...stale, copies: [...stale.copies, copy('copy-burr', 'AC-0001', 'fig-burr', 'rel-burr')] }
+    const shown = work()(stale)
+    expect(shown.copyRows).toEqual([])
+    expect(shown.plan.summary.copies).toEqual({ add: 1, existing: 2 })
+    // Sent as it stood, the sync would add FKC-0003 next to AC-0001: three copies where he owns two, for good.
+    let reads = 0
+    const readAgain = async () => {
+      reads += 1
+      return fresh
+    }
+    expect(await planToSend(shown, readAgain, work())).toEqual({ ok: false, message: CHANGED_ELSEWHERE })
+    expect(reads).toBe(1)
+    expect(CHANGED_ELSEWHERE).toContain('nothing was changed')
+    // The screen now draws from the data just read: the row is there, ticked, and 0 copies are to be added.
+    const now = work()(fresh)
+    expect(samePlan(shown, now)).toBe(false)
+    expect(now.copyRows.map((row) => row.key)).toEqual(['copies:FK-002'])
+    expect(now.plan.summary.copies).toEqual({ add: 0, existing: 3 })
+    // His next tap reads again, finds the same list, and sends it with the link.
+    const sent = await planToSend(now, readAgain, work())
+    expect(sent).toEqual({ ok: true, links: { releases: [], figures: [], copies: [{ id: 'copy-burr', code: 'FKC-0003' }] }, payload: now.plan.payload })
+    expect(reads).toBe(2)
+  })
+
+  it('a Pop added by hand that was corrected on his other device: the link that no longer holds is not sent', async () => {
+    // He added "Stitch #12" by hand. The file has a new Stitch #12 (FK-003): a ticked row, an exact match.
+    const stitch = filePop('FK-003', 'Stitch', '12')
+    const stitchData: ImportData = { ...data, releases: [...data.releases, stitch.release], figures: [...data.figures, stitch.figure], copies: [...data.copies.slice(0, 2), fileCopy('FKC-0004', 'FK-003')] }
+    const workStitch = (db: Db) => linkedSync(stitchData, db, new Map(), TODAY)
+    const hand = (box: string): Db => ({
+      ...stale,
+      releases: [...stale.releases, release('rel-stitch', 'AR-002', `Stitch #${box}`, box)],
+      figures: [...stale.figures, figure('fig-stitch', 'AF-002', 'rel-stitch', 'Stitch', box)],
+      copies: [...stale.copies, copy('copy-stitch', 'AC-0002', 'fig-stitch', 'rel-stitch')],
+    })
+    const shown = workStitch(hand('12'))
+    expect(shown.links.figures).toEqual([{ id: 'fig-stitch', code: 'FK-003' }])
+    // Meanwhile, on the phone, he corrected the box number: his is #1045, a different Pop. Linked from the old list,
+    // his #1045 would be renamed and overwritten as the file's #12, and the database could not tell.
+    const fresh = hand('1045')
+    expect(await planToSend(shown, async () => fresh, workStitch)).toEqual({ ok: false, message: CHANGED_ELSEWHERE })
+    const now = workStitch(fresh)
+    expect(now.found.suggestions).toEqual([])
+    expect(now.links).toEqual({ releases: [], figures: [], copies: [] })
+  })
+
+  it('a copy whose owner was changed on his other device no longer counts as a sure match', async () => {
+    const mine: Db = { ...stale, copies: [...stale.copies, copy('copy-burr', 'AC-0001', 'fig-burr', 'rel-burr')] }
+    const shown = work()(mine)
+    expect([...shown.ticked]).toEqual(['copies:FK-002'])
+    // On the phone it was moved to Kaitlyn's collection; the file's new copy is Greg's.
+    const fresh: Db = { ...mine, copies: mine.copies.map((row) => (row.id === 'copy-burr' ? { ...row, bucket: 'kaitlyn' } : row)) }
+    expect(await planToSend(shown, async () => fresh, work())).toEqual({ ok: false, message: CHANGED_ELSEWHERE })
+    expect(work()(fresh).ticked.size).toBe(0)
+  })
+
+  it('when nothing that matters changed, it sends exactly what was on screen, worked out from the data just read', async () => {
+    const mine: Db = { ...stale, copies: [...stale.copies, copy('copy-burr', 'AC-0001', 'fig-burr', 'rel-burr')] }
+    const shown = work()(mine)
+    // Read again: the same records as new objects, and a change that has nothing to do with a sync (a target price).
+    const fresh: Db = { ...structuredClone(mine), figures: mine.figures.map((row) => ({ ...row, target_price_cents: 4200 })) }
+    expect(samePlan(shown, work()(fresh))).toBe(true)
+    expect(await planToSend(shown, async () => fresh, work())).toEqual({ ok: true, links: shown.links, payload: shown.plan.payload })
+    // His own ticks are part of what he was looking at.
+    const unticked = new Map([['copies:FK-002', false]])
+    expect(samePlan(shown, work(unticked)(mine))).toBe(false)
+    expect(await planToSend(work(unticked)(mine), async () => fresh, work(unticked))).toMatchObject({ ok: true, links: { releases: [], figures: [], copies: [] } })
+  })
+
+  it('a list made just before midnight is the same list after it, and the sync carries the new day', async () => {
+    const shown = linkedSync(data, stale, new Map(), '2026-11-30')
+    const sent = await planToSend(shown, async () => stale, (db) => linkedSync(data, db, new Map(), '2026-12-01'))
+    expect(sent.ok).toBe(true)
+    if (sent.ok) expect(sent.payload.ended_on).toBe('2026-12-01')
+  })
+
+  it('“Sync now” sends nothing at all when the list has changed or the data cannot be read, and otherwise sends the fresh list once', async () => {
+    const fresh: Db = { ...stale, copies: [...stale.copies, copy('copy-burr', 'AC-0001', 'fig-burr', 'rel-burr')] }
+    const sent: Array<{ payload: unknown; links: unknown }> = []
+    const actions = (read: () => Promise<Db>) => ({
+      readAgain: read,
+      syncFromFile: async (payload: unknown, links?: unknown) => {
+        sent.push({ payload, links })
+        return { copies_added: 0 }
+      },
+    })
+    // The list was made before the phone added the copy: refused, nothing sent.
+    expect(await syncAfterReadingAgain(work()(stale), actions(async () => fresh), work())).toEqual({ ok: false, message: CHANGED_ELSEWHERE })
+    // The read fails: refused, nothing sent.
+    expect(await syncAfterReadingAgain(work()(stale), actions(async () => { throw new Error('offline') }), work())).toEqual({ ok: false, message: NOT_READ_AGAIN })
+    expect(sent).toEqual([])
+    // The list he is looking at is the latest: sent once, with the link, and the count of what was linked.
+    const now = work()(fresh)
+    expect(await syncAfterReadingAgain(now, actions(async () => fresh), work())).toEqual({ ok: true, counts: { copies_added: 0 }, linked: { figures: 0, copies: 1 } })
+    expect(sent).toEqual([{ payload: now.plan.payload, links: { releases: [], figures: [], copies: [{ id: 'copy-burr', code: 'FKC-0003' }] } }])
+    // With nothing to link it is the plain sync: no links are handed over at all.
+    sent.length = 0
+    const plainNow = work()(stale)
+    expect(await syncAfterReadingAgain(plainNow, actions(async () => stale), work())).toMatchObject({ ok: true, linked: { figures: 0, copies: 0 } })
+    expect(sent).toEqual([{ payload: plainNow.plan.payload, links: undefined }])
+  })
+
+  it('when the data cannot be read again, nothing is worked out and nothing is sent', async () => {
+    let worked = 0
+    const answer = await planToSend(work()(stale), async () => { throw new Error('offline') }, (db) => {
+      worked += 1
+      return work()(db)
+    })
+    expect(answer).toEqual({ ok: false, message: NOT_READ_AGAIN })
+    expect(worked).toBe(0)
+    expect(NOT_READ_AGAIN).toContain('nothing was changed')
+  })
+})
+
+describe('a copy marked as on its way that is linked', () => {
+  const TODAY = '2026-11-30'
+  // Aaron Burr came from the file with one copy; he ordered a second, added it by hand as on its way, and it is now in the file.
+  const waiting: Db = {
+    ...app,
+    releases: [app.releases[0], release('rel-burr', 'FK-002', 'Aaron Burr #02', '02')],
+    figures: [app.figures[0], figure('fig-burr', 'FK-002', 'rel-burr', 'Aaron Burr', '02')],
+    copies: [app.copies[0], copy('copy-burr-file', 'FKC-0002', 'fig-burr', 'rel-burr'), { ...copy('copy-burr', 'AC-0001', 'fig-burr', 'rel-burr'), status: 'incoming' }],
+  }
+
+  it('is counted, shown as in hand in the numbers, and the plan says so in plain words', () => {
+    const worked = linkedSync(data, waiting, new Map(), TODAY)
+    expect(worked.links.copies).toEqual([{ id: 'copy-burr', code: 'FKC-0003' }])
+    expect(worked.arriving).toBe(1)
+    expect(worked.linkedDb.copies.find((row) => row.id === 'copy-burr')).toMatchObject({ code: 'FKC-0003', status: 'in_hand' })
+    expect(arrivingText(1)).toBe('1 copy you are linking is marked as on its way. The file lists it, so it will be marked as in hand.')
+    expect(arrivingText(2)).toBe('2 copies you are linking are marked as on their way. The file lists them, so they will be marked as in hand.')
+  })
+
+  it('unticked, it is not linked and stays on its way; a linked copy that is in hand is not counted', () => {
+    const unticked = linkedSync(data, waiting, new Map([['copies:FK-002', false]]), TODAY)
+    expect(unticked.arriving).toBe(0)
+    expect(unticked.linkedDb).toBe(waiting)
+    const inHand: Db = { ...waiting, copies: waiting.copies.map((row) => ({ ...row, status: 'in_hand' })) }
+    expect(linkedSync(data, inHand, new Map(), TODAY).arriving).toBe(0)
   })
 })
 

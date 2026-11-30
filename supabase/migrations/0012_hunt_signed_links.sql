@@ -115,10 +115,14 @@ create policy copy_signatures_owner_only on public.copy_signatures for all to au
 --
 -- payload: exactly what sync_file takes. It is handed on unchanged.
 --
--- Only the ID changes here. Everything that hangs off a record (its copies, listings,
--- sales, pictures, saved text, purchase, signature, hunt list entry) points at the record
--- itself and is not touched. What the file then overwrites, and what it keeps (a cost
--- typed in the app, for one), is the sync's own rule.
+-- Only the ID changes here, with one exception: a linked copy that was marked "on its
+-- way" becomes "in hand". A data file lists what he holds, each copy in a storage place,
+-- so a copy of his that the file lists has arrived; the sync itself keeps whatever status
+-- a copy has in the app, and would leave it "on its way" in the bag for good. (A copy the
+-- file adds as new starts "in hand" too.) Everything that hangs off a record (its copies,
+-- listings, sales, pictures, saved text, purchase, signature, hunt list entry) points at
+-- the record itself and is not touched. What the file then overwrites, and what it keeps
+-- (a cost typed in the app, for one), is the sync's own rule.
 --
 -- Returns what sync_file returns: the counts.
 -- ---------------------------------------------------------------------------------------
@@ -304,7 +308,9 @@ begin
       v_done := v_done + got;
 
       update public.copies c
-      set code = x.code
+      set code = x.code,
+          -- The file lists what he holds: a linked copy that was "on its way" has arrived.
+          status = case when c.status = 'incoming' then 'in_hand' else c.status end
       from jsonb_to_recordset(v_list) as x(kind text, id uuid, code text)
       where x.kind = 'copies' and c.id = x.id and c.owner_id = uid;
       get diagnostics got = row_count;

@@ -210,3 +210,38 @@ describe('a copy an earlier sync took out of stock that the file lists again', (
     expect(buildSync(data, withCopy({ status: 'sold' }, { saleCopies: [{ sale_id: 'sale-1', copy_id: 'C-0001' }] }), '2026-11-30').summary).toMatchObject({ returning: [], nothingNew: true })
   })
 })
+
+describe('a copy that was sold in the app and then refunded', () => {
+  // A refund puts the copy back in stock and keeps the sale, marked refunded: the copy still has its row on that sale.
+  const sale = (id: string, status: Db['sales'][number]['status']) => ({ id, status }) as Db['sales'][number]
+  const refunded: Partial<Db> = { sales: [sale('sale-1', 'refunded')], saleCopies: [{ sale_id: 'sale-1', copy_id: 'C-0002' }] }
+  const stands: Partial<Db> = { sales: [sale('sale-1', 'complete')], saleCopies: [{ sale_id: 'sale-1', copy_id: 'C-0002' }] }
+  // The file lists C-0001 only; the app also holds C-0002.
+  const data = file(['Shelf'])
+  const withSecond = (over: Partial<Copy>, more: Partial<Db>): Db => ({ ...app([['s1', 'Shelf']]), copies: [appCopy('C-0001', 's1'), { ...appCopy('C-0002', 's1'), ...over }], ...more })
+
+  it('leaves stock like any other copy when it has left the file: the plan lists it, as the database carries it out', () => {
+    const { summary, payload } = buildSync(data, withSecond({ status: 'in_hand' }, refunded), '2026-11-30')
+    expect(summary.retiring).toEqual(['C-0002 Sealed blind box, Shelf'])
+    expect(payload.retire_copy_codes).toEqual(['C-0002'])
+    expect(summary.nothingNew).toBe(false)
+  })
+
+  it('is never listed as leaving while it is on a sale that still stands (the database never touches such a copy)', () => {
+    const { summary, payload } = buildSync(data, withSecond({ status: 'in_hand' }, stands), '2026-11-30')
+    expect(summary.retiring).toEqual([])
+    expect(payload.retire_copy_codes).toEqual([])
+    // Refunded once and sold again: the second sale stands.
+    const twice: Partial<Db> = { sales: [sale('sale-1', 'refunded'), sale('sale-2', 'to_ship')], saleCopies: [{ sale_id: 'sale-1', copy_id: 'C-0002' }, { sale_id: 'sale-2', copy_id: 'C-0002' }] }
+    expect(buildSync(data, withSecond({ status: 'in_hand' }, twice), '2026-11-30').payload.retire_copy_codes).toEqual([])
+  })
+
+  it('comes back into stock when a later file lists it again, once a sync has taken it out', () => {
+    const both = file(['Shelf', 'Shelf'])
+    const { summary } = buildSync(both, withSecond({ status: 'sold' }, refunded), '2026-11-30')
+    expect(summary.returning).toEqual(['C-0002 Sealed blind box, Shelf'])
+    expect(summary.nothingNew).toBe(false)
+    // Sold through a sale that stands: history, left exactly as it is.
+    expect(buildSync(both, withSecond({ status: 'sold' }, stands), '2026-11-30').summary).toMatchObject({ returning: [], nothingNew: true })
+  })
+})

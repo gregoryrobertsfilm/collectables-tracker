@@ -29,7 +29,7 @@ export function tidyBox(box: string | null | undefined): string | null {
 }
 
 /** True when the name already says the variant in brackets: "Mickey Mouse (Die-Cast Chase)" says Chase, "Chase Elliott" does not. */
-function namesVariant(title: string, variant: string): boolean {
+export function namesVariant(title: string, variant: string): boolean {
   const wanted = variant.toLowerCase()
   return [...title.matchAll(/\(([^()]*)\)/g)].some((group) => group[1].toLowerCase().includes(wanted))
 }
@@ -80,12 +80,20 @@ export function labelStem(label: string): string {
 // ---------------------------------------------------------------------------------------
 
 /**
- * True when every release of this brand is a figure on its own (Funko Pop), so the new
- * form should start on "A figure on its own". False for a brand with no releases yet.
+ * True when most releases of this brand are figures on their own (Funko Pop), so the new
+ * form should start on "A figure on its own". False for a brand with no releases yet, and
+ * for an even split.
+ *
+ * "Most", not "every": one release saved the other way by mistake (a Pop added on the Hero
+ * and Chase form, which the app allowed before Pops had a form of their own, and a release
+ * can never be removed) must not turn a brand of 361 Pops into a Hero and Chase brand. That
+ * would send the next Pop he adds to another brand, where it could never be matched to his
+ * Funko file.
  */
 export function brandIsStandalone(db: Pick<Db, 'releases'>, brandId: string): boolean {
   const releases = db.releases.filter((release) => release.brand_id === brandId)
-  return releases.length > 0 && releases.every((release) => release.standalone)
+  const alone = releases.filter((release) => release.standalone).length
+  return alone > releases.length - alone
 }
 
 /** The boxes that offer the values already used in his data. */
@@ -180,6 +188,65 @@ export function findSamePop(
     }
   }
   return best
+}
+
+/**
+ * A figure of this brand with the same NAME, whatever its box number, or null. For the Add
+ * form when the box number was left blank: `findSamePop` then only finds a Pop that has no
+ * box number either, so "Aaron Burr" with the box left blank would be added next to "Aaron
+ * Burr #02" without a word, and a twin made that way can never be linked to the file later
+ * (the file's ID is already on the first one).
+ *
+ * "The same name" as in `findSamePop`: the figure's own name, or the name on its label.
+ * When several fit (he has five Pops called "Art the Clown"), the closest is returned: first
+ * one that is a Chase when this one is (and not when it is not); among those, the label
+ * this form would save, then a label match, then the bare name; then the lowest ID.
+ */
+export function findPopByName(db: Pick<Db, 'releases' | 'figures'>, brandId: string, name: string, variant?: string | null): Figure | null {
+  const typed = nameKey(name)
+  if (typed === '') return null
+  const saved = nameKey(popLabel(name, null, variant))
+  const chase = (text: string | null | undefined) => (text ?? '').trim().toLowerCase() === 'chase'
+  const releaseById = new Map(db.releases.map((release) => [release.id, release]))
+  const byId = (a: string | null, b: string | null) => (a ?? '').localeCompare(b ?? '', 'en', { numeric: true })
+  let best: Figure | null = null
+  let bestRank = 0
+  for (const figure of db.figures) {
+    const release = releaseById.get(figure.release_id)
+    if (!release || release.brand_id !== brandId) continue
+    const hasBox = boxKey(figure.box_number ?? release.box_number) !== ''
+    const shown = figure.label === null ? null : hasBox ? labelStem(figure.label) : nameKey(figure.label)
+    const match = shown !== null && saved === shown ? 3 : shown !== null && typed === shown ? 2 : typed === nameKey(figure.name) ? 1 : 0
+    if (match === 0) continue
+    // The same Chase / not-a-Chase answer counts for more than how the name matched.
+    const rank = match + (chase(figure.variant) === chase(variant) ? 10 : 0)
+    if (rank > bestRank || (rank === bestRank && best !== null && byId(figure.code, best.code) < 0)) {
+      best = figure
+      bestRank = rank
+    }
+  }
+  return best
+}
+
+/**
+ * What the Add form warns about before a Pop is added: the Pop already in the app that this
+ * one may be, or null. First the same name AND box number (`findSamePop`); failing that,
+ * and only when the box number was left blank, the same name with whatever box number
+ * (`findPopByName`), marked `nameOnly` so the form can word it more softly. The first tap
+ * of "Add this figure" shows the warning and saves nothing; the second adds it anyway.
+ */
+export function popAlreadyHere(
+  db: Pick<Db, 'releases' | 'figures'>,
+  brandId: string,
+  name: string,
+  box: string | null | undefined,
+  variant?: string | null,
+): { figure: Figure; nameOnly: boolean } | null {
+  const same = findSamePop(db, brandId, name, box, variant)
+  if (same) return { figure: same, nameOnly: false }
+  if (tidyBox(box) !== null) return null
+  const named = findPopByName(db, brandId, name, variant)
+  return named ? { figure: named, nameOnly: true } : null
 }
 
 // ---------------------------------------------------------------------------------------
