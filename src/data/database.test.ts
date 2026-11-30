@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest'
  * touched. Add to this whenever a migration adds a function.
  */
 const MIGRATIONS = fileURLToPath(new URL('../../supabase/migrations/', import.meta.url))
-const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql', '0008_photos.sql', '0009_purchases_and_expenses.sql']
+const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql', '0008_photos.sql', '0009_purchases_and_expenses.sql', '0010_sale_split.sql']
 const U1 = '11111111-1111-1111-1111-111111111111'
 const U2 = '22222222-2222-2222-2222-222222222222'
 
@@ -571,6 +571,88 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     ok('purchase tables are locked', locks9.length === 3 && locks9.every((r) => r.rls === true && r.policies === 1 && r.anon_read === false && r.auth_truncate === false), JSON.stringify(locks9))
     const acl9 = await q(`select p.proname, has_function_privilege('anon', p.oid, 'execute') anon, has_function_privilege('authenticated', p.oid, 'execute') auth, p.prosecdef from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('save_purchase','delete_purchase')`)
     ok('purchase function grants', acl9.length === 2 && acl9.every((r) => r.anon === false && r.auth === true && r.prosecdef === false), JSON.stringify(acl9))
+
+    // ===================================================================================
+    // A sale's price split across its copies by hand (0010)
+    // ===================================================================================
+    await as(U1)
+    const split = async (sid: string, shares: unknown) => q('select public.set_sale_split($1, $2::jsonb)', [sid, JSON.stringify(shares)])
+    const sellSplit = async (payload: Row, shares: unknown): Promise<string> =>
+      (await q('select public.record_sale_split($1::jsonb, $2::jsonb) as id', [JSON.stringify(payload), JSON.stringify(shares)]))[0].id
+    const shareOf = async (sid: string, cid: string): Promise<number | null> => (await q('select price_cents from public.sale_copies where sale_id = $1 and copy_id = $2', [sid, cid]))[0].price_cents
+    ok('copies sold before this change have no share (an even split)', (await q('select count(*)::int n from public.sale_copies where price_cents is not null'))[0].n === 0 && (await q('select count(*)::int n from public.sale_copies'))[0].n > 0)
+    const salesBefore = (await q('select count(*)::int n from public.sales'))[0].n
+    const z1 = await copy(fig), z2 = await copy(fig), z3 = await copy(fig)
+    const SB = '10000000-0000-4000-8000-0000000000b1'
+    const bundle = { new_id: SB, code: 'AS-050', platform_id: ebay, listing_id: null, sold_on: '2026-11-30', today: '2026-11-30', sale_price_cents: 5000, status: 'to_ship', copy_ids: [z1, z2], take_down_listing_ids: [] }
+    await raises('a split that does not add up refuses the whole sale', () => sellSplit(bundle, [{ copy_id: z1, price_cents: 3000 }, { copy_id: z2, price_cents: 1000 }]), /add up to the sale price/)
+    ok('the refused sale left nothing behind', (await q('select count(*)::int n from public.sales'))[0].n === salesBefore && (await copyStatus(z1)) === 'in_hand' && (await copyStatus(z2)) === 'in_hand')
+    await raises('the split must be a list', () => sellSplit(bundle, null), /expected shape/)
+    ok('the refused sale left nothing behind (again)', (await q('select count(*)::int n from public.sales'))[0].n === salesBefore)
+    ok('a sale is recorded with its split in one step', (await sellSplit(bundle, [{ copy_id: z1, price_cents: 3500 }, { copy_id: z2, price_cents: 1500 }])) === SB)
+    ok('each copy has its share, and is sold', (await shareOf(SB, z1)) === 3500 && (await shareOf(SB, z2)) === 1500 && (await copyStatus(z1)) === 'sold' && (await copyStatus(z2)) === 'sold')
+    ok('a retry changes the price and the split together, with no second sale', (await sellSplit({ ...bundle, sale_price_cents: 6000 }, [{ copy_id: z2, price_cents: 2000 }, { copy_id: z1, price_cents: 4000 }])) === SB
+      && (await sale(SB)).sale_price_cents === 6000 && (await shareOf(SB, z1)) === 4000 && (await shareOf(SB, z2)) === 2000 && (await q('select count(*)::int n from public.sales'))[0].n === salesBefore + 1)
+
+    // Changing the split of a saved sale.
+    await split(SB, [{ copy_id: z1, price_cents: 6000 }, { copy_id: z2, price_cents: 0 }])
+    ok('a share of zero is allowed (a freebie in the bundle)', (await shareOf(SB, z1)) === 6000 && (await shareOf(SB, z2)) === 0)
+    await raises('the shares must add up to the price', () => split(SB, [{ copy_id: z1, price_cents: 6000 }, { copy_id: z2, price_cents: 1 }]), /add up to the sale price/)
+    await raises('every copy needs a share', () => split(SB, [{ copy_id: z1, price_cents: 6000 }]), /each figure on this sale/)
+    await raises('a copy cannot be named twice', () => split(SB, [{ copy_id: z1, price_cents: 3000 }, { copy_id: z1, price_cents: 3000 }]), /each figure on this sale/)
+    await raises('a copy that is not on the sale is refused', () => split(SB, [{ copy_id: z1, price_cents: 3000 }, { copy_id: z3, price_cents: 3000 }]), /each figure on this sale/)
+    await raises('an extra copy is refused', () => split(SB, [{ copy_id: z1, price_cents: 3000 }, { copy_id: z2, price_cents: 3000 }, { copy_id: z3, price_cents: 0 }]), /each figure on this sale/)
+    await raises('a negative share is refused', () => split(SB, [{ copy_id: z1, price_cents: 7000 }, { copy_id: z2, price_cents: -1000 }]), /whole number of cents/)
+    await raises('a share with a fraction is refused', () => split(SB, [{ copy_id: z1, price_cents: 5999.5 }, { copy_id: z2, price_cents: 0.5 }]), /whole number of cents/)
+    await raises('a share typed as text is refused', () => split(SB, [{ copy_id: z1, price_cents: '6000' }, { copy_id: z2, price_cents: 0 }]), /whole number of cents/)
+    await raises('a share with no amount is refused', () => split(SB, [{ copy_id: z1 }, { copy_id: z2, price_cents: 6000 }]), /whole number of cents/)
+    await raises('a split that is not a list is refused', () => split(SB, { copy_id: z1 }), /expected shape/)
+    await raises('a split for a sale that does not exist is refused', () => split('10000000-0000-4000-8000-0000000000b9', []), /no longer exists/)
+    await raises('the column itself refuses a negative share', () => q('update public.sale_copies set price_cents = -1 where sale_id = $1', [SB]), /check/)
+    ok('the refused changes left the split as it was', (await shareOf(SB, z1)) === 6000 && (await shareOf(SB, z2)) === 0)
+
+    // A later change of price leaves the shares (the app reads them as proportions).
+    await change({ id: SB, sale_price_cents: 3000 })
+    ok('changing the price keeps the stored shares', (await shareOf(SB, z1)) === 6000 && (await shareOf(SB, z2)) === 0 && (await sale(SB)).sale_price_cents === 3000)
+    await split(SB, [{ copy_id: z1, price_cents: 2000 }, { copy_id: z2, price_cents: 1000 }])
+    ok('a new split follows the new price', (await shareOf(SB, z1)) === 2000 && (await shareOf(SB, z2)) === 1000)
+    await split(SB, [])
+    ok('an empty list goes back to an even split', (await shareOf(SB, z1)) === null && (await shareOf(SB, z2)) === null)
+    await split(SB, [{ copy_id: z1, price_cents: 2500 }, { copy_id: z2, price_cents: 500 }])
+
+    // A save whose answer was lost, tried again after he went back to an even split: the first try's split is cleared.
+    const SR = '10000000-0000-4000-8000-0000000000b4'
+    const z4 = await copy(fig), z5 = await copy(fig)
+    const retried = { ...bundle, new_id: SR, code: 'AS-052', sale_price_cents: 2000, copy_ids: [z4, z5] }
+    await sellSplit(retried, [{ copy_id: z4, price_cents: 1200 }, { copy_id: z5, price_cents: 800 }])
+    ok('first try stored its split', (await shareOf(SR, z4)) === 1200 && (await shareOf(SR, z5)) === 800)
+    const salesNow = (await q('select count(*)::int n from public.sales'))[0].n
+    ok('the retry with an even split returns the same sale', (await sellSplit({ ...retried, sale_price_cents: 2500 }, [])) === SR)
+    ok('the retry cleared the split, kept the new price, and made no second sale', (await shareOf(SR, z4)) === null && (await shareOf(SR, z5)) === null && (await sale(SR)).sale_price_cents === 2500 && (await q('select count(*)::int n from public.sales'))[0].n === salesNow)
+    // A brand-new bundle saved with an even split stores nothing.
+    const SE = '10000000-0000-4000-8000-0000000000b5'
+    const z6 = await copy(fig), z7 = await copy(fig)
+    ok('a new bundle with an even split is recorded', (await sellSplit({ ...bundle, new_id: SE, code: 'AS-053', copy_ids: [z6, z7] }, [])) === SE)
+    ok('and has no shares', (await shareOf(SE, z6)) === null && (await shareOf(SE, z7)) === null && (await copyStatus(z6)) === 'sold')
+
+    // A plain sale still works exactly as before, and has no shares.
+    const SP = '10000000-0000-4000-8000-0000000000b2'
+    await sell({ ...bundle, new_id: SP, code: 'AS-051', sale_price_cents: 1000, copy_ids: [z3] })
+    ok('a sale recorded the old way has no share', (await shareOf(SP, z3)) === null)
+
+    await as(U2)
+    await raises('another user cannot split my sale', () => split(SB, []), /no longer exists/)
+    await raises('another user cannot record a sale of my copies with a split', () => sellSplit({ ...bundle, new_id: '10000000-0000-4000-8000-0000000000b3', copy_ids: [z1] }, [{ copy_id: z1, price_cents: 5000 }]), /no longer in stock|no longer exists/)
+    await as('', 'anon')
+    await raises('anon cannot use set_sale_split', () => q(`select public.set_sale_split('${SB}', '[]'::jsonb)`), /permission denied/)
+    await raises('anon cannot use record_sale_split', () => q(`select public.record_sale_split('{}'::jsonb, '[]'::jsonb)`), /permission denied/)
+    await as(U1)
+    ok('my split is as I left it', (await shareOf(SB, z1)) === 2500 && (await shareOf(SB, z2)) === 500)
+    await db.exec('reset role')
+    const acl10 = await q(`select p.proname, has_function_privilege('anon', p.oid, 'execute') anon, has_function_privilege('authenticated', p.oid, 'execute') auth, p.prosecdef from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('set_sale_split','record_sale_split')`)
+    ok('split function grants', acl10.length === 2 && acl10.every((r) => r.anon === false && r.auth === true && r.prosecdef === false), JSON.stringify(acl10))
+    ok('sold copies still cannot be deleted by the signed-in role', (await q(`select has_table_privilege('authenticated', 'public.sale_copies', 'delete') as d`))[0].d === false)
+    ok('the migration is recorded', (await q(`select count(*)::int n from public.schema_migrations where version = '0010_sale_split'`))[0].n === 1)
 
     expect(failures).toEqual([])
     await db.close()

@@ -4,6 +4,7 @@ import { Chip } from '../components/catalogue-ui'
 import { SelectBox, TextBox } from '../components/forms'
 import { IconChevronLeft, IconChevronRight } from '../components/icons'
 import { FigurePhoto, PhotoStack, PhotoTile } from '../components/Photo'
+import { SaleSplitCard } from '../components/SaleSplit'
 import { Button, Card, inputClass, Notice, StickyBar } from '../components/ui'
 import { useData, type SaleFields, type SalePatch } from '../data/store'
 import type { Copy, SaleStatus } from '../data/types'
@@ -11,6 +12,7 @@ import { changedFields, dateProblem, moneyText, readMoney } from '../lib/form-va
 import { entryLabel, type Catalogue } from '../lib/catalogue/build'
 import { listingName } from '../lib/listings/check'
 import { formatCents, saleNet, saleProfit } from '../lib/money'
+import { inSplitOrder, splitChange, splitView, storedShares, typedFromStored, type TypedShares } from '../lib/sales/split'
 import { costGapText, saleRows, type SaleRow } from '../lib/sales/summary'
 import { SALE_STATUS_LABEL } from './Sales'
 
@@ -73,7 +75,7 @@ function Form({ row }: { row: SaleRow }) {
   const back = (location.state as { back?: string } | null)?.back ?? '/sales'
   const s = row.sale
   // The sale as this screen first showed it: only what differs from this is saved.
-  const [original] = useState(() => fieldsOf(row))
+  const [original, setOriginal] = useState(() => fieldsOf(row))
   const refunded = s.status === 'refunded'
   const platforms = [...db.platforms].sort((a, b) => a.sort_order - b.sort_order)
 
@@ -91,6 +93,19 @@ function Form({ row }: { row: SaleRow }) {
   const [busy, setBusy] = useState<'save' | 'refund' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [confirmRefund, setConfirmRefund] = useState(false)
+
+  // Two or more copies sold together: each one's share of the price. Taken once, when the
+  // screen opens, like the other fields: only a split he touches here is saved.
+  const soldCopies = useMemo(() => inSplitOrder(row.copies), [row.copies])
+  const [storedSplit] = useState(() => storedShares(db.saleCopies.filter((item) => item.sale_id === s.id)))
+  const [typedShares, setTypedShares] = useState<TypedShares>(() => typedFromStored(s.sale_price_cents, inSplitOrder(row.copies).map((copy) => copy.id), storedSplit))
+  const [splitTouched, setSplitTouched] = useState(false)
+  // True after a split was sent and no clear answer came back: it may or may not be stored, so the
+  // next save sends what the screen shows instead of comparing with the split as the screen opened.
+  const [splitUnsure, setSplitUnsure] = useState(false)
+  // A sale with a stored split opens with its amount boxes showing, and they stay while he retypes them.
+  const [splitOpen, setSplitOpen] = useState(storedSplit !== null)
+  const splitting = soldCopies.length >= 2 && !refunded
 
   const reads = {
     price: readMoney(price, 'Sale price'),
@@ -111,6 +126,7 @@ function Form({ row }: { row: SaleRow }) {
           net,
           row.copies.map((copy) => copy.cost_cents),
         )
+  const split = splitView(reads.price.ok ? reads.price.cents : null, soldCopies.map((copy) => copy.id), typedShares)
   const listing = s.listing_id ? catalogue.listings.find((view) => view.listing.id === s.listing_id) : undefined
   const tasks = db.tasks.filter((task) => task.sale_id === s.id && task.done_at === null)
   const changedElsewhere = busy === null && Object.keys(changedFields(original, fieldsOf(row))).length > 0
@@ -159,14 +175,38 @@ function Form({ row }: { row: SaleRow }) {
     setError(null)
     const patch = build(nextStatus)
     if (!patch) return
+    // A split typed by hand must add up to the sale price as it now stands on this screen.
+    if (splitting && split.custom && (split.problem || !split.shares)) return setError(split.problem ?? 'Check the amounts under “How the price is split”.')
+    const newSplit = !splitting ? null : splitUnsure ? (split.custom ? split.shares : []) : splitChange(split, storedSplit, splitTouched)
     setBusy('save')
     try {
       await actions.updateSale(s.id, patch)
-      navigate(back)
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'The sale could not be saved.')
       setBusy(null)
+      return
     }
+    if (newSplit) {
+      // What this screen has just saved is no longer a difference: trying again sends only the split,
+      // and "changed on your other device" keeps meaning the other device.
+      setOriginal((before) => ({ ...before, ...patch }))
+      // "Mark shipped" is saved now: the box below must say so, or trying again would put it back.
+      setStatus(nextStatus)
+      // After the sale itself, because the split has to add up to the price just saved.
+      try {
+        await actions.setSaleSplit(s.id, newSplit)
+      } catch (problem) {
+        const message = problem instanceof Error ? problem.message : ''
+        // The database answered and changed nothing (a refusal, or it is not set up for this): its message says what to do, and trying again would fail again.
+        const refused = /Nothing was changed\./.test(message)
+        setSplitUnsure(!refused)
+        const lead = Object.keys(patch).length > 0 ? 'Your other changes were saved, but the split of the price was not.' : 'The split of the price was not saved.'
+        setError(`${lead} ${message.replace(/\s*Nothing was changed\./, '')}${refused ? '' : ' Tap Save changes to try again.'}`.replace(/\s+/g, ' ').trim())
+        setBusy(null)
+        return
+      }
+    }
+    navigate(back)
   }
 
   async function refund() {
@@ -268,6 +308,20 @@ function Form({ row }: { row: SaleRow }) {
         </p>
         <p className="text-sm text-ink-3">Net = sale price + shipping the buyer paid − fee − label cost − other cost. A blank counts as nothing.</p>
       </Card>
+
+      {splitting ? (
+        <SaleSplitCard
+          copies={soldCopies}
+          price={reads.price.ok ? reads.price.cents : null}
+          view={split}
+          open={splitOpen}
+          onOpen={() => setSplitOpen(true)}
+          onTyped={(typed) => {
+            setTypedShares(typed)
+            setSplitTouched(true)
+          }}
+        />
+      ) : null}
 
       <Card className="space-y-3">
         <h2 className="text-headline">Details</h2>

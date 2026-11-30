@@ -4,6 +4,7 @@ import { Chip, VariantChip } from '../components/catalogue-ui'
 import { SelectBox, TextBox } from '../components/forms'
 import { IconCheck, IconChevronLeft, IconSearch, IconTag } from '../components/icons'
 import { FigurePhoto, PhotoStack } from '../components/Photo'
+import { SaleSplitCard } from '../components/SaleSplit'
 import { Button, Card, CountBadge, EmptyState, inputClass, Notice, PageHeader, StickyBar } from '../components/ui'
 import { useData } from '../data/store'
 import type { SaleStatus } from '../data/types'
@@ -13,6 +14,7 @@ import { dateProblem, moneyText, readMoney, todayIso } from '../lib/form-values'
 import { listingName } from '../lib/listings/check'
 import { bpToPercentText, estimateFee, formatCents, formatCentsOrUnknown, saleNet, saleProfit, timesCents } from '../lib/money'
 import { planSale, saleChoices } from '../lib/sales/plan'
+import { inSplitOrder, splitView, type TypedShares } from '../lib/sales/split'
 import { costGapText } from '../lib/sales/summary'
 
 const NEW_SITE = '__new_site__'
@@ -179,6 +181,9 @@ function SaleDetails({ listing, figureIds }: { listing: ListingView | null; figu
   const [buyer, setBuyer] = useState('')
   const [order, setOrder] = useState('')
   const [note, setNote] = useState('')
+  // When two or more copies sell together: what he typed for each one's share of the price (nothing = split evenly).
+  const [typedShares, setTypedShares] = useState<TypedShares>({})
+  const [splitOpen, setSplitOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -218,6 +223,11 @@ function SaleDetails({ listing, figureIds }: { listing: ListingView | null; figu
           chosen.map((id) => db.copies.find((copy) => copy.id === id)?.cost_cents ?? null),
         )
 
+  // Sold together: how the price is shared between them. One copy needs no split.
+  const soldCopies = inSplitOrder(chosen.flatMap((id) => db.copies.find((copy) => copy.id === id) ?? []))
+  const split = splitView(priceCents, soldCopies.map((copy) => copy.id), typedShares)
+  const splitting = soldCopies.length >= 2
+
   function toggle(copyId: string, on: boolean) {
     setCopyIds((ids) => (on ? [...ids, copyId] : ids.filter((x) => x !== copyId)))
   }
@@ -236,6 +246,7 @@ function SaleDetails({ listing, figureIds }: { listing: ListingView | null; figu
       if (dateWrong) return setError(dateWrong)
     }
     if (!shippingRead.ok || !feeRead.ok || !labelRead.ok || !otherRead.ok) return
+    if (splitting && split.custom && (split.problem || !split.shares)) return setError(split.problem ?? 'Check the amounts under “How the price is split”.')
     setBusy(true)
     const text = (value: string) => (value.trim() === '' ? null : value.trim())
     try {
@@ -258,6 +269,7 @@ function SaleDetails({ listing, figureIds }: { listing: ListingView | null; figu
         copy_ids: chosen,
         take_down_listing_ids: plan.takeDowns.map((item) => item.listing.listing.id),
         today: todayIso(),
+        price_shares: splitting && split.custom ? split.shares : null,
       })
       // Home is where the take-down task and "waiting to ship" now show. Stays busy: the screen is about to change.
       navigate('/')
@@ -382,6 +394,10 @@ function SaleDetails({ listing, figureIds }: { listing: ListingView | null; figu
           </fieldset>
         ))}
       </Card>
+
+      {splitting ? (
+        <SaleSplitCard copies={soldCopies} price={priceCents} view={split} open={splitOpen} onOpen={() => setSplitOpen(true)} onTyped={setTypedShares} />
+      ) : null}
 
       {plan.listingAfter || plan.takeDowns.length > 0 || plan.warnings.length > 0 ? (
         <Card className="space-y-2">
