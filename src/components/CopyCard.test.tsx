@@ -129,6 +129,11 @@ describe('the “Signed” section of the copy editor', () => {
     expect(text).not.toContain('Saving takes')
   })
 
+  it('does not promise to take a signature off when the tick is on (what a Save does with it is tested in copy-save.test.ts)', () => {
+    const entry = setUp(db)
+    expect(draw(<CopyEditor views={[view(entry, 'FKC-0002')]} figures={[]} onDone={() => {}} />).text).not.toContain('Saving takes')
+  })
+
   it('is not offered when several copies are edited at once', () => {
     const entry = setUp(db)
     const { html, text } = draw(<CopyEditor views={[view(entry, 'FKC-0003'), view(entry, 'FKC-0004')]} figures={[]} onDone={() => {}} />)

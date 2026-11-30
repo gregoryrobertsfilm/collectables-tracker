@@ -8,7 +8,7 @@ import { Labeled, SelectBox, StoragePicker, TextBox, TriBox, type StorageChoice 
 import { fromTri, readMoney, type Tri } from '../lib/form-values'
 import { Button, Card, inputClass, LinkButton, Notice, PageHeader, Segmented, StickyBar } from '../components/ui'
 import { useData } from '../data/store'
-import { BUCKET_LABEL, BUCKETS, type Bucket, type CopyStatus, type Figure, type Release } from '../data/types'
+import { BUCKET_LABEL, BUCKETS, type Bucket, type Brand, type CopyStatus, type Db, type Figure, type Release } from '../data/types'
 import { figureLabel, sealedKey } from '../lib/catalogue/build'
 import { applyFilter, emptyFilter } from '../lib/catalogue/filter'
 import { brandIsStandalone, buildStandalone, emptyStandaloneForm, findSamePop, POP_NAME_MAX, popLabel, tidyBox, usedValues, type StandaloneForm } from '../lib/figures/standalone'
@@ -331,13 +331,99 @@ export function SamePopWarning({ figure, withBox }: { figure: Figure; withBox: b
   )
 }
 
+/** What a brand holds so far: Hero and Chase releases, figures on their own, or nothing yet. */
+function brandHolds(db: Pick<Db, 'releases'>, brandId: string): NewKind | 'nothing' {
+  if (!db.releases.some((release) => release.brand_id === brandId)) return 'nothing'
+  return brandIsStandalone(db, brandId) ? 'alone' : 'pair'
+}
+
+/**
+ * The brand the form should be on after he taps one of the two choices at the top ("Hero
+ * and Chase release" / "A figure on its own (a Pop)"), while he has not chosen a brand
+ * himself. The form opens on the first brand, so without this a tap on "(a Pop)" would
+ * file the Pop under Thrilljoy, and a figure's brand cannot be changed afterwards.
+ *
+ * The brand stays when it already holds that kind of thing. Otherwise it moves to the
+ * brand that does. When several do (his Pops are under "Funko Pop" and, for one figure,
+ * "Handmade by Robots"), it moves to the one with the most releases, which is where a new
+ * one most likely belongs; with equal numbers, to the first in the Brand box's order. It
+ * stays only when no brand fits, and `brandKindWarning` then speaks up. The Brand box and
+ * the "It will be shown as ..., under <brand>" line let him choose another.
+ */
+// oxlint-disable-next-line react/only-export-components -- the form's own working-out, exported so it can be tested
+export function brandForKind(db: Pick<Db, 'releases'>, brands: Pick<Brand, 'id'>[], brand: string, next: NewKind): string {
+  if (brand !== '' && brandHolds(db, brand) === next) return brand
+  const size = (brandId: string) => db.releases.filter((release) => release.brand_id === brandId).length
+  let best: { id: string; size: number } | null = null
+  for (const candidate of brands) {
+    if (brandHolds(db, candidate.id) !== next) continue
+    const count = size(candidate.id)
+    // Strictly more: with equal numbers the earlier brand (the order of `brands`) is kept.
+    if (best === null || count > best.size) best = { id: candidate.id, size: count }
+  }
+  return best?.id ?? brand
+}
+
+/**
+ * Said above the Add button when the form and the brand do not go together: a figure on
+ * its own about to be filed under a brand of Hero and Chase releases, or the other way
+ * round. null when they fit, or when the brand holds nothing yet.
+ */
+// oxlint-disable-next-line react/only-export-components -- the form's own working-out, exported so it can be tested
+export function brandKindWarning(db: Pick<Db, 'releases'>, brands: Pick<Brand, 'id' | 'name'>[], brand: string, kind: NewKind): string | null {
+  // With one brand there is no Brand box to change, and nowhere else to file it.
+  if (brands.length < 2) return null
+  const name = brands.find((candidate) => candidate.id === brand)?.name
+  if (name === undefined) return null
+  const holds = brandHolds(db, brand)
+  if (holds === 'nothing' || holds === kind) return null
+  return kind === 'alone'
+    ? `This will be filed under ${name}, where everything so far is a Hero and Chase release. If it belongs to another brand, change the Brand box first: the brand cannot be changed afterwards.`
+    : `This will be filed under ${name}, where everything so far is a figure on its own. If it belongs to another brand, change the Brand box first: the brand cannot be changed afterwards.`
+}
+
+/** The ids a new form makes up once: one for the release and one for each figure row. */
+export type FormIds = { release: string; figures: string[] }
+
+/** Fresh ids for a form with this many figure rows. */
+// oxlint-disable-next-line react/only-export-components -- the form's own working-out, exported so it can be tested
+export function makeFormIds(figureRows: number): FormIds {
+  return { release: crypto.randomUUID(), figures: Array.from({ length: figureRows }, () => crypto.randomUUID()) }
+}
+
+/**
+ * What the form hands to `actions.addRelease`, carrying the ids it made up when it opened:
+ * `new_id` on the release and on each figure row (by its place on the form). The same ids
+ * go with every tap of the button, so a tap repeated after "can't reach the database"
+ * brings the record the first tap made up to date instead of adding a second one.
+ */
+// oxlint-disable-next-line react/only-export-components -- the form's own working-out, exported so it can be tested
+export function withFormIds<T extends { figures: readonly object[] }>(input: T, ids: FormIds): Omit<T, 'figures'> & { new_id: string; figures: Array<T['figures'][number] & { new_id?: string }> } {
+  return { ...input, new_id: ids.release, figures: input.figures.map((figure, index) => ({ ...figure, new_id: ids.figures[index] })) }
+}
+
 export function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; onCreated: (release: Release, firstFigureId: string) => void }) {
   const { db, actions } = useData()
+  // Made up once when the form opens (a new form after a save makes new ones). Each of the two forms has its
+  // own, so a Pop that a lost first try did save is never turned into a Hero and Chase release by a switch of form.
+  const [ids] = useState(() => ({ pair: makeFormIds(2), alone: makeFormIds(1) }))
   const brands = [...db.brands].sort((a, b) => a.sort_order - b.sort_order)
   const [brand, setBrand] = useState(brands[0]?.id ?? '')
+  // True once he has picked a brand in the Brand box himself: from then on it is never moved for him.
+  const [brandChosen, setBrandChosen] = useState(false)
+  const chooseBrand = (id: string) => {
+    setBrandChosen(true)
+    setBrand(id)
+  }
   // Which form: his own choice once he has tapped the control; until then it follows the brand
   // (a brand whose releases are all figures on their own, such as Funko Pop, starts on that form).
   const [chosenKind, setChosenKind] = useState<NewKind | null>(null)
+  // And the other way round: until he has picked a brand himself, the brand follows the form he taps
+  // ("A figure on its own (a Pop)" moves it to Funko Pop), so a Pop is not filed under the first brand by accident.
+  const chooseKind = (next: NewKind) => {
+    setChosenKind(next)
+    if (!brandChosen) setBrand(brandForKind(db, brands, brand, next))
+  }
   const kind: NewKind = chosenKind ?? (brand !== '' && brandIsStandalone(db, brand) ? 'alone' : 'pair')
   const [name, setName] = useState('')
   // License, edition size, exclusive, barcode and link are the same boxes on both forms, so what is typed survives a switch.
@@ -367,9 +453,17 @@ export function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; 
     () => ({ pop_line: usedValues(db, 'pop_line', brand), product_type: usedValues(db, 'product_type', brand), license: usedValues(db, 'license', brand) }),
     [db, brand],
   )
-  const samePop = alone && brand !== '' ? findSamePop(db, brand, pop.name, pop.box_number) : null
+  // The Chase tick is part of what is saved (a Chase is shown as "Aaron Burr (Chase) #02"), so the check for one
+  // already here and the "It will be shown as" line both take it into account.
+  const popVariant = pop.chase ? 'Chase' : 'Standard'
+  // (The figure this very form saved on an earlier tap whose answer was lost is not "one already here":
+  // the next tap brings it up to date, it does not add another.)
+  const others = useMemo(() => ({ releases: db.releases, figures: db.figures.filter((figure) => figure.id !== ids.alone.figures[0]) }), [db.releases, db.figures, ids])
+  const samePop = alone && brand !== '' ? findSamePop(others, brand, pop.name, pop.box_number, popVariant) : null
   const warned = samePop !== null && warnedAbout === samePop.id
-  const label = alone && pop.name.trim() !== '' ? popLabel(pop.name, pop.box_number) : ''
+  const label = alone && pop.name.trim() !== '' ? popLabel(pop.name, pop.box_number, popVariant) : ''
+  const brandName = brands.find((b) => b.id === brand)?.name ?? ''
+  const brandWarning = brandKindWarning(db, brands, brand, kind)
 
   async function save() {
     if (busy) return
@@ -394,17 +488,22 @@ export function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; 
     setBusy(true)
     setError(null)
     try {
-      const created = await actions.addRelease({
-        brand_id: brand,
-        name,
-        license: blank(license),
-        edition_size: editionSize,
-        exclusive: blank(exclusive),
-        barcode: blank(barcode),
-        box_number: null,
-        url: blank(url),
-        figures,
-      })
+      const created = await actions.addRelease(
+        withFormIds(
+          {
+            brand_id: brand,
+            name,
+            license: blank(license),
+            edition_size: editionSize,
+            exclusive: blank(exclusive),
+            barcode: blank(barcode),
+            box_number: null,
+            url: blank(url),
+            figures,
+          },
+          ids.pair,
+        ),
+      )
       onCreated(created.release, created.figures[0].id)
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'The release could not be added.')
@@ -428,7 +527,7 @@ export function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; 
     setBusy(true)
     setError(null)
     try {
-      const created = await actions.addRelease(built.input)
+      const created = await actions.addRelease(withFormIds(built.input, ids.alone))
       onCreated(created.release, created.figures[0].id)
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'The figure could not be added.')
@@ -450,7 +549,7 @@ export function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; 
       <Segmented
         label="What are you adding?"
         value={kind}
-        onSelect={setChosenKind}
+        onSelect={chooseKind}
         options={[
           { value: 'pair', label: 'Hero and Chase release' },
           { value: 'alone', label: 'A figure on its own (a Pop)' },
@@ -458,10 +557,14 @@ export function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; 
       />
       {alone ? (
         <Card className="space-y-3">
-          {brands.length > 1 ? <SelectBox label="Brand" value={brand} onChange={setBrand} options={brands.map((b): [string, string] => [b.id, b.name])} /> : null}
+          {brands.length > 1 ? <SelectBox label="Brand" value={brand} onChange={chooseBrand} options={brands.map((b): [string, string] => [b.id, b.name])} /> : null}
           <TextBox label="Name" value={pop.name} onChange={setPopBox('name')} maxLength={POP_NAME_MAX} placeholder="For example Aaron Burr" />
           <TextBox label="Box number" value={pop.box_number} onChange={setPopBox('box_number')} placeholder="For example 02. Leave blank if it has none" />
-          {label !== '' ? <p className="text-sm text-ink-2">It will be shown as “{label}”.</p> : null}
+          {label !== '' ? (
+            <p className="text-sm text-ink-2">
+              It will be shown as “{label}”{brands.length > 1 && brandName !== '' ? `, under ${brandName}` : ''}.
+            </p>
+          ) : null}
           <SuggestBox label="Pop line" value={pop.pop_line} onChange={setPopBox('pop_line')} suggestions={used.pop_line} placeholder="For example Pop! Movies" />
           <SuggestBox label="License" value={license} onChange={setLicense} suggestions={used.license} placeholder="For example Hamilton" />
           <SuggestBox label="Product type" value={pop.product_type} onChange={setPopBox('product_type')} suggestions={used.product_type} placeholder="For example Standard Pop" />
@@ -485,7 +588,7 @@ export function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; 
       ) : (
         <>
           <Card className="space-y-3">
-            {brands.length > 1 ? <SelectBox label="Brand" value={brand} onChange={setBrand} options={brands.map((b): [string, string] => [b.id, b.name])} /> : null}
+            {brands.length > 1 ? <SelectBox label="Brand" value={brand} onChange={chooseBrand} options={brands.map((b): [string, string] => [b.id, b.name])} /> : null}
             <TextBox label="Official release name" value={name} onChange={setName} placeholder="For example PIX! Aang" />
             <TextBox label="License" value={license} onChange={setLicense} placeholder="For example Avatar: The Last Airbender" />
             <TextBox label="Edition size" value={edition} onChange={setEdition} inputMode="numeric" placeholder="Leave blank if not known" />
@@ -518,6 +621,7 @@ export function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; 
       <StickyBar>
         <div className="space-y-2">
           {error ? <Notice tone="bad">{error}</Notice> : null}
+          {brandWarning ? <Notice tone="warn">{brandWarning}</Notice> : null}
           {warned && samePop ? <SamePopWarning figure={samePop} withBox={tidyBox(pop.box_number) !== null} /> : null}
           <Button busy={busy} onClick={save} className="w-full">
             {!alone ? 'Add this release' : warned ? 'Add it anyway' : 'Add this figure'}

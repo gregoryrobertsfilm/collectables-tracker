@@ -5,7 +5,9 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Db } from '../data/types'
 import { buildCatalogue, type Catalogue } from '../lib/catalogue/build'
 import { baseDb, release } from '../lib/listing-text/test-fixtures'
-import { AddCopies, NewReleaseForm, SamePopWarning } from './AddCopies'
+import { newFigureRows } from '../data/inventory'
+import { buildStandalone, emptyStandaloneForm } from '../lib/figures/standalone'
+import { AddCopies, brandForKind, brandKindWarning, makeFormIds, NewReleaseForm, SamePopWarning, withFormIds } from './AddCopies'
 
 /**
  * The Add screen drawn to text (no browser), for adding a figure on its own (a Pop) by
@@ -92,6 +94,124 @@ describe('adding something new: which form opens', () => {
   it('with one brand there is no brand box on the Pop form', () => {
     const onlyFunko: Db = { ...funkoFirst, brands: [funkoFirst.brands[0]], releases: funkoFirst.releases.filter((r) => r.brand_id === 'funko'), figures: funkoFirst.figures.filter((f) => f.release_id === 'r-burr' || f.release_id === 'r-king') }
     expect(labels(newForm(onlyFunko).html)).toEqual(POP_BOXES.slice(1))
+  })
+})
+
+describe('the brand follows the form he taps, until he picks a brand himself', () => {
+  // The simple case: Thrilljoy first (Hero and Chase releases), then one brand of figures on their own.
+  // (His real data has two such brands: see “as his real brands are” below.)
+  const brands = baseDb.brands
+
+  it('tapping “A figure on its own (a Pop)” on the first brand moves the brand to Funko', () => {
+    // The form opens on Thrilljoy. Without this the Pop would be filed under Thrilljoy for good.
+    expect(newForm(baseDb).html).toContain('<option value="thrilljoy" selected="">Thrilljoy</option>')
+    expect(brandForKind(baseDb, brands, 'thrilljoy', 'alone')).toBe('funko')
+  })
+
+  it('tapping back to “Hero and Chase release” moves it back to Thrilljoy', () => {
+    expect(brandForKind(baseDb, brands, 'funko', 'pair')).toBe('thrilljoy')
+  })
+
+  it('leaves the brand alone when it already holds that kind of thing', () => {
+    expect(brandForKind(baseDb, brands, 'funko', 'alone')).toBe('funko')
+    expect(brandForKind(baseDb, brands, 'thrilljoy', 'pair')).toBe('thrilljoy')
+  })
+
+  it('a brand with nothing in it yet is never the one it moves to, and gives way to the one brand that fits', () => {
+    expect(brandForKind(emptyBrandFirst, emptyBrandFirst.brands, 'new', 'alone')).toBe('funko')
+    expect(brandForKind(emptyBrandFirst, emptyBrandFirst.brands, 'new', 'pair')).toBe('thrilljoy')
+  })
+
+  it('stays put when no brand fits', () => {
+    const noPops: Db = { ...baseDb, releases: baseDb.releases.filter((r) => r.brand_id !== 'funko') }
+    expect(brandForKind(noPops, brands, 'thrilljoy', 'alone')).toBe('thrilljoy')
+  })
+
+  // As his real brands are after both files are synced: Thrilljoy PIX! (Hero and Chase releases), then
+  // Funko Pop (361 figures on their own) and Handmade by Robots (one figure on its own, FK-288).
+  const realBrands: Db = {
+    ...baseDb,
+    brands: [
+      { id: 'thrilljoy', name: 'Thrilljoy PIX!', sort_order: 1 },
+      { id: 'funko', name: 'Funko Pop', sort_order: 2 },
+      { id: 'hmbr', name: 'Handmade by Robots', sort_order: 3 },
+    ],
+    releases: [...baseDb.releases, release('r-kook', 'Space Kook and Captain Cutler', { brand_id: 'hmbr', standalone: true })],
+  }
+
+  it('with two brands of figures on their own, as his real brands are, it moves to the one with the most (Funko Pop)', () => {
+    // The form opens on Thrilljoy PIX!. Staying there would file every Pop he adds by hand under Thrilljoy.
+    expect(newForm(realBrands).html).toContain('<option value="thrilljoy" selected="">Thrilljoy PIX!</option>')
+    expect(brandForKind(realBrands, realBrands.brands, 'thrilljoy', 'alone')).toBe('funko')
+    // Whatever the order the brands come in.
+    const robotsFirst = [realBrands.brands[0], realBrands.brands[2], realBrands.brands[1]]
+    expect(brandForKind(realBrands, robotsFirst, 'thrilljoy', 'alone')).toBe('funko')
+    // Tapping back to “Hero and Chase release” returns to Thrilljoy, from either of them.
+    expect(brandForKind(realBrands, realBrands.brands, 'funko', 'pair')).toBe('thrilljoy')
+    expect(brandForKind(realBrands, realBrands.brands, 'hmbr', 'pair')).toBe('thrilljoy')
+    // A brand he is already on that holds figures on their own is left alone, however few it holds.
+    expect(brandForKind(realBrands, realBrands.brands, 'hmbr', 'alone')).toBe('hmbr')
+  })
+
+  it('with the same number in each, it moves to the first of them in the Brand box’s order', () => {
+    const level: Db = { ...realBrands, releases: [...realBrands.releases, release('r-kook-2', 'Creeper', { brand_id: 'hmbr', standalone: true })] }
+    expect(level.releases.filter((r) => r.brand_id === 'funko')).toHaveLength(2)
+    expect(level.releases.filter((r) => r.brand_id === 'hmbr')).toHaveLength(2)
+    expect(brandForKind(level, level.brands, 'thrilljoy', 'alone')).toBe('funko')
+    expect(brandForKind(level, [level.brands[0], level.brands[2], level.brands[1]], 'thrilljoy', 'alone')).toBe('hmbr')
+  })
+
+  it('warns, above the Add button, when the form and the brand still do not go together', () => {
+    // He picked Thrilljoy himself for a figure on its own (allowed), or nothing could be moved for him.
+    expect(brandKindWarning(baseDb, brands, 'thrilljoy', 'alone')).toBe(
+      'This will be filed under Thrilljoy, where everything so far is a Hero and Chase release. If it belongs to another brand, change the Brand box first: the brand cannot be changed afterwards.',
+    )
+    expect(brandKindWarning(baseDb, brands, 'funko', 'pair')).toBe(
+      'This will be filed under Funko, where everything so far is a figure on its own. If it belongs to another brand, change the Brand box first: the brand cannot be changed afterwards.',
+    )
+  })
+
+  it('says nothing when they fit, for a brand with nothing in it yet, or when there is only one brand', () => {
+    expect(brandKindWarning(baseDb, brands, 'funko', 'alone')).toBeNull()
+    expect(brandKindWarning(baseDb, brands, 'thrilljoy', 'pair')).toBeNull()
+    expect(brandKindWarning(emptyBrandFirst, emptyBrandFirst.brands, 'new', 'alone')).toBeNull()
+    expect(brandKindWarning(baseDb, [brands[0]], 'thrilljoy', 'alone')).toBeNull()
+    // The form as it opens never shows it.
+    for (const db of [baseDb, funkoFirst, emptyBrandFirst]) expect(newForm(db).text).not.toContain('This will be filed under')
+  })
+})
+
+describe('the ids the form makes up once, so a tap repeated on a weak signal never adds a second one', () => {
+  const ids = { release: 'id-release', figures: ['id-first', 'id-second'] }
+
+  it('makes one for the release and one for each figure row, all different', () => {
+    const made = makeFormIds(2)
+    expect(made.figures).toHaveLength(2)
+    const all = [made.release, ...made.figures]
+    expect(new Set(all).size).toBe(3)
+    for (const id of all) expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    expect(makeFormIds(1).release).not.toBe(made.release)
+  })
+
+  it('a Pop carries the release’s id and its figure’s, and nothing else about it changes', () => {
+    const built = buildStandalone({ ...emptyStandaloneForm('funko'), name: 'Aaron Burr', box_number: '02' })
+    if (!built.ok) throw new Error(built.message)
+    const sent = withFormIds(built.input, { release: 'id-release', figures: ['id-first'] })
+    expect(sent).toEqual({ ...built.input, new_id: 'id-release', figures: [{ ...built.input.figures[0], new_id: 'id-first' }] })
+    // What the store saves: the figure's row is made under that id.
+    expect(newFigureRows(sent)).toMatchObject([{ id: 'id-first', name: 'Aaron Burr', label: 'Aaron Burr #02' }])
+  })
+
+  it('the same ids go with every tap, whatever was retyped in between', () => {
+    const tap = (name: string) => withFormIds({ name: 'PIX! Aang', figures: [{ name, variant: 'Hero' }, { name: 'Aang', variant: 'Chase' }] }, ids)
+    const [first, second] = [tap('Aang'), tap('Aang (Avatar State)')]
+    expect([first.new_id, ...first.figures.map((figure) => figure.new_id)]).toEqual(['id-release', 'id-first', 'id-second'])
+    expect([second.new_id, ...second.figures.map((figure) => figure.new_id)]).toEqual(['id-release', 'id-first', 'id-second'])
+  })
+
+  it('a figure row left blank is skipped, and the one that is named keeps its own id', () => {
+    const sent = withFormIds({ figures: [{ name: ' ', variant: 'Hero' }, { name: 'Aang', variant: 'Chase' }] }, ids)
+    expect(newFigureRows(sent)).toEqual([{ id: 'id-second', name: 'Aang', variant: 'Chase' }])
   })
 })
 

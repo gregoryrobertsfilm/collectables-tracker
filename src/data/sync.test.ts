@@ -260,6 +260,9 @@ describe.skipIf(!present)("syncing Greg's two real files, rehearsed on a throwaw
     const sample = thrilljoy.data.copies.find((c) => c.code === 'C-0014')!
     const withMillie = { ...thrilljoy.data, copies: [...thrilljoy.data.copies, { ...sample, code: 'C-0013' }] }
     const revived = await sync(withMillie)
+    // The plan said so before anything was sent: one copy comes back into stock, so this is not "nothing new".
+    expect(revived.plan.summary.returning).toEqual([expect.stringMatching(/^C-0013 \S/)])
+    expect([revived.plan.summary.copies.add, revived.plan.summary.nothingNew]).toEqual([0, false])
     expect(await n(`select count(*) n from public.copies where code = 'C-0013' and status = 'in_hand'`)).toBe(1)
     expect(revived.counts.copies_added).toBe(0)
     expect(await n(`select count(*) n from public.copies where status = 'in_hand'`)).toBe(246 + 371 + 1)
@@ -269,6 +272,13 @@ describe.skipIf(!present)("syncing Greg's two real files, rehearsed on a throwaw
     expect(await n(`select count(*) n from public.copies where code like 'SOLD-%' and status = 'sold'`)).toBe(18)
     await sync(thrilljoy.data)
     expect(await n(`select count(*) n from public.copies where code = 'C-0013' and status = 'sold'`)).toBe(1)
+    // With a real sale behind it, the same copy is history: the plan does not say it comes back, and the database leaves it sold.
+    await db.exec('begin')
+    await q(`insert into public.sale_copies (sale_id, copy_id) select (select id from public.sales order by code limit 1), id from public.copies where code = 'C-0013'`)
+    const keptSold = await sync(withMillie)
+    expect([keptSold.plan.summary.returning, keptSold.plan.summary.nothingNew]).toEqual([[], true])
+    expect(await n(`select count(*) n from public.copies where code = 'C-0013' and status = 'sold'`)).toBe(1)
+    await db.exec('rollback')
     await q(`update public.copies set condition_note = null, flaw = false where code = 'C-0234'`)
     expect(await mismatches(thrilljoy)).toEqual([])
 
@@ -632,11 +642,14 @@ describe.skipIf(!present)("syncing Greg's two real files, rehearsed on a throwaw
     await insert('copy_signatures', { copy_id: popCopy.id, signed_by: 'Gary Oldman', authenticated_by: 'JSA', signed_count: 250 })
     // The answers the app's saves rely on. A second record for the same copy, or the same hunt list item again
     // (a retry whose first answer was lost), is "already there" (23505): the app then changes that one instead.
-    // A copy, a figure or a brand that is no longer there is "missing" (23503): the app reads again and says so.
+    // A figure or a brand that is no longer there is "missing" (23503): the app reads again and says so. A signature
+    // for a copy that is no longer there is turned away by the rule that the copy must be his own (42501, row-level
+    // security), which is asked before the database looks for the copy: the app reads again and says so too.
     const refusedWith = async (attempt: Promise<unknown>): Promise<string> => attempt.then(() => 'saved', (problem: { code?: string }) => problem.code ?? 'no code')
     const nobody = '99999999-9999-4999-8999-999999999999'
     expect(await refusedWith(insert('copy_signatures', { copy_id: popCopy.id, signed_by: 'Somebody else' }))).toBe('23505')
-    expect(await refusedWith(insert('copy_signatures', { copy_id: nobody, signed_by: 'Gary Oldman' }))).toBe('23503')
+    expect(await refusedWith(insert('copy_signatures', { copy_id: nobody, signed_by: 'Gary Oldman' }))).toBe('42501')
+    await expect(insert('copy_signatures', { copy_id: nobody, signed_by: 'Gary Oldman' })).rejects.toThrow(/row-level security policy for table "copy_signatures"/)
     expect(await refusedWith(insert('hunt_items', { id: hunt.id, name: 'The same one again' }))).toBe('23505')
     expect(await refusedWith(insert('hunt_items', { name: 'Batman', figure_id: nobody }))).toBe('23503')
     expect(await refusedWith(insert('hunt_items', { name: 'Batman', brand_id: nobody }))).toBe('23503')
@@ -721,6 +734,158 @@ describe.skipIf(!present)("syncing Greg's two real files, rehearsed on a throwaw
     expect(await n(`select count(*) n from (select code from public.copies group by owner_id, code having count(*) > 1) d`)).toBe(0)
     expect(await mismatches(thrilljoy)).toEqual([])
     expect(await mismatches(funko)).toEqual([])
+
+    // ================================================================================================
+    // A copy added by hand to a figure that is ALREADY in the app from the file (Quick, Add copies:
+    // the commonest thing he adds by hand), flawed and with a cost. The next version of the file has
+    // two more copies of that Pop: a clean one, then the flawed one. Tried, then undone.
+    // ================================================================================================
+    const sirius = funko.data.copies.find((copy) => copy.code === 'FKC-0137')!
+    const nextFunko: ImportData = {
+      ...funko.data,
+      copies: [...funko.data.copies, { ...sirius, code: 'FKC-0900', condition_note: null, flaw: false }, { ...sirius, code: 'FKC-0901', condition_note: 'Crushed corner', flaw: true }],
+    }
+    const extraCopy = await insert('copies', {
+      release_id: pop.id,
+      figure_id: popFigure.id,
+      code: await nextCode('AC', 4, 'copies'),
+      bucket: 'kaitlyn',
+      storage_location_id: await placeId('Kaitlyn PC Bag 01'),
+      boxed: sirius.boxed,
+      has_sleeve: null,
+      has_coa: null,
+      in_protector: null,
+      flaw: true,
+      condition_note: 'Corner crushed in the post',
+      cost_cents: 2500,
+      status: 'in_hand',
+      source_note: 'Added in the app',
+    })
+    expect(extraCopy.code).toBe('AC-0001')
+    const flawedOf = async () => Number((await one('select count(*) n from public.copies where figure_id = $1 and flaw', [popFigure.id])).n)
+    const copiesOf = async () => Number((await one(`select count(*) n from public.copies where figure_id = $1 and status = 'in_hand'`, [popFigure.id])).n)
+    const withExtra = await read()
+    const extraFound = suggestLinks(nextFunko, withExtra)
+    // Not a new figure, so no figure row: its own row, the hand-made flawed copy against the file's flawed copy.
+    expect(extraFound.suggestions).toEqual([])
+    expect(extraFound.copyLinks).toEqual([
+      { key: 'copies:FK-136', label: 'Sirius Black #222', sealed: false, copies: [{ appCopyId: extraCopy.id, fileCopyCode: 'FKC-0901' }], fileCopiesToAdd: 1, appCopiesLeft: 0 },
+    ])
+    const extraLinks = linksFor([], extraFound.copyLinks)
+    expect(extraLinks).toEqual({ releases: [], figures: [], copies: [{ id: extraCopy.id, code: 'FKC-0901' }] })
+    const extraPlain = buildSync(nextFunko, withExtra, TODAY)
+    const extraLinked = buildSync(nextFunko, applyLinks(withExtra, extraLinks), TODAY)
+    expect([extraPlain.summary.copies.add, extraLinked.summary.copies.add]).toEqual([2, 1])
+    // Unticked, the sync adds both of the file's copies next to his: five where there are four, two of them flawed where one is.
+    await db.exec('begin')
+    expect(await send(extraPlain.payload)).toMatchObject({ copies_added: 2 })
+    expect([await copiesOf(), await flawedOf()]).toEqual([6, 2])
+    await db.exec('rollback')
+    // Ticked: his copy takes the file's ID, keeps its id, its cost and its own note, and only the clean copy is added.
+    await db.exec('begin')
+    expect(await sendLinked(extraLinks, extraLinked.payload)).toMatchObject({ copies_added: 1, figures_added: 0, releases_added: 0, copies_retired: 0 })
+    expect([await copiesOf(), await flawedOf()]).toEqual([5, 1])
+    expect(await one('select code, cost_cents, flaw, condition_note, figure_id from public.copies where id = $1', [extraCopy.id])).toEqual({
+      code: 'FKC-0901',
+      cost_cents: 2500,
+      flaw: true,
+      condition_note: 'Crushed corner',
+      figure_id: popFigure.id,
+    })
+    expect(await one(`select flaw, cost_cents from public.copies where code = 'FKC-0900'`)).toEqual({ flaw: false, cost_cents: null })
+    expect(await handMade()).toBe(0)
+    // The same file again: nothing to link, nothing to add.
+    const extraAfter = await read()
+    expect(suggestLinks(nextFunko, extraAfter)).toEqual({ suggestions: [], ambiguous: [], contested: [] })
+    expect(buildSync(nextFunko, extraAfter, TODAY).summary.nothingNew).toBe(true)
+    expect(await send(buildSync(nextFunko, extraAfter, TODAY).payload)).toMatchObject({ copies_added: 0, copies_retired: 0 })
+    expect(await copiesOf()).toBe(5)
+    await db.exec('rollback')
+    // A copy that was sold on his other device after this one worked the links out is refused, and nothing is changed.
+    await db.exec('begin')
+    await q(`update public.copies set status = 'sold' where id = $1`, [extraCopy.id])
+    await expect(sendLinked(extraLinks, extraLinked.payload)).rejects.toThrow(/^A copy chosen to be linked has been sold since\. Look at the list again, then sync\.$/)
+    await db.exec('rollback')
+    expect(await one('select code, status from public.copies where id = $1', [extraCopy.id])).toEqual({ code: 'AC-0001', status: 'in_hand' })
+    await q('delete from public.copies where id = $1', [extraCopy.id])
+
+    // ================================================================================================
+    // A release added by hand with its Hero and its Chase and one sealed blind box, when the file
+    // lists only the Hero (as 70 of its 97 releases do) and the sealed box. The release is still
+    // the file's release: it takes the file's ID, and the Chase stays in it. Tried, then undone.
+    // ================================================================================================
+    const sample = thrilljoy.data.copies.find((copy) => copy.code === 'C-0239')!
+    const nextThrilljoy: ImportData = {
+      ...thrilljoy.data,
+      releases: [...thrilljoy.data.releases, { ...thrilljoy.data.releases.find((release) => release.code === 'R-091')!, code: 'R-900', name: 'PIX! Nobody Yet', barcode: null, edition_size: 3000 }],
+      figures: [...thrilljoy.data.figures, { ...thrilljoy.data.figures.find((figure) => figure.code === 'F-113')!, code: 'F-900', release_code: 'R-900', name: 'Nobody Yet', variant: 'Hero' }],
+      copies: [...thrilljoy.data.copies, { ...sample, code: 'C-0900', release_code: 'R-900', figure_code: 'F-900' }, { ...sample, code: 'C-0901', release_code: 'R-900', figure_code: null }],
+    }
+    expect(await n(`select count(*) n from public.releases where lower(name) = 'pix! nobody yet'`)).toBe(0)
+    const aang = await insert('releases', { brand_id: thrilljoyBrand, code: await nextCode('AR', 3, 'releases'), name: 'PIX! Nobody Yet', license: null, edition_size: null, exclusive: null, barcode: '0850055555002', box_number: null, url: null })
+    const aangHero = await insert('figures', { release_id: aang.id, code: await nextCode('AF', 3, 'figures'), name: 'Nobody Yet', variant: 'Hero' })
+    const aangChase = await insert('figures', { release_id: aang.id, code: await nextCode('AF', 3, 'figures'), name: 'Nobody Yet', variant: 'Chase' })
+    const aangCopies: Row[] = []
+    for (const figure_id of [aangHero.id, null]) {
+      aangCopies.push(await insert('copies', {
+        release_id: aang.id, figure_id, code: await nextCode('AC', 4, 'copies'), bucket: sample.bucket, storage_location_id: null, boxed: sample.boxed, has_sleeve: null, has_coa: null, in_protector: null,
+        flaw: false, condition_note: null, cost_cents: 1800, status: 'in_hand', source_note: 'Added in the app',
+      }))
+    }
+    const aangBefore = await read()
+    const aangFound = suggestLinks(nextThrilljoy, aangBefore)
+    expect(aangFound).toEqual({
+      suggestions: [
+        {
+          fileFigureCode: 'F-900',
+          fileLabel: 'Nobody Yet (Hero)',
+          appFigureId: aangHero.id,
+          appLabel: 'Nobody Yet (Hero)',
+          // The Chase is not in the file, so it is not waited for; the sealed box goes with the release.
+          release: { appReleaseId: aang.id, fileReleaseCode: 'R-900', sealedCopies: [{ appCopyId: aangCopies[1].id, fileCopyCode: 'C-0901' }] },
+          copies: [{ appCopyId: aangCopies[0].id, fileCopyCode: 'C-0900' }],
+          fileCopiesToAdd: 0,
+          appCopiesLeft: 0,
+        },
+      ],
+      ambiguous: [],
+      contested: [],
+    })
+    const aangLinks = linksFor(aangFound.suggestions)
+    expect(aangLinks).toEqual({
+      releases: [{ id: aang.id, code: 'R-900' }],
+      figures: [{ id: aangHero.id, code: 'F-900' }],
+      copies: [
+        { id: aangCopies[0].id, code: 'C-0900' },
+        { id: aangCopies[1].id, code: 'C-0901' },
+      ],
+    })
+    const aangPlan = buildSync(nextThrilljoy, applyLinks(aangBefore, aangLinks), TODAY)
+    expect([aangPlan.summary.releases.add, aangPlan.summary.figures.add, aangPlan.summary.copies.add]).toEqual([0, 0, 0])
+    const releasesBefore = await n('select count(*) n from public.releases')
+    const copiesBefore = await n('select count(*) n from public.copies')
+    await db.exec('begin')
+    expect(await sendLinked(aangLinks, aangPlan.payload)).toMatchObject({ releases_added: 0, figures_added: 0, copies_added: 0, copies_retired: 0 })
+    // One release of that name, not two: the one he made, under the file's ID, with the file's edition size and his own barcode.
+    expect(await n(`select count(*) n from public.releases where lower(name) = 'pix! nobody yet'`)).toBe(1)
+    expect(await n('select count(*) n from public.releases')).toBe(releasesBefore)
+    expect(await n('select count(*) n from public.copies')).toBe(copiesBefore)
+    expect(await one('select code, edition_size, barcode from public.releases where id = $1', [aang.id])).toEqual({ code: 'R-900', edition_size: 3000, barcode: '0850055555002' })
+    // The Hero and its Chase are still together; the Chase keeps the ID the app gave it.
+    expect((await q('select code, variant from public.figures where release_id = $1 order by variant', [aang.id])).map((row) => [row.code, row.variant])).toEqual([
+      [aangChase.code, 'Chase'],
+      ['F-900', 'Hero'],
+    ])
+    // Both copies are the ones he made, costs kept: the Hero's, and the sealed box (still sealed).
+    expect((await q('select id, code, figure_id, cost_cents from public.copies where release_id = $1 order by code', [aang.id])).map((row) => [row.id, row.code, row.figure_id, row.cost_cents])).toEqual([
+      [aangCopies[0].id, 'C-0900', aangHero.id, 1800],
+      [aangCopies[1].id, 'C-0901', null, 1800],
+    ])
+    const aangAfter = await read()
+    expect(suggestLinks(nextThrilljoy, aangAfter)).toEqual({ suggestions: [], ambiguous: [], contested: [] })
+    expect(buildSync(nextThrilljoy, aangAfter, TODAY).summary.nothingNew).toBe(true)
+    await db.exec('rollback')
+    expect(await one('select code from public.releases where id = $1', [aang.id])).toEqual({ code: aang.code })
 
     await db.exec('reset role')
     await db.close()

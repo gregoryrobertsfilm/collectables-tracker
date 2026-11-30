@@ -28,10 +28,24 @@ export function tidyBox(box: string | null | undefined): string | null {
   return value === '' ? null : value
 }
 
-/** The label of a stand-alone figure: "Aaron Burr #02", or just the name when there is no box number. */
-export function popLabel(name: string, box: string | null | undefined): string {
+/** True when the name already says the variant in brackets: "Mickey Mouse (Die-Cast Chase)" says Chase, "Chase Elliott" does not. */
+function namesVariant(title: string, variant: string): boolean {
+  const wanted = variant.toLowerCase()
+  return [...title.matchAll(/\(([^()]*)\)/g)].some((group) => group[1].toLowerCase().includes(wanted))
+}
+
+/**
+ * The label of a stand-alone figure: "Aaron Burr #02", or just the name when there is no
+ * box number. A variant other than Standard goes in brackets after the name, the way his
+ * Funko file writes it ("Aaron Burr (Chase) #02"), so a Chase never reads the same as the
+ * ordinary one on a listing, a sale or the hunt list. It is not added twice when the name
+ * already says it in brackets.
+ */
+export function popLabel(name: string, box: string | null | undefined, variant?: string | null): string {
   const number = tidyBox(box)
-  const title = tidy(name)
+  let title = tidy(name)
+  const kind = tidy(variant ?? '')
+  if (kind !== '' && kind.toLowerCase() !== 'standard' && !namesVariant(title, kind)) title = `${title} (${kind})`
   return number === null ? title : `${title} #${number}`
 }
 
@@ -54,6 +68,11 @@ export function boxKey(box: string | null | undefined): string {
   if (value === '') return ''
   const trimmed = value.replace(/^0+/, '')
   return trimmed === '' ? '0' : trimmed
+}
+
+/** A label without the box number on its end, ready to compare: "Aaron Burr #02" and "aaron burr #2" are the same. */
+export function labelStem(label: string): string {
+  return nameKey(label.replace(/\s*#[^#]*$/, ''))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -107,19 +126,60 @@ export function usedValues(db: Pick<Db, 'releases' | 'figures'>, field: Suggeste
  * punctuation and leading zeros ignored), or null. Two figures with no box number are the
  * same when their names are. A figure made before Pops could be added by hand keeps its
  * box number on its release, so that is looked at too.
+ *
+ * "The same name" is the figure's own name OR the name the app shows him, which for a Pop
+ * is its label: the file's "Scooby-Doo" with box 11 is shown as "Scooby-Doo (Art Series)
+ * #11", and that is what he will type. The whole label typed into Name with the box number
+ * left blank ("Aaron Burr #02") is understood too.
+ *
+ * When more than one figure fits, the closest is returned: first the one whose label is
+ * the label this form would save (pass `variant` so a Chase is told from the ordinary
+ * one), then one whose label has the typed name, then one that shares only the bare name
+ * ("Wednesday Addams (Diamond, Spirit)" with box 811 finds that Pop, not plain "Wednesday
+ * Addams #811").
  */
-export function findSamePop(db: Pick<Db, 'releases' | 'figures'>, brandId: string, name: string, box: string | null | undefined): Figure | null {
-  const wanted = nameKey(name)
-  if (wanted === '') return null
-  const wantedBox = boxKey(box)
+export function findSamePop(
+  db: Pick<Db, 'releases' | 'figures'>,
+  brandId: string,
+  name: string,
+  box: string | null | undefined,
+  variant?: string | null,
+): Figure | null {
+  // What was typed, as a name and a box number to compare. Usually one reading; two when
+  // the box number is blank and the name ends in "#something".
+  const typed: Array<{ name: string; saved: string; box: string }> = []
+  const read = (text: string, number: string | null | undefined) => {
+    const key = nameKey(text)
+    if (key !== '') typed.push({ name: key, saved: nameKey(popLabel(text, null, variant)), box: boxKey(number) })
+  }
+  read(name, box)
+  if (boxKey(box) === '') {
+    const whole = /^(.*?)\s*#([^#]*)$/.exec(tidy(name))
+    if (whole && boxKey(whole[2]) !== '') read(whole[1], whole[2])
+  }
+  if (typed.length === 0) return null
+
   const releaseById = new Map(db.releases.map((release) => [release.id, release]))
+  let best: Figure | null = null
+  let bestRank = 0
   for (const figure of db.figures) {
     const release = releaseById.get(figure.release_id)
     if (!release || release.brand_id !== brandId) continue
-    if (nameKey(figure.name) !== wanted) continue
-    if (boxKey(figure.box_number ?? release.box_number) === wantedBox) return figure
+    const figureBox = boxKey(figure.box_number ?? release.box_number)
+    const bare = nameKey(figure.name)
+    // The name as the app shows it. Only a figure with a box number has one on the end of
+    // its label to take off; a "#" inside the label of a figure without one is part of its name.
+    const shown = figure.label === null ? null : figureBox === '' ? nameKey(figure.label) : labelStem(figure.label)
+    for (const entry of typed) {
+      if (entry.box !== figureBox) continue
+      const rank = shown !== null && entry.saved === shown ? 3 : shown !== null && entry.name === shown ? 2 : entry.name === bare ? 1 : 0
+      if (rank > bestRank) {
+        best = figure
+        bestRank = rank
+      }
+    }
   }
-  return null
+  return best
 }
 
 // ---------------------------------------------------------------------------------------
@@ -222,7 +282,8 @@ export function buildStandalone(form: StandaloneForm): { ok: true; input: Standa
   const url = form.url.trim()
   if (url !== '' && !/^https?:\/\//i.test(url)) return { ok: false, message: 'The link should start with https://' }
 
-  const label = popLabel(name, box)
+  // The Chase tick goes into the label too: "Aaron Burr (Chase) #02", as his file writes a Chase.
+  const label = popLabel(name, box, form.chase ? 'Chase' : 'Standard')
   return {
     ok: true,
     input: {

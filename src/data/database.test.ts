@@ -1296,7 +1296,8 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     await raises('a missing signer is refused too', () => q(`insert into public.copy_signatures (copy_id, signed_by) values ($1, null)`, [h2]), /null value|not-null/)
     await raises('"how many were signed" cannot be zero', () => q(`update public.copy_signatures set signed_count = 0 where copy_id = $1`, [hlSigned]), /check/)
     await raises('or negative', () => q(`update public.copy_signatures set signed_count = -5 where copy_id = $1`, [hlSigned]), /check/)
-    await raises('a signature needs a copy that exists', () => q(`insert into public.copy_signatures (copy_id, signed_by) values ($1, 'Nobody')`, [hlMissing]), /foreign key/)
+    // (Refused by the rule that the copy must be mine, which is asked before the database looks for the copy at all.)
+    await raises('a signature needs a copy that exists', () => q(`insert into public.copy_signatures (copy_id, signed_by) values ($1, 'Nobody')`, [hlMissing]), /row-level security policy for table "copy_signatures"/)
     hlSigRow = (await hlSig(hlSigned))!
     ok('the refused changes left the signature as it was', hlSigRow.signed_by === 'Lin-Manuel Miranda' && hlSigRow.signed_count === 250 && (await hlCount('copy_signatures')) === 2)
     // What the app does when the copy already has one: the same insert, changed into an update.
@@ -1328,6 +1329,9 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     const hlFileFig = await one(`insert into public.figures (release_id, code, name, variant) values ($1, 'F-001', 'From the file', 'Hero') returning id`, [hlFileRel])
     const hlFileCopy = await one(`insert into public.copies (code, release_id, figure_id, bucket, status) values ('C-0001', $1, $2, 'for_sale', 'in_hand') returning id`, [hlFileRel, hlFileFig])
     const hlSoldCopy = await one(`insert into public.copies (code, release_id, figure_id, bucket, status) values ('SOLD-17-1', $1, $2, 'for_sale', 'sold') returning id`, [hlFileRel, hlFileFig])
+    // A copy of the Pop added by hand that has been sold since (on his other device, say), and one that has been sent off.
+    const hlHandSold = await one(`insert into public.copies (code, release_id, figure_id, bucket, status, cost_cents, source_note) values ('AC-0003', $1, $2, 'for_sale', 'sold', 800, 'Added in the app') returning id`, [hlRel, hlFig])
+    const hlHandShipped = await one(`insert into public.copies (release_id, figure_id, bucket, status, source_note) values ($1, $2, 'for_sale', 'shipped', 'Added in the app') returning id`, [hlRel, hlFig])
     // What hangs off the hand-made records: a signature on the copy, and a hunt list entry for the figure.
     await q(`insert into public.copy_signatures (copy_id, signed_by, authenticated_by, signed_count) values ($1, 'Leslie Odom Jr.', 'JSA', 100)`, [hlCopy])
     await q(`update public.hunt_items set figure_id = $2, brand_id = $3 where id = $1`, [hlWant, hlFig, hlFunko])
@@ -1362,7 +1366,7 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     }
     const hlLink = async (links: unknown, payload: unknown): Promise<Row> =>
       (await q('select public.sync_file_linked($1::jsonb, $2::jsonb) as counts', [JSON.stringify(links), JSON.stringify(payload)]))[0].counts
-    const hlWatched = [hlRel, hlTRel, hlFileRel, hlFig, hlTFig, hlFileFig, hlCopy, hlCopy2, hlTCopy, hlFileCopy, hlSoldCopy]
+    const hlWatched = [hlRel, hlTRel, hlFileRel, hlFig, hlTFig, hlFileFig, hlCopy, hlCopy2, hlTCopy, hlFileCopy, hlSoldCopy, hlHandSold, hlHandShipped]
     // My rows and their IDs, in one line: how many of each kind, how many syncs were recorded, and the ID of each record above.
     const hlState = async (): Promise<string> => JSON.stringify((await q(`
       select (select count(*)::int from public.releases) as releases, (select count(*)::int from public.figures) as figures,
@@ -1436,6 +1440,12 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     await hlRefused('a sold-history copy', { copies: [{ id: hlSoldCopy, code: 'C-7777' }] }, hlLinkedAlready('SOLD-17-1'))
     await hlRefused('a record given the file ID it already has', { figures: [{ id: hlFileFig, code: 'F-001' }] }, hlLinkedAlready('F-001'))
     await hlRefused('one already-linked figure among good links', { ...hlGood, figures: [...hlGood.figures, { id: hlFileFig, code: 'F-777' }] }, hlLinkedAlready('F-001'))
+
+    // A copy is linked only while it is in stock: the sync never touches a sold copy, so the file's copy would never be added.
+    const hlSoldSince = /^A copy chosen to be linked has been sold since\. Look at the list again, then sync\.$/
+    await hlRefused('a hand-made copy that has been sold since', { copies: [{ id: hlHandSold, code: 'FKC-0002' }] }, hlSoldSince)
+    await hlRefused('a hand-made copy with no ID that has been sent off', { copies: [{ id: hlHandShipped, code: 'FKC-0002' }] }, hlSoldSince)
+    await hlRefused('one sold copy among good links', { ...hlGood, copies: [...hlGood.copies, { id: hlHandSold, code: 'FKC-0002' }] }, hlSoldSince)
 
     // The file's ID must be free among my records of the same kind.
     const hlUsed = (code: string) => new RegExp(`^The ID ${code} is already used by another record\\.$`)
@@ -1528,6 +1538,9 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     await q(`delete from public.copy_signatures where copy_id = $1`, [hlCopy])
     await raises('another user cannot add a hunt item in my name', () => q(`insert into public.hunt_items (owner_id, name) values ('${U1}', 'Planted')`), /row-level security/)
     await raises('another user cannot add a signature in my name', () => q(`insert into public.copy_signatures (owner_id, copy_id, signed_by) values ('${U1}', '${hlSigned3}', 'Planted')`), /row-level security/)
+    // Nor in their own name on a copy of mine: a copy has room for one signature, and theirs would take it.
+    await raises('another user cannot add a signature of their own to my copy', () => q(`insert into public.copy_signatures (copy_id, signed_by) values ('${hlSigned3}', 'Planted')`), /row-level security/)
+    await raises('nor on my copy with their own name spelled out', () => q(`insert into public.copy_signatures (owner_id, copy_id, signed_by) values ('${U2}', '${hlCopy2}', 'Planted')`), /row-level security/)
     await raises('another user cannot link my figure', () => hlLink({ figures: [{ id: hlFileFig, code: 'F-900' }] }, { file_name: 'theirs.xlsx' }), hlGone)
     await raises('another user cannot link my hand-made copy', () => hlLink({ copies: [{ id: hlCopy2, code: 'FKC-0900' }] }, { file_name: 'theirs.xlsx' }), hlGone)
     await raises('their own figure that already has a file ID is refused in the same words', () => hlLink({ figures: [{ id: ltTheirFig, code: 'FK-900' }] }, { file_name: 'theirs.xlsx' }), hlLinkedAlready('FK-002'))
@@ -1564,6 +1577,9 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     ok('my hunt list is as I left it', (await hlCount('hunt_items')) === 2 && hlRow.name === 'Aaron Burr' && hlRow.found_on === null && hlRow.figure_id === hlFig && (await hlHunt(hlLinkedItem)).name === 'Wanted (Rare Chase)'
       && (await hlHunt(hlTheirItem)) === undefined, JSON.stringify(hlRow))
     ok('my signatures are as I left them', (await hlCount('copy_signatures')) === 2 && (await hlSig(hlSigned))!.signed_by === 'Lin-Manuel Miranda' && (await hlSig(hlCopy))!.signed_by === 'Leslie Odom Jr.')
+    await q(`insert into public.copy_signatures (copy_id, signed_by) values ($1, 'Daveed Diggs')`, [hlSigned3])
+    await q(`update public.copy_signatures set authenticated_by = 'PSA' where copy_id = $1`, [hlSigned3])
+    ok('and I can still sign a copy of mine that another user tried to sign', (await hlSig(hlSigned3))!.signed_by === 'Daveed Diggs' && (await hlSig(hlSigned3))!.authenticated_by === 'PSA' && (await hlSig(hlSigned3))!.owner_id === U1)
     ok('my release that shares an ID with theirs kept its own name', (await q('select name from public.releases where id = $1', [hlFileRel]))[0].name === 'From the file')
 
     await db.exec('reset role')

@@ -10,6 +10,7 @@ import {
   figureChange,
   forgetStorageAlias,
   friendlyDataError,
+  GONE,
   HUNT_COLUMNS,
   huntRow,
   isNamed,
@@ -23,9 +24,14 @@ import {
   newFigureRows,
   PACKAGE_PRESET_COLUMNS,
   packagePresetFromRow,
+  saveNewRelease,
+  saveSignature,
   sendLinkedSync,
   sendSync,
+  signatureChange,
+  SIGNED_COPY_GONE,
   signatureRow,
+  signedCopyMissing,
   standaloneFigureFields,
   STORAGE_ALIAS_COLUMNS,
   unlinkMissingFigures,
@@ -33,7 +39,7 @@ import {
 } from './inventory'
 // Types only: nothing of the store is loaded here.
 import type { NewRelease } from './store'
-import type { HuntItem, ListingText, PackagePreset } from './types'
+import type { Figure, HuntItem, ListingText, PackagePreset, Release } from './types'
 
 describe('friendlyDataError: database errors in plain language', () => {
   it('explains a repeat import', () => {
@@ -315,9 +321,10 @@ describe('the figures of a new release, as they are saved', () => {
     if (!built.ok) throw new Error(built.message)
     // The form's result is exactly what the store's addRelease accepts.
     const input: NewRelease = built.input
-    expect(input).toMatchObject({ brand_id: 'b-fk', name: 'Sirius Black #222', box_number: '222', edition_size: 5000, standalone: true })
+    // (A Chase says so in its label, as his Funko file writes it.)
+    expect(input).toMatchObject({ brand_id: 'b-fk', name: 'Sirius Black (Chase) #222', box_number: '222', edition_size: 5000, standalone: true })
     expect(newFigureRows(input)).toEqual([
-      { name: 'Sirius Black', variant: 'Chase', label: 'Sirius Black #222', box_number: '222', pop_line: 'Pop! Harry Potter', product_type: null, special_feature: null, stickers: null, sticker_info: null },
+      { name: 'Sirius Black', variant: 'Chase', label: 'Sirius Black (Chase) #222', box_number: '222', pop_line: 'Pop! Harry Potter', product_type: null, special_feature: null, stickers: null, sticker_info: null },
     ])
   })
 
@@ -725,5 +732,411 @@ describe('a new storage place cannot take another place’s earlier name', () =>
     expect(earlierNameTaken({ place: 'Blue tub', earlier: 'Thrilljoy Selling Bag 02' })).toBe(
       'Blue tub used to be called Thrilljoy Selling Bag 02, and a data file may still use that name for it. Choose another name.',
     )
+  })
+})
+
+// ---------------------------------------------------------------------------------------
+// Saves that go table by table: a small stand-in database that keeps rows, refuses an id or
+// an ID that is taken, and can lose an answer (the save lands, the reply never arrives) or
+// be out of reach (nothing lands).
+// ---------------------------------------------------------------------------------------
+
+type Stored = Record<string, unknown>
+const LOST = { code: '', message: 'TypeError: Load failed' }
+
+function fakeDatabase(start: Record<string, Stored[]> = {}) {
+  const tables: Record<string, Stored[]> = structuredClone(start)
+  const keyOf = (table: string) => (table === 'copy_signatures' ? 'copy_id' : 'id')
+  /** Every request sent, in order: "insert figures", "update releases", ... */
+  const sent: Array<{ call: string; values?: unknown }> = []
+  /** The next answers to lose, by call: the save lands, the reply does not. */
+  const lose: string[] = []
+  /** The next requests that are turned away with this problem, by call: nothing lands. */
+  const refuse: Array<{ call: string; problem: { code: string; message: string } }> = []
+  let offline = false
+  let made = 0
+
+  function run(table: string, op: 'insert' | 'update' | 'delete', values: unknown, where: [string, unknown] | null): { rows: Stored[]; error: { code: string; message: string } | null } {
+    const call = `${op} ${table}`
+    sent.push(values === undefined ? { call } : { call, values })
+    if (offline) return { rows: [], error: LOST }
+    const refused = refuse.findIndex((item) => item.call === call)
+    if (refused >= 0) return { rows: [], error: refuse.splice(refused, 1)[0].problem }
+    const rows = (tables[table] ??= [])
+    const key = keyOf(table)
+    let out: Stored[] = []
+    if (op === 'insert') {
+      const adding = (Array.isArray(values) ? values : [values]).map((row) => ({ [key]: `made-${++made}`, ...(row as Stored) }))
+      for (const row of adding) {
+        if (rows.some((item) => item[key] === row[key])) return { rows: [], error: { code: '23505', message: `duplicate key value violates unique constraint "${table}_pkey"` } }
+        if (row.code != null && rows.some((item) => item.code === row.code)) return { rows: [], error: { code: '23505', message: `duplicate key value violates unique constraint "${table}_owner_id_code_key"` } }
+      }
+      rows.push(...adding)
+      out = adding
+    } else {
+      const matching = rows.filter((row) => where !== null && row[where[0]] === where[1])
+      if (op === 'update') for (const row of matching) Object.assign(row, values)
+      else {
+        if (table === 'releases' && matching.some((release) => (tables.figures ?? []).some((figure) => figure.release_id === release.id))) {
+          return { rows: [], error: { code: '23503', message: 'update or delete on table "releases" violates foreign key constraint' } }
+        }
+        tables[table] = rows.filter((row) => !matching.includes(row))
+      }
+      out = matching
+    }
+    const lost = lose.indexOf(call)
+    if (lost >= 0) {
+      lose.splice(lost, 1)
+      return { rows: [], error: LOST }
+    }
+    return { rows: structuredClone(out), error: null }
+  }
+
+  function request(table: string, op: 'insert' | 'update' | 'delete', values?: unknown) {
+    let where: [string, unknown] | null = null
+    let shape: 'many' | 'single' | 'maybe' = 'many'
+    const query = {
+      eq(column: string, value: unknown) {
+        where = [column, value]
+        return query
+      },
+      select: () => query,
+      single() {
+        shape = 'single'
+        return query
+      },
+      maybeSingle() {
+        shape = 'maybe'
+        return query
+      },
+      then<T>(resolve: (answer: { data: unknown; error: { code: string; message: string } | null }) => T) {
+        return Promise.resolve().then(() => {
+          const { rows, error } = run(table, op, values, where)
+          if (error) return resolve({ data: null, error })
+          if (shape === 'many') return resolve({ data: rows, error: null })
+          if (rows.length === 0 && shape === 'single') return resolve({ data: null, error: { code: 'PGRST116', message: 'Cannot coerce the result to a single JSON object' } })
+          return resolve({ data: rows[0] ?? null, error: null })
+        })
+      },
+    }
+    return query
+  }
+
+  const client = {
+    from: (table: string) => ({
+      insert: (values: unknown) => request(table, 'insert', values),
+      update: (values: unknown) => request(table, 'update', values),
+      delete: () => request(table, 'delete'),
+    }),
+  }
+  return {
+    client: client as unknown as SupabaseClient,
+    tables,
+    sent,
+    lose,
+    refuse,
+    setOffline: (value: boolean) => void (offline = value),
+    calls: () => sent.map((item) => item.call),
+  }
+}
+
+describe('saveNewRelease: a release or a Pop added by hand is saved once, however often the button is tapped', () => {
+  const RELEASE = '11111111-1111-4111-8111-111111111111'
+  const FIGURE = '22222222-2222-4222-8222-222222222222'
+  const CHASE = '33333333-3333-4333-8333-333333333333'
+  const pop = (over: Partial<NewRelease> = {}): NewRelease => ({
+    brand_id: 'b-fk',
+    name: 'Aaron Burr #02',
+    license: null,
+    edition_size: null,
+    exclusive: null,
+    barcode: null,
+    box_number: '02',
+    url: null,
+    standalone: true,
+    new_id: RELEASE,
+    figures: [{ name: 'Aaron Burr', variant: 'Standard', label: 'Aaron Burr #02', box_number: '02', new_id: FIGURE }],
+    ...over,
+  })
+
+  /** The app's memory and its "read again", as the store hands them over. */
+  function device(database: ReturnType<typeof fakeDatabase>, start: { releases?: Release[]; figures?: Figure[] } = {}) {
+    let memory = { releases: start.releases ?? [], figures: start.figures ?? [] }
+    let reads = 0
+    let canRead = true
+    return {
+      memory: () => memory,
+      reread: async () => {
+        if (!canRead) throw new Error('offline')
+        reads += 1
+        memory = { releases: structuredClone(database.tables.releases ?? []) as unknown as Release[], figures: structuredClone(database.tables.figures ?? []) as unknown as Figure[] }
+      },
+      reads: () => reads,
+      setCanRead: (value: boolean) => void (canRead = value),
+    }
+  }
+  const save = (database: ReturnType<typeof fakeDatabase>, on: ReturnType<typeof device>, input: NewRelease = pop()) => saveNewRelease(database.client, input, on.memory, on.reread)
+  const said = async (attempt: Promise<unknown>): Promise<string> => attempt.then(() => 'saved', (problem: unknown) => (problem instanceof DataError ? problem.message : `not a DataError: ${String(problem)}`))
+  const codes = (database: ReturnType<typeof fakeDatabase>, table: string) => (database.tables[table] ?? []).map((row) => row.code)
+
+  it('saves the release and its figure under the ids the form made up, with the next IDs', async () => {
+    const database = fakeDatabase({ releases: [{ id: 'r-old', code: 'AR-004', name: 'Earlier' }], figures: [{ id: 'f-old', release_id: 'r-old', code: 'AF-009', name: 'Earlier' }] })
+    const on = device(database)
+    await on.reread()
+    const { release, figures } = await save(database, on)
+    expect(release).toMatchObject({ id: RELEASE, code: 'AR-005', name: 'Aaron Burr #02', standalone: true, box_number: '02' })
+    expect(figures).toMatchObject([{ id: FIGURE, release_id: RELEASE, code: 'AF-010', name: 'Aaron Burr', variant: 'Standard', label: 'Aaron Burr #02' }])
+    expect(database.calls()).toEqual(['insert releases', 'insert figures'])
+    // Nothing the database does not store is sent.
+    expect(Object.keys(database.tables.releases[1])).not.toContain('new_id')
+    expect(Object.keys(database.tables.releases[1])).not.toContain('figures')
+    expect(Object.keys(database.tables.figures[1])).not.toContain('new_id')
+  })
+
+  it('the figure was saved but its answer was lost: tapping again adds nothing', async () => {
+    const database = fakeDatabase()
+    const on = device(database)
+    database.lose.push('insert figures')
+    expect(await said(save(database, on))).toBe('Can’t reach the database. Check your internet connection and try again.')
+    // It did land: one release, one figure. The app read again, so it knows.
+    expect([database.tables.releases.length, database.tables.figures.length]).toEqual([1, 1])
+    expect(on.memory().figures.map((figure) => figure.id)).toEqual([FIGURE])
+    // (The release is not taken away again: its figure is there.)
+    expect(database.calls()).toEqual(['insert releases', 'insert figures'])
+
+    const { release, figures } = await save(database, on)
+    expect([release.id, figures.map((figure) => figure.id)]).toEqual([RELEASE, [FIGURE]])
+    expect([database.tables.releases.length, database.tables.figures.length]).toEqual([1, 1])
+    expect([codes(database, 'releases'), codes(database, 'figures')]).toEqual([['AR-001'], ['AF-001']])
+    // The second tap added nothing: it only stored what is on the form.
+    expect(database.calls().slice(2)).toEqual(['update releases', 'update figures'])
+  })
+
+  it('the same, when the app could not even read again (still no signal): the next tap finds what was saved', async () => {
+    const database = fakeDatabase()
+    const on = device(database)
+    database.lose.push('insert figures')
+    on.setCanRead(false)
+    expect(await said(save(database, on))).toBe('Can’t reach the database. Check your internet connection and try again.')
+    expect(on.memory()).toEqual({ releases: [], figures: [] })
+    // The signal is back. Memory still knows nothing of the first try.
+    on.setCanRead(true)
+    const { release, figures } = await save(database, on)
+    expect([release.id, release.code, figures.map((figure) => [figure.id, figure.code])]).toEqual([RELEASE, 'AR-001', [[FIGURE, 'AF-001']]])
+    expect([database.tables.releases.length, database.tables.figures.length]).toEqual([1, 1])
+    // The id was taken, so it read again and found its own earlier save.
+    expect(database.calls().slice(2)).toEqual(['insert releases', 'update releases', 'update figures'])
+  })
+
+  it('the release was saved but its answer was lost: tapping again leaves one release, with its figure', async () => {
+    const database = fakeDatabase()
+    const on = device(database)
+    database.lose.push('insert releases')
+    expect(await said(save(database, on))).toBe('Can’t reach the database. Check your internet connection and try again.')
+    expect([database.tables.releases.length, (database.tables.figures ?? []).length]).toEqual([1, 0])
+    await save(database, on)
+    expect([database.tables.releases.length, database.tables.figures.length]).toEqual([1, 1])
+    expect(database.tables.figures[0]).toMatchObject({ id: FIGURE, release_id: RELEASE, code: 'AF-001' })
+  })
+
+  it('nothing reached the database at all: tapping again saves it, once', async () => {
+    const database = fakeDatabase()
+    const on = device(database)
+    database.setOffline(true)
+    on.setCanRead(false)
+    expect(await said(save(database, on))).toBe('Can’t reach the database. Check your internet connection and try again.')
+    database.setOffline(false)
+    on.setCanRead(true)
+    await save(database, on)
+    expect([database.tables.releases.length, database.tables.figures.length]).toEqual([1, 1])
+  })
+
+  it('what he corrected on the form between the two taps is what ends up saved', async () => {
+    const database = fakeDatabase()
+    const on = device(database)
+    database.lose.push('insert figures')
+    await said(save(database, on))
+    const corrected = pop({ name: 'Aaron Burr #2', box_number: '2', figures: [{ name: 'Aaron Burr', variant: 'Standard', label: 'Aaron Burr #2', box_number: '2', pop_line: 'Pop! Broadway', new_id: FIGURE }] })
+    const { release, figures } = await save(database, on, corrected)
+    expect(release).toMatchObject({ id: RELEASE, code: 'AR-001', name: 'Aaron Burr #2', box_number: '2' })
+    expect(figures).toMatchObject([{ id: FIGURE, code: 'AF-001', label: 'Aaron Burr #2', box_number: '2', pop_line: 'Pop! Broadway' }])
+    expect([database.tables.releases.length, database.tables.figures.length]).toEqual([1, 1])
+  })
+
+  it('a Hero and a Chase are saved together, and once', async () => {
+    const database = fakeDatabase()
+    const on = device(database)
+    const both = pop({ name: 'PIX! Draco Malfoy', standalone: undefined, box_number: null, figures: [{ name: 'Draco Malfoy', variant: 'Hero', new_id: FIGURE }, { name: 'Draco Malfoy', variant: 'Chase', new_id: CHASE }] })
+    database.lose.push('insert figures')
+    await said(save(database, on, both))
+    const { figures } = await save(database, on, both)
+    expect(figures.map((figure) => [figure.id, figure.code, figure.variant])).toEqual([
+      [FIGURE, 'AF-001', 'Hero'],
+      [CHASE, 'AF-002', 'Chase'],
+    ])
+    expect(database.tables.figures).toHaveLength(2)
+    // A Chase typed in only for the second tap is added then, next to the Hero that was already saved.
+    const later = fakeDatabase()
+    const phone = device(later)
+    later.lose.push('insert figures')
+    await said(save(later, phone, { ...both, figures: [both.figures[0], { name: '', variant: 'Chase', new_id: CHASE }] }))
+    expect(later.tables.figures).toHaveLength(1)
+    const second = await save(later, phone, both)
+    expect(second.figures.map((figure) => [figure.id, figure.code])).toEqual([
+      [FIGURE, 'AF-001'],
+      [CHASE, 'AF-002'],
+    ])
+    expect(later.tables.figures).toHaveLength(2)
+  })
+
+  it('an ID another device took a moment ago: it reads again and uses the next one, still once', async () => {
+    const database = fakeDatabase({ releases: [{ id: 'r-theirs', code: 'AR-001', name: 'Made on the phone' }], figures: [{ id: 'f-theirs', release_id: 'r-theirs', code: 'AF-001', name: 'Made on the phone' }] })
+    const on = device(database)
+    const { release, figures } = await save(database, on)
+    expect([release.code, figures[0].code]).toEqual(['AR-002', 'AF-002'])
+    expect([database.tables.releases.length, database.tables.figures.length]).toEqual([2, 2])
+    // One read was enough: it showed both IDs that were taken.
+    expect(on.reads()).toBe(1)
+    expect(database.calls()).toEqual(['insert releases', 'insert releases', 'insert figures'])
+  })
+
+  it('a figure the database refuses: the release is not left behind', async () => {
+    const database = fakeDatabase()
+    const on = device(database)
+    database.refuse.push({ call: 'insert figures', problem: { code: '23514', message: 'new row violates check constraint' } })
+    expect(await said(save(database, on))).toMatch(/^The database refused one of the rows/)
+    expect(database.tables.releases).toEqual([])
+    expect(database.calls()).toEqual(['insert releases', 'insert figures', 'delete releases'])
+  })
+
+  it('a release this device still remembers but the database no longer holds is added afresh, not reported as a failure', async () => {
+    // An earlier try's release was removed again (its figure was refused) after this device had read it.
+    const database = fakeDatabase()
+    const on = device(database, { releases: [{ id: RELEASE, code: 'AR-001', name: 'Aaron Burr #02' } as Release] })
+    const { release, figures } = await save(database, on)
+    expect(release.id).toBe(RELEASE)
+    expect(figures.map((figure) => [figure.id, figure.release_id])).toEqual([[FIGURE, RELEASE]])
+    expect([database.tables.releases.length, database.tables.figures.length]).toEqual([1, 1])
+    expect(database.calls()).toEqual(['update releases', 'insert releases', 'insert figures'])
+  })
+
+  it('still needs a name and a figure, before anything is sent', async () => {
+
+    const database = fakeDatabase()
+    const on = device(database)
+    expect(await said(save(database, on, pop({ name: '  ' })))).toBe('The figure needs a name.')
+    expect(await said(save(database, on, pop({ name: ' ', standalone: false })))).toBe('The release needs a name.')
+    expect(await said(save(database, on, pop({ standalone: false, figures: [] })))).toBe('Add at least one figure (a Hero or a Chase) to the release.')
+    expect(database.sent).toEqual([])
+  })
+
+  it('without ids from the form (an older screen) it saves as it always did', async () => {
+    const database = fakeDatabase()
+    const on = device(database)
+    const { new_id: _release, figures: withIds, ...rest } = pop()
+    const { release, figures } = await save(database, on, { ...rest, figures: withIds.map(({ new_id: _figure, ...figure }) => figure) })
+    expect([release.code, figures.map((figure) => figure.code)]).toEqual(['AR-001', ['AF-001']])
+    expect(figures[0].release_id).toBe(release.id)
+    expect(release.id).not.toBe(RELEASE)
+  })
+
+  it('the ids reach the rows only when every figure has one', () => {
+    expect(newFigureRows({ figures: [{ name: 'Bloo', variant: 'Hero', new_id: FIGURE }, { name: 'Bloo', variant: 'Chase', new_id: CHASE }] })).toEqual([
+      { id: FIGURE, name: 'Bloo', variant: 'Hero' },
+      { id: CHASE, name: 'Bloo', variant: 'Chase' },
+    ])
+    expect(newFigureRows({ figures: [{ name: 'Bloo', variant: 'Hero', new_id: FIGURE }, { name: 'Bloo', variant: 'Chase' }] })).toEqual([
+      { name: 'Bloo', variant: 'Hero' },
+      { name: 'Bloo', variant: 'Chase' },
+    ])
+    // A figure left without a name is not made, and does not need an id.
+    expect(newFigureRows({ figures: [{ name: 'Bloo', variant: 'Hero', new_id: FIGURE }, { name: ' ', variant: 'Chase' }] })).toEqual([{ id: FIGURE, name: 'Bloo', variant: 'Hero' }])
+  })
+})
+
+describe('saveSignature: only the boxes he changed are written to a signature that is already there', () => {
+  const COPY = 'c-1'
+  const onComputer = { copy_id: COPY, signed_by: 'Gary Oldman', authenticated_by: 'JSA', signed_count: null }
+  const reader = () => {
+    let reads = 0
+    return { reread: async () => void reads++, reads: () => reads }
+  }
+
+  it('names only the boxes he changed, tidied; with none named, the whole form', () => {
+    const form = { signed_by: ' Gary  Oldman ', authenticated_by: ' ', signed_count: 250 }
+    expect(signatureChange(form, ['signed_count'])).toEqual({ signed_count: 250 })
+    expect(signatureChange(form, ['authenticated_by', 'signed_by'])).toEqual({ signed_by: 'Gary Oldman', authenticated_by: null })
+    expect(signatureChange(form, [])).toEqual({})
+    expect(signatureChange(form)).toEqual({ signed_by: 'Gary Oldman', authenticated_by: null, signed_count: 250 })
+    // What is on the form is still checked, whichever boxes changed.
+    expect(refusal(() => signatureChange({ ...form, signed_by: ' ' }, ['signed_count']))).toBe('Type who signed it.')
+  })
+
+  it('a phone that has not caught up does not undo "Authenticated by" typed on the computer', async () => {
+    // The computer filled in JSA. The phone still shows that box blank; he types 250 in "How many were signed".
+    const database = fakeDatabase({ copy_signatures: [onComputer] })
+    const { reread } = reader()
+    const saved = await saveSignature(database.client, COPY, { signed_by: 'Gary Oldman', authenticated_by: null, signed_count: 250 }, { changed: ['signed_count'], known: true, reread })
+    expect(database.sent).toEqual([{ call: 'update copy_signatures', values: { signed_count: 250 } }])
+    expect(database.tables.copy_signatures).toEqual([{ copy_id: COPY, signed_by: 'Gary Oldman', authenticated_by: 'JSA', signed_count: 250 }])
+    // What comes back is the record as the database holds it, JSA included, so memory catches up.
+    expect(saved).toEqual({ copy_id: COPY, signed_by: 'Gary Oldman', authenticated_by: 'JSA', signed_count: 250 })
+  })
+
+  it('with nothing changed, nothing is sent', async () => {
+    const database = fakeDatabase({ copy_signatures: [onComputer] })
+    expect(await saveSignature(database.client, COPY, { signed_by: 'Gary Oldman', authenticated_by: null, signed_count: null }, { changed: [], known: true, reread: reader().reread })).toBeNull()
+    expect(database.sent).toEqual([])
+  })
+
+  it('a copy marked as signed for the first time takes the whole form', async () => {
+    const database = fakeDatabase()
+    const saved = await saveSignature(database.client, COPY, { signed_by: ' Gary Oldman ', authenticated_by: 'JSA', signed_count: null }, { known: false, reread: reader().reread })
+    expect(database.sent).toEqual([{ call: 'insert copy_signatures', values: { copy_id: COPY, signed_by: 'Gary Oldman', authenticated_by: 'JSA', signed_count: null } }])
+    expect(saved).toEqual({ copy_id: COPY, signed_by: 'Gary Oldman', authenticated_by: 'JSA', signed_count: null })
+  })
+
+  it('a record that turns out to be there already (the other device, or a retry) is changed, not added twice', async () => {
+    const database = fakeDatabase({ copy_signatures: [{ ...onComputer, signed_by: 'Somebody' }] })
+    const saved = await saveSignature(database.client, COPY, { signed_by: 'Gary Oldman', authenticated_by: null, signed_count: 100 }, { known: false, reread: reader().reread })
+    expect(database.calls()).toEqual(['insert copy_signatures', 'update copy_signatures'])
+    expect(saved).toEqual({ copy_id: COPY, signed_by: 'Gary Oldman', authenticated_by: null, signed_count: 100 })
+    expect(database.tables.copy_signatures).toHaveLength(1)
+  })
+
+  it('a record taken off on the other device since is put back as the form has it', async () => {
+    const database = fakeDatabase({ copy_signatures: [] })
+    const saved = await saveSignature(database.client, COPY, { signed_by: 'Gary Oldman', authenticated_by: 'JSA', signed_count: 250 }, { changed: ['signed_count'], known: true, reread: reader().reread })
+    expect(database.calls()).toEqual(['update copy_signatures', 'insert copy_signatures'])
+    expect(saved).toEqual({ copy_id: COPY, signed_by: 'Gary Oldman', authenticated_by: 'JSA', signed_count: 250 })
+  })
+
+  it('a copy that is no longer there: the app reads again and says so, however the database put it', async () => {
+    const missing = { code: '23503', message: 'insert or update on table "copy_signatures" violates foreign key constraint' }
+    // The rule that a signature's copy must be his own is asked before the database looks for the copy.
+    const notHis = { code: '42501', message: 'new row violates row-level security policy for table "copy_signatures"' }
+    for (const problem of [missing, notHis]) {
+      expect(signedCopyMissing(problem)).toBe(true)
+      const database = fakeDatabase()
+      database.refuse.push({ call: 'insert copy_signatures', problem })
+      const on = reader()
+      await expect(saveSignature(database.client, COPY, { signed_by: 'Gary Oldman', authenticated_by: null, signed_count: null }, { known: false, reread: on.reread })).rejects.toThrow(SIGNED_COPY_GONE)
+      expect(on.reads()).toBe(1)
+    }
+    expect(SIGNED_COPY_GONE).toBe('That copy is no longer in the app. The app has refreshed; please look again.')
+    // Not being allowed to use the table at all is another matter, and is not passed off as a missing copy.
+    const denied = { code: '42501', message: 'permission denied for table copy_signatures' }
+    expect(signedCopyMissing(denied)).toBe(false)
+    const database = fakeDatabase()
+    database.refuse.push({ call: 'insert copy_signatures', problem: denied })
+    await expect(saveSignature(database.client, COPY, { signed_by: 'Gary Oldman', authenticated_by: null, signed_count: null }, { known: false, reread: reader().reread })).rejects.toThrow(/^The database refused this\./)
+  })
+
+  it('a record that vanishes between the two tries: the app reads again and says it has changed', async () => {
+    const database = fakeDatabase()
+    database.refuse.push({ call: 'insert copy_signatures', problem: { code: '23505', message: 'duplicate key value violates unique constraint "copy_signatures_pkey"' } })
+    const on = reader()
+    await expect(saveSignature(database.client, COPY, { signed_by: 'Gary Oldman', authenticated_by: null, signed_count: null }, { known: false, reread: on.reread })).rejects.toThrow(GONE)
+    expect(on.reads()).toBe(1)
   })
 })

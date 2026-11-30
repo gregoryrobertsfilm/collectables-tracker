@@ -1,5 +1,5 @@
-import type { Db } from '../../data/types'
-import type { ImportData } from './model'
+import type { Copy, Db } from '../../data/types'
+import type { ImportCopy, ImportData } from './model'
 
 /**
  * Working out what a data file changes (brief: "sync by ID").
@@ -7,7 +7,8 @@ import type { ImportData } from './model'
  * The file is the source of truth for inventory. Rows are matched by their IDs (Copy ID,
  * Figure ID, Release ID, Listing ID), which never change between versions of a file:
  *  - a row already in the app is updated, a new row is added, nothing is ever duplicated;
- *  - a copy that has left the file is taken out of stock (kept as history, never deleted);
+ *  - a copy that has left the file is taken out of stock (kept as history, never deleted),
+ *    and comes back into stock when a later file lists it again (`returningCopies`);
  *  - a listing that has left the file is ended (kept as history);
  *  - sales are not touched: Greg adds sales by hand.
  * The database function `sync_batch` applies it all in one step and keeps anything typed
@@ -46,6 +47,13 @@ export type SyncSummary = {
   retiring: string[]
   /** Of those, the ones that carry something typed in the app (a cost, or a place on a listing). */
   retiringWithData: string[]
+  /**
+   * Copies an earlier sync took out of stock that this file lists again: the sync puts them
+   * back in stock, in words ("C-0013 Millie (Hero), Thrilljoy Selling Bag 01"). They are
+   * counted under `copies.existing` too (the ID is already in the app), so the screen must
+   * show this list as well: it changes how many copies he has.
+   */
+  returning: string[]
   /** Listings being ended, in words. */
   ending: string[]
   /** Storage locations renamed in place. */
@@ -57,7 +65,7 @@ export type SyncSummary = {
   storageMatched: Array<{ earlier_name: string; name: string }>
   /** Sales in the file that are not in the app. They are NOT imported (sales are added by hand). */
   salesNotInApp: string[]
-  /** True when the app already matches the file as far as rows go (nothing to add, retire or end). */
+  /** True when the app already matches the file as far as rows go (nothing to add, bring back, retire or end). */
   nothingNew: boolean
 }
 
@@ -99,6 +107,32 @@ export function storageNameMap(data: Pick<ImportData, 'storage_locations' | 'sto
       if (written !== undefined && !current.has(key(written))) now = earlier.get(key(written))
     }
     if (now !== undefined) out.set(key(name), now)
+  }
+  return out
+}
+
+/**
+ * The copies a sync of this file puts BACK in stock: a copy in the app that is out of stock
+ * ("sold") with no sale behind it, which is what an earlier sync does to a copy that left
+ * the file, and that the file now lists again. Each with the file's row for it.
+ *
+ * This must stay the same rule as the database's (migration 0007, `sync_batch`: a copy
+ * whose status is 'sold' and that is on no sale becomes 'in_hand'). A copy sold through a
+ * real sale, and a shipped one, are history and are left exactly as they are.
+ */
+export function returningCopies(data: Pick<ImportData, 'copies'>, db: Pick<Db, 'copies' | 'saleCopies'>): Array<{ file: ImportCopy; app: Copy }> {
+  const onSale = new Set(db.saleCopies.map((row) => row.copy_id))
+  const outOfStock = new Map<string, Copy>()
+  for (const copy of db.copies) if (copy.code !== null && copy.status === 'sold' && !onSale.has(copy.id)) outOfStock.set(copy.code, copy)
+  const out: Array<{ file: ImportCopy; app: Copy }> = []
+  if (outOfStock.size === 0) return out
+  const seen = new Set<string>()
+  for (const file of data.copies) {
+    // A sync leaves out the sold copies made up from the Sales tab.
+    if (file.status === 'sold' || file.status === 'shipped' || seen.has(file.code)) continue
+    seen.add(file.code)
+    const app = outOfStock.get(file.code)
+    if (app) out.push({ file, app })
   }
   return out
 }
@@ -154,6 +188,14 @@ export function buildSync(data: ImportData, db: Db, today: string): { payload: S
     ? db.listings.filter((listing) => listing.code !== null && listingFamily.test(listing.code) && !fileListingCodes.has(listing.code) && (listing.status === 'live' || listing.status === 'draft'))
     : []
   const platformById = new Map(db.platforms.map((p) => [p.id, p.name]))
+  // Copies coming back into stock, named with the place the file puts them in (the file wins for the place).
+  // and with the figure the file puts them under (a sealed box revealed in the app keeps its figure).
+  const fileFigureByCode = new Map(data.figures.map((figure) => [figure.code, figure]))
+  const returning = returningCopies({ copies }, db).map(({ file, app }) => {
+    const figure = (file.figure_code === null ? undefined : fileFigureByCode.get(file.figure_code)) ?? (app.figure_id ? figureById.get(app.figure_id) : undefined)
+    const name = figure ? (figure.label ?? `${figure.name} (${figure.variant})`) : 'Sealed blind box'
+    return `${file.code} ${name}${file.storage ? `, ${file.storage}` : ''}`
+  })
 
   // A rename the file asks for is dropped when its new name belongs to a place renamed in the
   // app: that place keeps the name he gave it (even if he called it by the file's short name).
@@ -180,6 +222,7 @@ export function buildSync(data: ImportData, db: Db, today: string): { payload: S
     retiringWithData: leaving
       .filter((copy) => copy.cost_cents !== null || attached.has(copy.id) || tagged.has(copy.id))
       .map(copyLabel),
+    returning: returning.sort((a, b) => a.localeCompare(b, 'en', { numeric: true })),
     ending: ending
       .map((listing) => `${listing.code} ${listing.title ?? ''} (${platformById.get(listing.platform_id) ?? 'Unknown'})`.replace(/\s+/g, ' ').trim())
       .sort((a, b) => a.localeCompare(b, 'en', { numeric: true })),
@@ -189,7 +232,15 @@ export function buildSync(data: ImportData, db: Db, today: string): { payload: S
     nothingNew: false,
   }
   summary.nothingNew =
-    summary.releases.add + summary.figures.add + summary.copies.add + summary.listings.add + summary.retiring.length + summary.ending.length + summary.renames.length === 0
+    summary.releases.add +
+      summary.figures.add +
+      summary.copies.add +
+      summary.listings.add +
+      summary.returning.length +
+      summary.retiring.length +
+      summary.ending.length +
+      summary.renames.length ===
+    0
 
   const { sales: _sales, sale_copies: _saleCopies, ...rest } = data
   void _sales

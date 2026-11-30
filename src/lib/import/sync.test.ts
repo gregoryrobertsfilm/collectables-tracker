@@ -189,3 +189,24 @@ describe('a Thrilljoy selling bag (which the file calls "Bag 01") renamed in the
     expect(summary.renames).toEqual(rename)
   })
 })
+
+describe('a copy an earlier sync took out of stock that the file lists again', () => {
+  const data = file(['Shelf'])
+  const withCopy = (over: Partial<Copy>, more: Partial<Db> = {}): Db => ({ ...app([['s1', 'Shelf']]), copies: [{ ...appCopy('C-0001', 's1'), ...over }], ...more })
+
+  it('is listed as coming back into stock, so the plan is not "nothing new"', () => {
+    const { summary, payload } = buildSync(data, withCopy({ status: 'sold' }), '2026-11-30')
+    expect(summary.copies).toEqual({ add: 0, existing: 1 })
+    expect(summary.returning).toEqual(['C-0001 Sealed blind box, Shelf'])
+    expect(summary.nothingNew).toBe(false)
+    // What is sent is the same as ever: the database brings the copy back by its ID.
+    expect(payload.copies.map((copy) => copy.code)).toEqual(['C-0001'])
+    expect(payload.retire_copy_codes).toEqual([])
+  })
+
+  it('is not listed when it is in stock, shipped, or was sold through a real sale: the sync leaves those as they are', () => {
+    expect(buildSync(data, withCopy({ status: 'in_hand' }), '2026-11-30').summary).toMatchObject({ returning: [], nothingNew: true })
+    expect(buildSync(data, withCopy({ status: 'shipped' }), '2026-11-30').summary).toMatchObject({ returning: [], nothingNew: true })
+    expect(buildSync(data, withCopy({ status: 'sold' }, { saleCopies: [{ sale_id: 'sale-1', copy_id: 'C-0001' }] }), '2026-11-30').summary).toMatchObject({ returning: [], nothingNew: true })
+  })
+})

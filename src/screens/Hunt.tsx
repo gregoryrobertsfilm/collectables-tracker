@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { Chip } from '../components/catalogue-ui'
 import { IconPlus, IconSearch, IconTrash } from '../components/icons'
+import { bringIntoView } from '../components/into-view'
 import { FigurePhoto, PhotoTile } from '../components/Photo'
 import { ConfirmRemove, RowError, RunnerError, useRunner, type Runner } from '../components/settings-list'
 import { Button, Card, EmptyState, LinkButton, PageHeader } from '../components/ui'
@@ -81,10 +82,10 @@ export function Hunt() {
       <RunnerError runner={runner} ids={onScreen} />
 
       {shown ? (
-        <div>
+        <FoundSpot key={shown.id}>
           <FoundNotice name={shown.name} addTo={shown.addTo} busy={runner.busy === shown.id} disabled={runner.busy !== null} onUndo={() => void putBack(shown.id)} />
           <RowError runner={runner} id={shown.id} />
-        </div>
+        </FoundSpot>
       ) : null}
 
       {wanted.length === 0 ? (
@@ -125,6 +126,15 @@ export function Hunt() {
       ) : null}
     </div>
   )
+}
+
+/**
+ * Where the notice after "Got it" is drawn: above the list. The row he tapped may be far
+ * down it, so the page scrolls to the notice the moment it appears (once per "Got it": the
+ * key on it is the row's), or the Undo and "Add the copy" would be out of sight.
+ */
+export function FoundSpot({ children }: { children: ReactNode }) {
+  return <div ref={bringIntoView}>{children}</div>
 }
 
 /** The picture of the catalogue figure a row is linked to, or the name's initials when it is just a name. */

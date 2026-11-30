@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Copy, CopySignature, Db, HuntItem } from '../data/types'
 import { buildCatalogue, type Catalogue } from '../lib/catalogue/build'
 import { baseDb, figure, release } from '../lib/listing-text/test-fixtures'
-import { DetailsForm, FigurePage } from './FigurePage'
+import { bringIntoView } from '../components/into-view'
+import { CopyProblem, DetailsForm, FigurePage } from './FigurePage'
 
 /**
  * The figure page drawn to text (no browser), for what step 5 adds to it: the hunt list
@@ -147,6 +148,38 @@ describe('a signed copy on the figure page', () => {
   })
 })
 
+describe('a copy’s Save that failed after its editor left the page', () => {
+  // Saving a copy's own changes can regroup the copies (it leaves its group of identical copies, or joins
+  // one), which takes its editor off the page before the signature's save has answered. The page says it then.
+  const said = 'FKC-0002: Your other changes were saved, but the signature was not. Can’t reach the database. Check your internet connection and try again.'
+
+  it('is said on the page as an alert, with the copy’s ID and what to do next', () => {
+    const { html, text } = draw(<CopyProblem text={said} />, baseDb)
+    expect(html).toContain('role="alert"')
+    expect(text).toContain(
+      `${said} What was not saved is no longer in the form. To finish, find that copy below (tap “Show each copy” first if it is in a group), tap “Edit this copy”, make that change again and tap Save.`,
+    )
+    // It must not say just to "save again": the editor opens without the part that failed, so that would send nothing.
+    expect(text).not.toContain('save again')
+  })
+
+  it('names the two buttons as the copies really show them', () => {
+    const db: Db = { ...baseDb, copies: [copy('FKC-0001', 'f-burr', 'r-burr'), copy('FKC-0002', 'f-burr', 'r-burr')] }
+    expect(page('f-burr', db).text).toContain('Show each copy')
+    expect(page('f-burr', { ...db, copies: db.copies.slice(0, 1) }).text).toContain('Edit this copy')
+  })
+
+  it('is scrolled into view the moment it appears', () => {
+    const notice = CopyProblem({ text: said }) as ReactElement<{ ref?: unknown }>
+    expect(notice.props.ref).toBe(bringIntoView)
+  })
+
+  it('is not on the page when nothing has failed', () => {
+    const db: Db = { ...baseDb, copies: [copy('FKC-0001', 'f-burr', 'r-burr')] }
+    expect(page('f-burr', db).text).not.toContain('To finish, find that copy below')
+  })
+})
+
 describe('the details of a figure on its own', () => {
   it('shows the sticker notes, when there are any', () => {
     const withNotes: Db = { ...baseDb, figures: baseDb.figures.map((f) => (f.id === 'f-burr' ? { ...f, sticker_info: 'Round silver sticker, bottom right' } : f)) }
@@ -216,7 +249,7 @@ describe('the details form', () => {
 
   it('says when the title was written by hand and so does not follow the name', () => {
     const { text } = form('r-king', 'f-king', withCodes)
-    expect(text).toContain('It stays shown as “King George #05 (Chase)”. That title was written by hand in your data file, so it does not follow the name and box number.')
+    expect(text).toContain('It stays shown as “King George #05 (Chase)”. That title was written by hand in your data file, so it does not follow the name, box number or variant.')
     expect(text).not.toContain('Shown as “King George #05”')
   })
 

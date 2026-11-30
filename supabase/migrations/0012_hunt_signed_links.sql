@@ -69,17 +69,28 @@ begin
   foreach t in array array['hunt_items', 'copy_signatures']
   loop
     execute format('alter table public.%I enable row level security', t);
-    execute format(
-      'create policy %I on public.%I for all to authenticated '
-      'using ((select auth.uid()) = owner_id) with check ((select auth.uid()) = owner_id)',
-      t || '_owner_only', t
-    );
     -- Start from nothing, then give the signed-in role only the four everyday rights.
     execute format('revoke all on table public.%I from public, anon, authenticated', t);
     execute format('grant select, insert, update, delete on table public.%I to authenticated', t);
   end loop;
 end;
 $$;
+
+create policy hunt_items_owner_only on public.hunt_items for all to authenticated
+  using ((select auth.uid()) = owner_id) with check ((select auth.uid()) = owner_id);
+
+-- A signature can only be written for a copy that is the signed-in user's own. A copy has
+-- room for one signature record, so without this another account could take that room on
+-- a copy that is not theirs, and its owner could then never record a signature on it.
+create policy copy_signatures_owner_only on public.copy_signatures for all to authenticated
+  using ((select auth.uid()) = owner_id)
+  with check (
+    (select auth.uid()) = owner_id
+    and exists (
+      select 1 from public.copies c
+      where c.id = copy_signatures.copy_id and c.owner_id = (select auth.uid())
+    )
+  );
 
 -- ---------------------------------------------------------------------------------------
 -- sync_file_linked: give hand-made records the file's IDs, then sync the file, all or
@@ -97,6 +108,9 @@ $$;
 --   * be given an ID that looks like a file's (letters, a dash, digits, and not starting
 --     with "A": R-001, F-012, C-0007, FK-002, FKC-0001), which no other record of the
 --     same kind has. A release and a figure may share one (a Pop's release and figure do).
+-- A copy must also still be in stock (in hand, or on its way). The sync leaves a sold copy
+-- exactly as it is, so a sold copy given the file's ID would stand in the way of the
+-- file's copy for good: it would never be added.
 -- No record, and no ID, may be named twice in one list.
 --
 -- payload: exactly what sync_file takes. It is handed on unchanged.
@@ -245,6 +259,17 @@ begin
     limit 1;
     if found then
       raise exception 'The record with the ID % is already linked to a data file.', v_code;
+    end if;
+
+    -- A copy is linked only while it is in stock. (Asked after the check above, so that the
+    -- same links sent a second time, after a lost reply, still answer "already linked".)
+    if exists (
+      select 1
+      from jsonb_to_recordset(v_list) as x(kind text, id uuid)
+      join public.copies c on c.id = x.id and c.owner_id = uid
+      where x.kind = 'copies' and c.status not in ('in_hand', 'incoming')
+    ) then
+      raise exception 'A copy chosen to be linked has been sold since. Look at the list again, then sync.';
     end if;
 
     -- The file's ID is free: no other record of the same kind has it.

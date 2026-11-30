@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { EMPTY_DB, type Db, type Figure, type Release } from '../../data/types'
-import { boxKey, brandIsStandalone, buildStandalone, emptyStandaloneForm, findSamePop, nameKey, popLabel, tidyBox, usedValues, type StandaloneForm } from './standalone'
+import { boxKey, brandIsStandalone, buildStandalone, emptyStandaloneForm, findSamePop, labelStem, nameKey, popLabel, tidyBox, usedValues, type StandaloneForm } from './standalone'
 
 const release = (id: string, over: Partial<Release> = {}): Release => ({
   id,
@@ -75,6 +75,28 @@ describe('the label of a figure on its own', () => {
     expect(tidyBox('')).toBeNull()
     expect(tidyBox(null)).toBeNull()
   })
+
+  it('says a Chase in brackets after the name, the way his Funko file does', () => {
+    expect(popLabel('Aaron Burr', '02', 'Chase')).toBe('Aaron Burr (Chase) #02')
+    expect(popLabel('Aaron Burr', null, 'Chase')).toBe('Aaron Burr (Chase)')
+    expect(popLabel('  Aaron   Burr ', ' #02 ', ' chase ')).toBe('Aaron Burr (chase) #02')
+  })
+
+  it('adds nothing for Standard, or when no variant is given', () => {
+    expect(popLabel('Aaron Burr', '02', 'Standard')).toBe('Aaron Burr #02')
+    expect(popLabel('Aaron Burr', '02', 'STANDARD')).toBe('Aaron Burr #02')
+    expect(popLabel('Aaron Burr', '02', null)).toBe('Aaron Burr #02')
+    expect(popLabel('Aaron Burr', '02', '  ')).toBe('Aaron Burr #02')
+  })
+
+  it('does not say Chase twice when the name already says it in brackets', () => {
+    expect(popLabel('The Joker (Chase)', '337', 'Chase')).toBe('The Joker (Chase) #337')
+    expect(popLabel('Mickey Mouse (Die-Cast Chase)', '07', 'Chase')).toBe('Mickey Mouse (Die-Cast Chase) #07')
+    expect(popLabel('Rumi (glow chase)', '2430', 'Chase')).toBe('Rumi (glow chase) #2430')
+    // "Chase" as part of the name itself is not the variant.
+    expect(popLabel('Chase Elliott', '05', 'Chase')).toBe('Chase Elliott (Chase) #05')
+    expect(popLabel('Eeyore (Flocked)', '1170', 'Chase')).toBe('Eeyore (Flocked) (Chase) #1170')
+  })
 })
 
 describe('comparing names and box numbers', () => {
@@ -98,6 +120,13 @@ describe('comparing names and box numbers', () => {
     expect(boxKey('')).toBe('')
     expect(boxKey(null)).toBe('')
     expect(boxKey('20')).not.toBe(boxKey('2'))
+  })
+
+  it('compares a label without the box number on its end', () => {
+    expect(labelStem('Aaron Burr #02')).toBe(nameKey('Aaron Burr'))
+    expect(labelStem('aaron burr #2')).toBe(labelStem('Aaron Burr #02'))
+    expect(labelStem('Scooby-Doo (Art Series) #11')).toBe(nameKey('scooby doo art series'))
+    expect(labelStem('Kramer (Golf)')).toBe(nameKey('Kramer Golf'))
   })
 })
 
@@ -211,6 +240,82 @@ describe('finding a Pop that is already in the app', () => {
   })
 })
 
+describe('finding a Pop by the name the app shows (its label)', () => {
+  // As the Funko file makes them: the name column is short, the label is what he sees.
+  const scooby = pop('FK-098', 'Scooby-Doo', '11', { label: 'Scooby-Doo (Art Series) #11' })
+  const dino = pop('FK-050', 'Dino', '406', { label: 'Dino (Yellow) #406' })
+  const kramer = pop('FK-361', 'Kramer', null, { label: 'Kramer (Golf)' })
+  const burr = pop('FK-001', 'Aaron Burr', '02')
+  const plain = pop('FK-200', 'Wednesday Addams', '811')
+  const diamond = pop('FK-201', 'Wednesday Addams', '811', { label: 'Wednesday Addams (Diamond, Spirit) #811' })
+  // No box number, and a "#" that is part of the name.
+  const team = pop('FK-300', 'Team', null, { label: 'Team #1 Fan' })
+  const db = dbOf([scooby, dino, kramer, burr, plain, diamond, team])
+
+  it('finds it when the name is typed the way the catalogue shows it', () => {
+    expect(findSamePop(db, 'funko', 'Scooby-Doo (Art Series)', '11')?.id).toBe('FK-098')
+    expect(findSamePop(db, 'funko', 'scooby doo art series', '#011')?.id).toBe('FK-098')
+    expect(findSamePop(db, 'funko', 'Dino (Yellow)', '406')?.id).toBe('FK-050')
+    expect(findSamePop(db, 'funko', 'dino yellow', '#0406')?.id).toBe('FK-050')
+  })
+
+  it('still finds it by the file’s own short name', () => {
+    expect(findSamePop(db, 'funko', 'Scooby-Doo', '11')?.id).toBe('FK-098')
+    expect(findSamePop(db, 'funko', 'Dino', '406')?.id).toBe('FK-050')
+  })
+
+  it('finds a Pop with no box number by its label', () => {
+    expect(findSamePop(db, 'funko', 'Kramer (Golf)', '')?.id).toBe('FK-361')
+    expect(findSamePop(db, 'funko', 'kramer golf', null)?.id).toBe('FK-361')
+    expect(findSamePop(db, 'funko', 'Kramer', '')?.id).toBe('FK-361')
+  })
+
+  it('understands the whole label typed into Name with the box number left blank', () => {
+    expect(findSamePop(db, 'funko', 'Aaron Burr #02', '')?.id).toBe('FK-001')
+    expect(findSamePop(db, 'funko', 'aaron burr # 2', null)?.id).toBe('FK-001')
+    expect(findSamePop(db, 'funko', 'Dino (Yellow) #406', '')?.id).toBe('FK-050')
+    expect(findSamePop(db, 'funko', 'Scooby-Doo (Art Series) #11', '  ')?.id).toBe('FK-098')
+    // With a box number typed, the box number typed is the one that counts.
+    expect(findSamePop(db, 'funko', 'Aaron Burr #02', '03')).toBeNull()
+  })
+
+  it('does not match the shown name with another box number, or with none', () => {
+    expect(findSamePop(db, 'funko', 'Scooby-Doo (Art Series)', '12')).toBeNull()
+    expect(findSamePop(db, 'funko', 'Dino (Yellow)', '407')).toBeNull()
+    expect(findSamePop(db, 'funko', 'Dino (Yellow)', '')).toBeNull()
+    expect(findSamePop(db, 'funko', 'Kramer (Golf)', '5')).toBeNull()
+    expect(findSamePop(db, 'funko', 'Dino (Yellow) #407', '')).toBeNull()
+  })
+
+  it('keeps a "#" inside the label of a Pop with no box number as part of its name', () => {
+    expect(findSamePop(db, 'funko', 'Team #1 Fan', '')?.id).toBe('FK-300')
+    expect(findSamePop(db, 'funko', 'Team', '1 Fan')).toBeNull()
+  })
+
+  it('returns the closest of two Pops that share a name and a box number', () => {
+    expect(findSamePop(db, 'funko', 'Wednesday Addams (Diamond, Spirit)', '811')?.id).toBe('FK-201')
+    expect(findSamePop(db, 'funko', 'Wednesday Addams', '811')?.id).toBe('FK-200')
+    // Whatever order they are held in.
+    const turned = dbOf([diamond, plain])
+    expect(findSamePop(turned, 'funko', 'Wednesday Addams (Diamond, Spirit)', '811')?.id).toBe('FK-201')
+    expect(findSamePop(turned, 'funko', 'Wednesday Addams', '811')?.id).toBe('FK-200')
+  })
+
+  it('tells a Chase from the ordinary one when told which is being added', () => {
+    const standard = pop('FK-001', 'Aaron Burr', '02')
+    const chase = pop('AF-002', 'Aaron Burr', '02', { variant: 'Chase', label: 'Aaron Burr (Chase) #02' })
+    for (const both of [dbOf([standard, chase]), dbOf([chase, standard])]) {
+      expect(findSamePop(both, 'funko', 'Aaron Burr', '02', 'Chase')?.id).toBe('AF-002')
+      expect(findSamePop(both, 'funko', 'Aaron Burr (Chase)', '2', 'Chase')?.id).toBe('AF-002')
+      expect(findSamePop(both, 'funko', 'Aaron Burr', '02', 'Standard')?.id).toBe('FK-001')
+      expect(findSamePop(both, 'funko', 'Aaron Burr', '02')?.id).toBe('FK-001')
+    }
+    // With only one of them there, it is still pointed out whichever is being added.
+    expect(findSamePop(dbOf([standard]), 'funko', 'Aaron Burr', '02', 'Chase')?.id).toBe('FK-001')
+    expect(findSamePop(dbOf([chase]), 'funko', 'Aaron Burr', '02', 'Standard')?.id).toBe('AF-002')
+  })
+})
+
 describe('turning the form into what is saved', () => {
   const form = (over: Partial<StandaloneForm> = {}): StandaloneForm => ({ ...emptyStandaloneForm('funko'), name: 'Aaron Burr', ...over })
 
@@ -285,7 +390,29 @@ describe('turning the form into what is saved', () => {
     if (!result.ok) throw new Error(result.message)
     expect(result.input.figures[0].variant).toBe('Chase')
     expect(result.input.figures[0].box_number).toBe('1262')
-    expect(result.input.name).toBe('Aaron Burr #1262')
+    // The label says so, and the release is named by the label, as for every Chase in his file.
+    expect(result.input.figures[0].name).toBe('Aaron Burr')
+    expect(result.input.figures[0].label).toBe('Aaron Burr (Chase) #1262')
+    expect(result.input.name).toBe('Aaron Burr (Chase) #1262')
+  })
+
+  it('a Chase with no box number, and a Chase whose name already says so', () => {
+    const noBox = buildStandalone(form({ chase: true }))
+    if (!noBox.ok) throw new Error(noBox.message)
+    expect(noBox.input.figures[0].label).toBe('Aaron Burr (Chase)')
+    expect(noBox.input.name).toBe('Aaron Burr (Chase)')
+    const typed = buildStandalone(form({ name: 'Rumi (Glow Chase)', box_number: '2430', chase: true }))
+    if (!typed.ok) throw new Error(typed.message)
+    expect(typed.input.figures[0]).toMatchObject({ name: 'Rumi (Glow Chase)', variant: 'Chase', label: 'Rumi (Glow Chase) #2430' })
+  })
+
+  it('a Chase added next to the ordinary one does not get the same label', () => {
+    const standard = buildStandalone(form({ box_number: '02' }))
+    const chase = buildStandalone(form({ box_number: '02', chase: true }))
+    if (!standard.ok || !chase.ok) throw new Error('did not build')
+    expect(standard.input.figures[0].label).toBe('Aaron Burr #02')
+    expect(chase.input.figures[0].label).not.toBe(standard.input.figures[0].label)
+    expect(chase.input.name).not.toBe(standard.input.name)
   })
 
   it('reads every optional box, tidying spaces, and keeps a blank as unknown', () => {

@@ -4,7 +4,7 @@ import readXlsxFile from 'read-excel-file/node'
 import { describe, expect, it } from 'vitest'
 import { EMPTY_DB, type Bucket, type Copy, type CopyStatus, type Db, type Figure, type Release } from '../../data/types'
 import { dbFromImport } from '../catalogue/from-import'
-import { applyLinks, isFileCode, isHandMadeCode, linksFor, suggestLinks, type LinkSuggestion } from './links'
+import { applyLinks, differenceText, isFileCode, isHandMadeCode, linksFor, suggestLinks, type LinkSuggestion } from './links'
 import type { ImportCopy, ImportData, ImportFigure, ImportRelease, SheetRows } from './model'
 import { parseWorkbook } from './parse'
 import { buildSync } from './sync'
@@ -463,15 +463,59 @@ describe('a Thrilljoy figure added by hand that the file now has', () => {
     expect(linksFor([])).toEqual({ releases: [], figures: [], copies: [] })
   })
 
-  it('a hand-made release holding a figure the file does not have is left alone', () => {
+  it('a hand-made release holding a figure the file does not have still takes the file release’s ID, and that figure stays in it', () => {
     const data = file({ releases: draco, figures: dracoFigures })
     const db = app({
       releases: [thrilljoyRelease('r1', 'AR-001', 'PIX! Draco Malfoy')],
       figures: [appFigure('f1', 'AF-001', 'r1', 'Draco Malfoy', { variant: 'Hero' }), appFigure('f2', 'AF-002', 'r1', 'Draco Malfoy', { variant: 'Rare Chase' })],
     })
     const suggestion = only(suggestLinks(data, db))
-    expect(suggestion).toMatchObject({ fileFigureCode: 'F-125', appFigureId: 'f1', release: null })
-    expect(linksFor([suggestion]).releases).toEqual([])
+    expect(suggestion).toMatchObject({ fileFigureCode: 'F-125', appFigureId: 'f1' })
+    expect(suggestion.release).toEqual({ appReleaseId: 'r1', fileReleaseCode: 'R-098' })
+    expect(linksFor([suggestion])).toEqual({ releases: [{ id: 'r1', code: 'R-098' }], figures: [{ id: 'f1', code: 'F-125' }], copies: [] })
+    // The Rare Chase keeps its own ID and its release: one release, not two of the same name.
+    const linked = applyLinks(db, linksFor([suggestion]))
+    expect(linked.figures.map((figure) => [figure.id, figure.code, figure.release_id])).toEqual([
+      ['f1', 'F-125', 'r1'],
+      ['f2', 'AF-002', 'r1'],
+    ])
+    expect(buildSync(data, linked, '2026-11-30').summary.releases).toEqual({ add: 0, existing: 1 })
+  })
+
+  it('the file lists only the Hero of a release he added with its Hero and Chase: the release is linked, the Chase stays with its Hero', () => {
+    // 70 of the 97 releases in the real Thrilljoy file list one figure.
+    const data = file({ releases: [fileRelease('R-099', 'PIX! Aang')], figures: [fileFigure('F-127', 'R-099', 'Aang', 'Hero')], copies: [fileCopy('C-0300', 'F-127', { release_code: 'R-099' })] })
+    const db = app({
+      releases: [thrilljoyRelease('r1', 'AR-001', 'PIX! Aang')],
+      figures: [appFigure('f1', 'AF-001', 'r1', 'Aang', { variant: 'Hero' }), appFigure('f2', 'AF-002', 'r1', 'Aang', { variant: 'Chase' })],
+      copies: [appCopy('c1', 'AC-0001', 'f1', 'r1')],
+    })
+    const suggestion = only(suggestLinks(data, db))
+    expect(suggestion.release).toEqual({ appReleaseId: 'r1', fileReleaseCode: 'R-099' })
+    const links = linksFor([suggestion])
+    expect(links).toEqual({ releases: [{ id: 'r1', code: 'R-099' }], figures: [{ id: 'f1', code: 'F-127' }], copies: [{ id: 'c1', code: 'C-0300' }] })
+    const { summary } = buildSync(data, applyLinks(db, links), '2026-11-30')
+    expect([summary.releases, summary.figures, summary.copies]).toEqual([
+      { add: 0, existing: 1 },
+      { add: 0, existing: 1 },
+      { add: 0, existing: 1 },
+    ])
+  })
+
+  it('a hand-made figure that looks like a file figure but could not be linked holds its release back', () => {
+    // The file's Chase looks like two hand-made Chases (one in the Hero's release, one in another), so it is not linked.
+    const data = file({ releases: draco, figures: dracoFigures })
+    const db = app({
+      releases: [thrilljoyRelease('r1', 'AR-001', 'PIX! Draco Malfoy'), thrilljoyRelease('r2', 'AR-002', 'Pix Draco Malfoy')],
+      figures: [
+        appFigure('f1', 'AF-001', 'r1', 'Draco Malfoy', { variant: 'Hero' }),
+        appFigure('f2', 'AF-002', 'r1', 'Draco Malfoy', { variant: 'Chase' }),
+        appFigure('f3', 'AF-003', 'r2', 'Draco Malfoy', { variant: 'Chase' }),
+      ],
+    })
+    const found = suggestLinks(data, db)
+    expect(found.ambiguous).toEqual(['Draco Malfoy (Chase)'])
+    expect(only(found)).toMatchObject({ fileFigureCode: 'F-125', appFigureId: 'f1', release: null })
   })
 
   it('leaves the release alone when the file’s release is already in the app', () => {
@@ -547,6 +591,54 @@ describe('pairing the hand-made copies with the file’s copies', () => {
     ])
     expect(suggestion.fileCopiesToAdd).toBe(0)
     expect(suggestion.appCopiesLeft).toBe(0)
+  })
+
+  it('pairs a flawed copy with the file’s flawed copy, not with the clean one that comes first', () => {
+    // Same owner, same place. A sync can add a flaw but never remove one: paired with the clean C-0300 there would be two flawed copies.
+    const data = file({
+      pops,
+      copies: [fileCopy('FKC-0501', 'FK-400', { storage: 'Shelf' }), fileCopy('FKC-0502', 'FK-400', { storage: 'Shelf', flaw: true, condition_note: 'Box Wear' })],
+    })
+    const db = app({ pops: [hand], copies: [mine('c1', 'AC-0001', { storage_location_id: 's-shelf', flaw: true, condition_note: 'slight tear on inner box' })] })
+    const suggestion = only(suggestLinks(data, db))
+    expect(suggestion.copies).toEqual([{ appCopyId: 'c1', fileCopyCode: 'FKC-0502' }])
+    expect(suggestion.fileCopiesToAdd).toBe(1)
+  })
+
+  it('pairs clean with clean and flawed with flawed, whatever the order of the IDs', () => {
+    const data = file({ pops, copies: [fileCopy('FKC-0501', 'FK-400', { flaw: true }), fileCopy('FKC-0502', 'FK-400')] })
+    const db = app({ pops: [hand], copies: [mine('c1', 'AC-0001'), mine('c2', 'AC-0002', { flaw: true })] })
+    expect(only(suggestLinks(data, db)).copies).toEqual([
+      { appCopyId: 'c2', fileCopyCode: 'FKC-0501' },
+      { appCopyId: 'c1', fileCopyCode: 'FKC-0502' },
+    ])
+  })
+
+  it('pairs boxed with boxed and loose with loose, so each cost stays with its own copy', () => {
+    const data = file({ pops, copies: [fileCopy('FKC-0501', 'FK-400', { boxed: true }), fileCopy('FKC-0502', 'FK-400', { boxed: false })] })
+    const db = app({ pops: [hand], copies: [mine('c1', 'AC-0001', { boxed: false, cost_cents: 500 }), mine('c2', 'AC-0002', { boxed: true, cost_cents: 3000 })] })
+    expect(only(suggestLinks(data, db)).copies).toEqual([
+      { appCopyId: 'c2', fileCopyCode: 'FKC-0501' },
+      { appCopyId: 'c1', fileCopyCode: 'FKC-0502' },
+    ])
+  })
+
+  it('a copy with no "boxed" answer on either side goes with any, and the same state counts for more than the same owner or place', () => {
+    const data = file({ pops, copies: [fileCopy('FKC-0501', 'FK-400', { bucket: 'greg', storage: 'Shelf', boxed: true }), fileCopy('FKC-0502', 'FK-400', { bucket: 'kaitlyn', storage: 'Closet', flaw: true })] })
+    const db = app({
+      pops: [hand],
+      copies: [mine('c1', 'AC-0001', { bucket: 'greg', storage_location_id: 's-shelf', flaw: true }), mine('c2', 'AC-0002', { bucket: 'kaitlyn', storage_location_id: 's-closet' })],
+    })
+    expect(only(suggestLinks(data, db)).copies).toEqual([
+      { appCopyId: 'c2', fileCopyCode: 'FKC-0501' },
+      { appCopyId: 'c1', fileCopyCode: 'FKC-0502' },
+    ])
+  })
+
+  it('copies whose state differs are still paired when nothing better is left', () => {
+    const data = file({ pops, copies: [fileCopy('FKC-0501', 'FK-400', { boxed: true })] })
+    const db = app({ pops: [hand], copies: [mine('c1', 'AC-0001', { boxed: false, flaw: true })] })
+    expect(only(suggestLinks(data, db)).copies).toEqual([{ appCopyId: 'c1', fileCopyCode: 'FKC-0501' }])
   })
 
   it('takes identical copies in the order of their IDs, whatever order they arrive in', () => {
@@ -635,6 +727,201 @@ describe('pairing the hand-made copies with the file’s copies', () => {
 
   it('a figure with no copies on either side still links', () => {
     expect(only(suggestLinks(file({ pops }), app({ pops: [hand] })))).toMatchObject({ copies: [], fileCopiesToAdd: 0, appCopiesLeft: 0 })
+  })
+})
+
+describe('copies added by hand to a figure the file already gave the app', () => {
+  // Aaron Burr came from the Funko file (FK-002, FKC-0002). He bought another and added it with Quick, Add copies.
+  const burr = filePop('FK-002', 'Aaron Burr', '02')
+  const synced = { release: appRelease('r-burr', 'FK-002', 'Aaron Burr #02', { box_number: '02' }), figure: appFigure('f-burr', 'FK-002', 'r-burr', 'Aaron Burr', { label: 'Aaron Burr #02', box_number: '02' }) }
+  const data = file({ pops: [burr], copies: [fileCopy('FKC-0002', 'FK-002'), fileCopy('FKC-0372', 'FK-002')] })
+  const db = app({ pops: [synced], copies: [appCopy('FKC-0002', 'FKC-0002', 'f-burr', 'r-burr'), appCopy('c1', 'AC-0001', 'f-burr', 'r-burr', { cost_cents: 2500 })] })
+
+  it('is offered as its own row: the hand-made copy and the file’s new copy of that figure', () => {
+    const found = suggestLinks(data, db)
+    expect(found.suggestions).toEqual([])
+    expect(found.copyLinks).toEqual([
+      { key: 'copies:FK-002', label: 'Aaron Burr #02', sealed: false, copies: [{ appCopyId: 'c1', fileCopyCode: 'FKC-0372' }], fileCopiesToAdd: 0, appCopiesLeft: 0 },
+    ])
+  })
+
+  it('ticked, the hand-made copy takes the file’s ID and the sync adds nothing; unticked, the sync adds one more', () => {
+    const rows = suggestLinks(data, db).copyLinks ?? []
+    const links = linksFor([], rows)
+    expect(links).toEqual({ releases: [], figures: [], copies: [{ id: 'c1', code: 'FKC-0372' }] })
+    const linked = applyLinks(db, links)
+    expect(linked.copies.map((copy) => [copy.id, copy.code, copy.cost_cents])).toEqual([
+      ['FKC-0002', 'FKC-0002', null],
+      ['c1', 'FKC-0372', 2500],
+    ])
+    expect(buildSync(data, linked, '2026-11-30').summary.copies).toEqual({ add: 0, existing: 2 })
+    // Once linked, the same file has nothing more to offer.
+    expect(suggestLinks(data, linked)).toEqual({ suggestions: [], ambiguous: [], contested: [] })
+
+    // Rows that are not handed in are not linked.
+    expect(linksFor([])).toEqual({ releases: [], figures: [], copies: [] })
+    expect(buildSync(data, applyLinks(db, linksFor([])), '2026-11-30').summary.copies).toEqual({ add: 1, existing: 1 })
+  })
+
+  it('counts what is left over on each side', () => {
+    const more = file({ pops: [burr], copies: [fileCopy('FKC-0002', 'FK-002'), fileCopy('FKC-0372', 'FK-002'), fileCopy('FKC-0373', 'FK-002')] })
+    expect(suggestLinks(more, db).copyLinks).toMatchObject([{ copies: [{ appCopyId: 'c1', fileCopyCode: 'FKC-0372' }], fileCopiesToAdd: 1, appCopiesLeft: 0 }])
+    const two = { ...db, copies: [...db.copies, appCopy('c2', 'AC-0002', 'f-burr', 'r-burr'), appCopy('c3', 'AC-0003', 'f-burr', 'r-burr', { status: 'sold' })] }
+    // More hand-made copies than the file has new ones: the first by ID is paired, the other stays as it is. A sold one is never offered.
+    expect(suggestLinks(data, two).copyLinks).toMatchObject([{ copies: [{ appCopyId: 'c1', fileCopyCode: 'FKC-0372' }], fileCopiesToAdd: 0, appCopiesLeft: 1 }])
+  })
+
+  it('offers nothing when the file has no new copy of that figure, or the app has no hand-made copy of it', () => {
+    const same = file({ pops: [burr], copies: [fileCopy('FKC-0002', 'FK-002')] })
+    expect(suggestLinks(same, db).copyLinks).toBeUndefined()
+    const none = { ...db, copies: db.copies.filter((copy) => copy.id !== 'c1') }
+    expect(suggestLinks(data, none).copyLinks).toBeUndefined()
+    // A new copy of another figure is not a copy of this one.
+    const other = file({ pops: [burr, filePop('FK-003', 'Eliza Hamilton', '03')], copies: [fileCopy('FKC-0002', 'FK-002'), fileCopy('FKC-0372', 'FK-003')] })
+    expect(suggestLinks(other, db).copyLinks).toBeUndefined()
+  })
+
+  it('a copy left over when its figure was linked is offered the next time, when the file has it', () => {
+    // First file: the Pop with one copy. He had added two by hand.
+    const first = file({ pops: [filePop('FK-400', 'Eliza Hamilton', '03')], copies: [fileCopy('FKC-0501', 'FK-400')] })
+    const made = app({ pops: [handPop(1, 'Eliza Hamilton', '03')], copies: [appCopy('c1', 'AC-0001', 'f1', 'r1'), appCopy('c2', 'AC-0002', 'f1', 'r1', { cost_cents: 900 })] })
+    const before = suggestLinks(first, made)
+    expect(only(before)).toMatchObject({ copies: [{ appCopyId: 'c1', fileCopyCode: 'FKC-0501' }], appCopiesLeft: 1 })
+    const afterFirst = applyLinks(made, linksFor(before.suggestions))
+    // The next version of the file has the second copy too.
+    const second = file({ pops: [filePop('FK-400', 'Eliza Hamilton', '03')], copies: [fileCopy('FKC-0501', 'FK-400'), fileCopy('FKC-0502', 'FK-400')] })
+    const again = suggestLinks(second, afterFirst)
+    expect(again.suggestions).toEqual([])
+    expect(again.copyLinks).toMatchObject([{ key: 'copies:FK-400', copies: [{ appCopyId: 'c2', fileCopyCode: 'FKC-0502' }] }])
+    expect(buildSync(second, applyLinks(afterFirst, linksFor([], again.copyLinks)), '2026-11-30').summary.copies).toEqual({ add: 0, existing: 2 })
+  })
+
+  it('never lists a copy or an ID twice, whatever rows it is handed', () => {
+    const rows = suggestLinks(data, db).copyLinks ?? []
+    expect(linksFor([], [...rows, ...rows, { ...rows[0], key: 'again', copies: [{ appCopyId: 'c9', fileCopyCode: 'FKC-0372' }] }]).copies).toEqual([{ id: 'c1', code: 'FKC-0372' }])
+  })
+})
+
+describe('sealed blind boxes added by hand', () => {
+  const thrilljoyRelease = (id: string, code: string | null, name: string) => appRelease(id, code, name, { brand_id: 'thrilljoy', standalone: false })
+  const sealedFile = (code: string, over: Partial<ImportCopy> = {}) => fileCopy(code, 'F-125', { release_code: 'R-098', figure_code: null, ...over })
+  const sealedMine = (id: string, code: string | null, release: string, over: Partial<Copy> = {}): Copy => ({ ...appCopy(id, code, 'none', release, over), figure_id: null })
+  const data = file({
+    releases: [fileRelease('R-098', 'PIX! Aang')],
+    figures: [fileFigure('F-125', 'R-098', 'Aang', 'Hero')],
+    copies: [sealedFile('C-0300'), sealedFile('C-0301'), sealedFile('C-0302')],
+  })
+
+  it('in a release the file already gave the app: offered as a row of their own', () => {
+    const db = app({
+      releases: [thrilljoyRelease('r-aang', 'R-098', 'PIX! Aang')],
+      figures: [appFigure('f-aang', 'F-125', 'r-aang', 'Aang', { variant: 'Hero' })],
+      copies: [sealedMine('c1', 'AC-0001', 'r-aang'), sealedMine('c2', 'AC-0002', 'r-aang')],
+    })
+    const found = suggestLinks(data, db)
+    expect(found.suggestions).toEqual([])
+    expect(found.copyLinks).toEqual([
+      {
+        key: 'sealed:R-098',
+        label: 'PIX! Aang',
+        sealed: true,
+        copies: [
+          { appCopyId: 'c1', fileCopyCode: 'C-0300' },
+          { appCopyId: 'c2', fileCopyCode: 'C-0301' },
+        ],
+        fileCopiesToAdd: 1,
+        appCopiesLeft: 0,
+      },
+    ])
+    expect(buildSync(data, db, '2026-11-30').summary.copies).toEqual({ add: 3, existing: 0 })
+    expect(buildSync(data, applyLinks(db, linksFor([], found.copyLinks)), '2026-11-30').summary.copies).toEqual({ add: 1, existing: 2 })
+  })
+
+  it('in a release added by hand that takes the file’s ID: linked with the release, so 3 sealed boxes stay 3', () => {
+    const db = app({
+      releases: [thrilljoyRelease('r1', 'AR-001', 'PIX! Aang')],
+      figures: [appFigure('f1', 'AF-001', 'r1', 'Aang', { variant: 'Hero' })],
+      copies: [sealedMine('c1', 'AC-0001', 'r1'), sealedMine('c2', 'AC-0002', 'r1'), sealedMine('c3', 'AC-0003', 'r1')],
+    })
+    const found = suggestLinks(data, db)
+    expect(found.copyLinks).toBeUndefined()
+    const suggestion = only(found)
+    expect(suggestion.copies).toEqual([])
+    expect(suggestion.release).toEqual({
+      appReleaseId: 'r1',
+      fileReleaseCode: 'R-098',
+      sealedCopies: [
+        { appCopyId: 'c1', fileCopyCode: 'C-0300' },
+        { appCopyId: 'c2', fileCopyCode: 'C-0301' },
+        { appCopyId: 'c3', fileCopyCode: 'C-0302' },
+      ],
+    })
+    const links = linksFor([suggestion])
+    expect(links.copies).toEqual([
+      { id: 'c1', code: 'C-0300' },
+      { id: 'c2', code: 'C-0301' },
+      { id: 'c3', code: 'C-0302' },
+    ])
+    expect(buildSync(data, applyLinks(db, links), '2026-11-30').summary.copies).toEqual({ add: 0, existing: 3 })
+    // Unticked: nothing is linked, the sealed boxes included.
+    expect(linksFor([])).toEqual({ releases: [], figures: [], copies: [] })
+  })
+
+  it('are not linked when their release is not: a sealed box has only its release to go by', () => {
+    // Hero and Chase both suggested; the Chase unticked, so the release keeps its own ID.
+    const both = file({
+      releases: [fileRelease('R-098', 'PIX! Aang')],
+      figures: [fileFigure('F-125', 'R-098', 'Aang', 'Hero'), fileFigure('F-126', 'R-098', 'Aang', 'Chase')],
+      copies: [sealedFile('C-0300')],
+    })
+    const db = app({
+      releases: [thrilljoyRelease('r1', 'AR-001', 'PIX! Aang')],
+      figures: [appFigure('f1', 'AF-001', 'r1', 'Aang', { variant: 'Hero' }), appFigure('f2', 'AF-002', 'r1', 'Aang', { variant: 'Chase' })],
+      copies: [sealedMine('c1', 'AC-0001', 'r1')],
+    })
+    const { suggestions } = suggestLinks(both, db)
+    expect(suggestions).toHaveLength(2)
+    expect(linksFor(suggestions)).toEqual({
+      releases: [{ id: 'r1', code: 'R-098' }],
+      figures: [
+        { id: 'f1', code: 'F-125' },
+        { id: 'f2', code: 'F-126' },
+      ],
+      copies: [{ id: 'c1', code: 'C-0300' }],
+    })
+    expect(linksFor([suggestions[0]])).toEqual({ releases: [], figures: [{ id: 'f1', code: 'F-125' }], copies: [] })
+  })
+
+  it('a sealed box is never paired with a copy of a figure, nor with a box of another release', () => {
+    const db = app({
+      releases: [thrilljoyRelease('r-aang', 'R-098', 'PIX! Aang'), thrilljoyRelease('r-other', 'R-001', 'PIX! Other')],
+      figures: [appFigure('f-aang', 'F-125', 'r-aang', 'Aang', { variant: 'Hero' })],
+      copies: [appCopy('c1', 'AC-0001', 'f-aang', 'r-aang'), sealedMine('c2', 'AC-0002', 'r-other'), sealedMine('c3', 'AC-0003', 'r-aang', { status: 'sold' })],
+    })
+    expect(suggestLinks(data, db).copyLinks).toBeUndefined()
+  })
+})
+
+describe('what he typed on a hand-made Pop that the file would take away', () => {
+  it('lists each detail the file lacks or words differently, and nothing else', () => {
+    // The real Funko file: special feature blank in 321 of 362 rows, stickers "None" (read as blank) in 233.
+    const data = file({ pops: [filePop('FK-400', 'Stitch', '1045', { pop_line: 'Pop! Disney', product_type: 'pop! vinyl ', sticker_info: 'Not mentioned, assumed none' })] })
+    const db = app({
+      pops: [handPop(1, 'Stitch', '1045', { pop_line: 'Pop! Disney', product_type: 'Pop! Vinyl', special_feature: 'Flocked', stickers: 'Hot Topic Exclusive', sticker_info: 'corner lifted' })],
+    })
+    expect(only(suggestLinks(data, db)).cleared).toEqual([
+      { field: 'special feature', typed: 'Flocked', file: null },
+      { field: 'stickers on the box', typed: 'Hot Topic Exclusive', file: null },
+      { field: 'sticker notes', typed: 'corner lifted', file: 'Not mentioned, assumed none' },
+    ])
+  })
+
+  it('is left out when nothing typed is lost: the file says the same, or he typed nothing there', () => {
+    const data = file({ pops: [filePop('FK-400', 'Stitch', '1045', { pop_line: 'Pop! Disney', special_feature: 'Flocked' })] })
+    const same = app({ pops: [handPop(1, 'Stitch', '1045', { special_feature: 'flocked' })] })
+    const suggestion = only(suggestLinks(data, same))
+    expect(suggestion.cleared).toBeUndefined()
+    expect('cleared' in suggestion).toBe(false)
   })
 })
 
@@ -809,6 +1096,223 @@ async function load(which: keyof typeof REAL): Promise<ImportData> {
   return result.data
 }
 
+describe('a copy added by hand that agrees with the file’s new copy on less than the owner and the state', () => {
+  // Aaron Burr came from the Funko file (FK-002, FKC-0001, for sale). Kaitlyn's own copy was added by hand: on the
+  // Shelf, with a flaw, cost $12. Then he bought another to sell and wrote it only in the sheet: FKC-0002.
+  const burr = filePop('FK-002', 'Aaron Burr', '02')
+  const synced = { release: appRelease('r-burr', 'FK-002', 'Aaron Burr #02', { box_number: '02' }), figure: appFigure('f-burr', 'FK-002', 'r-burr', 'Aaron Burr', { label: 'Aaron Burr #02', box_number: '02' }) }
+  const hers = appCopy('h1', 'AC-0001', 'f-burr', 'r-burr', { bucket: 'kaitlyn', storage_location_id: 's-shelf', flaw: true, cost_cents: 1200 })
+  const db = app({ pops: [synced], copies: [appCopy('FKC-0001', 'FKC-0001', 'f-burr', 'r-burr'), hers] })
+  const data = file({ pops: [burr], copies: [fileCopy('FKC-0001', 'FK-002'), fileCopy('FKC-0002', 'FK-002', { storage: 'Closet' })] })
+
+  it('is not offered as a match: it comes out apart, with what the two disagree on', () => {
+    const found = suggestLinks(data, db)
+    expect(found.suggestions).toEqual([])
+    expect(found.copyLinks).toBeUndefined()
+    expect(found.copyChecks).toEqual([
+      {
+        key: 'copies:FK-002:check',
+        label: 'Aaron Burr #02',
+        sealed: false,
+        copies: [{ appCopyId: 'h1', fileCopyCode: 'FKC-0002' }],
+        fileCopiesToAdd: 0,
+        appCopiesLeft: 0,
+        differs: [{ appCopyId: 'h1', fileCopyCode: 'FKC-0002', owner: { app: 'kaitlyn', file: 'for_sale' }, flaw: { app: true, file: false }, place: { app: 'Shelf', file: 'Closet' } }],
+      },
+    ])
+  })
+
+  it('a screen that links every row of copyLinks leaves it alone: the sync adds the file’s copy, 3 copies where he owns 3', () => {
+    const found = suggestLinks(data, db)
+    const links = linksFor(found.suggestions, found.copyLinks ?? [])
+    expect(links).toEqual({ releases: [], figures: [], copies: [] })
+    const { summary, payload } = buildSync(data, applyLinks(db, links), '2026-11-30')
+    expect(summary.copies).toEqual({ add: 1, existing: 1 })
+    expect(payload.retire_copy_codes).toEqual([])
+    // Kaitlyn's copy is still hers, under its own ID.
+    expect(applyLinks(db, links).copies.find((copy) => copy.id === 'h1')).toEqual(hers)
+  })
+
+  it('links only when he ticks that row himself', () => {
+    const found = suggestLinks(data, db)
+    const links = linksFor([], found.copyChecks)
+    expect(links.copies).toEqual([{ id: 'h1', code: 'FKC-0002' }])
+    expect(buildSync(data, applyLinks(db, links), '2026-11-30').summary.copies).toEqual({ add: 0, existing: 2 })
+  })
+
+  it('says the difference in plain words, and only what differs', () => {
+    const [row] = suggestLinks(data, db).copyChecks ?? []
+    expect(differenceText(row.differs![0])).toBe('yours is in Kaitlyn’s collection, has a flaw and is kept in Shelf; the file’s is for sale, has no flaw and is kept in Closet')
+    expect(differenceText({ appCopyId: 'a', fileCopyCode: 'b', owner: { app: 'greg', file: 'for_sale' } })).toBe('yours is in Greg’s collection; the file’s is for sale')
+    expect(differenceText({ appCopyId: 'a', fileCopyCode: 'b', boxed: { app: false, file: true }, place: { app: null, file: 'Closet' } })).toBe(
+      'yours is loose and has no storage place; the file’s is boxed and is kept in Closet',
+    )
+  })
+
+  it('a pair with the same owner and the same state is a match as before, even from another place, and reports no difference', () => {
+    const moved = file({ pops: [burr], copies: [fileCopy('FKC-0001', 'FK-002'), fileCopy('FKC-0002', 'FK-002', { bucket: 'kaitlyn', flaw: true, storage: 'Closet' })] })
+    const found = suggestLinks(moved, db)
+    expect(found.copyLinks).toEqual([{ key: 'copies:FK-002', label: 'Aaron Burr #02', sealed: false, copies: [{ appCopyId: 'h1', fileCopyCode: 'FKC-0002' }], fileCopiesToAdd: 0, appCopiesLeft: 0 }])
+    expect(found.copyChecks).toBeUndefined()
+  })
+
+  it('the same state under another owner, or the same owner in another state, is not a match either', () => {
+    const otherOwner = file({ pops: [burr], copies: [fileCopy('FKC-0001', 'FK-002'), fileCopy('FKC-0002', 'FK-002', { flaw: true, storage: 'Shelf' })] })
+    const one = suggestLinks(otherOwner, db)
+    expect(one.copyLinks).toBeUndefined()
+    expect(one.copyChecks?.[0].differs).toEqual([{ appCopyId: 'h1', fileCopyCode: 'FKC-0002', owner: { app: 'kaitlyn', file: 'for_sale' } }])
+
+    const boxedHers = { ...db, copies: db.copies.map((copy) => (copy.id === 'h1' ? { ...copy, boxed: true } : copy)) }
+    const otherState = file({ pops: [burr], copies: [fileCopy('FKC-0001', 'FK-002'), fileCopy('FKC-0002', 'FK-002', { bucket: 'kaitlyn', flaw: true, boxed: false, storage: 'Shelf' })] })
+    const two = suggestLinks(otherState, boxedHers)
+    expect(two.copyLinks).toBeUndefined()
+    expect(two.copyChecks?.[0].differs).toEqual([{ appCopyId: 'h1', fileCopyCode: 'FKC-0002', boxed: { app: true, file: false } }])
+  })
+
+  it('a figure with a sure pair and a doubtful one gets a row of each, and what is left over is counted once', () => {
+    // Two by hand: one for sale (clean), Kaitlyn's (flawed). The file has three new for-sale clean copies.
+    const two = { ...db, copies: [...db.copies, appCopy('h2', 'AC-0002', 'f-burr', 'r-burr')] }
+    const three = file({ pops: [burr], copies: [fileCopy('FKC-0001', 'FK-002'), fileCopy('FKC-0002', 'FK-002'), fileCopy('FKC-0003', 'FK-002'), fileCopy('FKC-0004', 'FK-002')] })
+    const found = suggestLinks(three, two)
+    expect(found.copyLinks).toEqual([{ key: 'copies:FK-002', label: 'Aaron Burr #02', sealed: false, copies: [{ appCopyId: 'h2', fileCopyCode: 'FKC-0002' }], fileCopiesToAdd: 1, appCopiesLeft: 0 }])
+    expect(found.copyChecks).toMatchObject([{ key: 'copies:FK-002:check', copies: [{ appCopyId: 'h1', fileCopyCode: 'FKC-0003' }], fileCopiesToAdd: 0, appCopiesLeft: 0 }])
+    // Only the sure row linked: two of the file's three new copies are added.
+    expect(buildSync(three, applyLinks(two, linksFor([], found.copyLinks)), '2026-11-30').summary.copies).toEqual({ add: 2, existing: 2 })
+    // Both rows handed in: nothing is listed twice, and one is added.
+    const both = linksFor([], [...(found.copyLinks ?? []), ...(found.copyChecks ?? [])])
+    expect(both.copies).toEqual([
+      { id: 'h2', code: 'FKC-0002' },
+      { id: 'h1', code: 'FKC-0003' },
+    ])
+    expect(buildSync(three, applyLinks(two, both), '2026-11-30').summary.copies).toEqual({ add: 1, existing: 3 })
+  })
+
+  it('sealed blind boxes of a release the file already gave the app follow the same rule', () => {
+    const release = appRelease('r-aang', 'R-098', 'PIX! Aang', { brand_id: 'thrilljoy', standalone: false })
+    const sealedApp: Db = app({
+      releases: [release],
+      figures: [appFigure('f-aang', 'F-125', 'r-aang', 'Aang', { variant: 'Hero' })],
+      copies: [{ ...appCopy('b1', 'AC-0001', 'none', 'r-aang', { bucket: 'greg' }), figure_id: null }],
+    })
+    const sealedData = file({
+      releases: [fileRelease('R-098', 'PIX! Aang')],
+      figures: [fileFigure('F-125', 'R-098', 'Aang', 'Hero')],
+      copies: [fileCopy('C-0300', 'F-125', { release_code: 'R-098', figure_code: null })],
+    })
+    const found = suggestLinks(sealedData, sealedApp)
+    expect(found.copyLinks).toBeUndefined()
+    expect(found.copyChecks).toEqual([
+      {
+        key: 'sealed:R-098:check',
+        label: 'PIX! Aang',
+        sealed: true,
+        copies: [{ appCopyId: 'b1', fileCopyCode: 'C-0300' }],
+        fileCopiesToAdd: 0,
+        appCopiesLeft: 0,
+        differs: [{ appCopyId: 'b1', fileCopyCode: 'C-0300', owner: { app: 'greg', file: 'for_sale' } }],
+      },
+    ])
+  })
+
+  it('the copies of a figure that is itself being linked are still paired whatever they agree on', () => {
+    // A Pop added by hand that is new to the file: the file's copies of it are his.
+    const fresh = file({ pops: [filePop('FK-400', 'Eliza Hamilton', '03')], copies: [fileCopy('FKC-0501', 'FK-400', { storage: 'Closet' })] })
+    const made = app({ pops: [handPop(1, 'Eliza Hamilton', '03')], copies: [appCopy('c1', 'AC-0001', 'f1', 'r1', { bucket: 'kaitlyn', flaw: true, storage_location_id: 's-shelf' })] })
+    const found = suggestLinks(fresh, made)
+    expect(only(found).copies).toEqual([{ appCopyId: 'c1', fileCopyCode: 'FKC-0501' }])
+    expect(found.copyLinks).toBeUndefined()
+    expect(found.copyChecks).toBeUndefined()
+  })
+})
+
+describe('a copy an earlier sync took out of stock that the file lists again', () => {
+  // Millie (Hero): C-0011 and C-0012 in stock, C-0013 taken out of stock by an earlier sync (sold, no sale).
+  // He counts three Millies and adds the third by hand (AC-0001). The next file restores C-0013.
+  const release = appRelease('r-millie', 'R-005', 'PIX! Millie', { brand_id: 'thrilljoy', standalone: false })
+  const figure = appFigure('f-millie', 'F-013', 'r-millie', 'Millie', { variant: 'Hero' })
+  const millie = (id: string, code: string, over: Partial<Copy> = {}) => appCopy(id, code, 'f-millie', 'r-millie', over)
+  const inFile = (code: string, over: Partial<ImportCopy> = {}) => fileCopy(code, 'F-013', { release_code: 'R-005', ...over })
+  const data = file({ releases: [fileRelease('R-005', 'PIX! Millie')], figures: [fileFigure('F-013', 'R-005', 'Millie', 'Hero')], copies: [inFile('C-0011'), inFile('C-0012'), inFile('C-0013')] })
+  const stock = [millie('C-0011', 'C-0011'), millie('C-0012', 'C-0012'), millie('C-0013', 'C-0013', { status: 'sold' })]
+  const db = app({ releases: [release], figures: [figure], copies: [...stock, millie('h1', 'AC-0001')] })
+
+  it('is warned about when he also added a copy of that figure by hand: nothing can be linked', () => {
+    const found = suggestLinks(data, db)
+    expect(found).toEqual({
+      suggestions: [],
+      ambiguous: [],
+      contested: [],
+      returning: [{ key: 'back:F-013', label: 'Millie (Hero)', sealed: false, fileCopyCodes: ['C-0013'], appCopyIds: ['h1'], handMadeInStock: 1 }],
+    })
+    // The plan says so too: one copy comes back, so it is not "nothing new".
+    const { summary } = buildSync(data, db, '2026-11-30')
+    expect(summary.copies).toEqual({ add: 0, existing: 3 })
+    expect(summary.returning).toEqual(['C-0013 Millie (Hero)'])
+    expect(summary.nothingNew).toBe(false)
+  })
+
+  it('says nothing when the copy was sold through a real sale (the sync leaves it sold), or is in stock already', () => {
+    const sold = { ...db, saleCopies: [{ sale_id: 'sale-1', copy_id: 'C-0013' }] }
+    expect(suggestLinks(data, sold).returning).toBeUndefined()
+    expect(buildSync(data, sold, '2026-11-30').summary).toMatchObject({ returning: [], nothingNew: true })
+    const shipped = { ...db, copies: db.copies.map((copy) => (copy.id === 'C-0013' ? { ...copy, status: 'shipped' as CopyStatus } : copy)) }
+    expect(suggestLinks(data, shipped).returning).toBeUndefined()
+    const inStock = { ...db, copies: db.copies.map((copy) => (copy.id === 'C-0013' ? { ...copy, status: 'in_hand' as CopyStatus } : copy)) }
+    expect(suggestLinks(data, inStock).returning).toBeUndefined()
+    // A file that does not list it again brings nothing back.
+    const without = { ...data, copies: data.copies.filter((copy) => copy.code !== 'C-0013') }
+    expect(suggestLinks(without, db).returning).toBeUndefined()
+    expect(buildSync(without, db, '2026-11-30').summary.returning).toEqual([])
+  })
+
+  it('does not warn when he added no copy of that figure by hand, or only one that is sold or of another figure', () => {
+    expect(suggestLinks(data, { ...db, copies: stock }).returning).toBeUndefined()
+    expect(suggestLinks(data, { ...db, copies: [...stock, millie('h1', 'AC-0001', { status: 'sold' })] }).returning).toBeUndefined()
+    const other = appFigure('f-chase', 'F-014', 'r-millie', 'Millie', { variant: 'Chase' })
+    expect(suggestLinks(data, { ...db, figures: [figure, other], copies: [...stock, appCopy('h1', 'AC-0001', 'f-chase', 'r-millie')] }).returning).toBeUndefined()
+    // The plan still shows the copy coming back.
+    expect(buildSync(data, { ...db, copies: stock }, '2026-11-30').summary.returning).toEqual(['C-0013 Millie (Hero)'])
+  })
+
+  it('does not warn about a hand-made copy that is matched to a new copy in the file', () => {
+    // The file also has a brand-new Millie, C-0300: the hand-made copy is offered for that one.
+    const more = { ...data, copies: [...data.copies, inFile('C-0300')] }
+    const found = suggestLinks(more, db)
+    expect(found.copyLinks).toMatchObject([{ key: 'copies:F-013', copies: [{ appCopyId: 'h1', fileCopyCode: 'C-0300' }] }])
+    expect(found.returning).toBeUndefined()
+    // A second hand-made copy is left over, so the warning is back, about that one.
+    const two = { ...db, copies: [...db.copies, millie('h2', 'AC-0002')] }
+    expect(suggestLinks(more, two).returning).toEqual([{ key: 'back:F-013', label: 'Millie (Hero)', sealed: false, fileCopyCodes: ['C-0013'], appCopyIds: ['h2'], handMadeInStock: 1 }])
+  })
+
+  it('still warns about a hand-made copy whose only pairing is a doubtful one (that row starts unticked)', () => {
+    const more = { ...data, copies: [...data.copies, inFile('C-0300')] }
+    const hers = { ...db, copies: [...stock, millie('h1', 'AC-0001', { bucket: 'kaitlyn' })] }
+    const found = suggestLinks(more, hers)
+    expect(found.copyChecks).toMatchObject([{ key: 'copies:F-013:check', copies: [{ appCopyId: 'h1', fileCopyCode: 'C-0300' }] }])
+    expect(found.returning).toMatchObject([{ fileCopyCodes: ['C-0013'], appCopyIds: ['h1'] }])
+  })
+
+  it('lists every copy of the figure that comes back, once, and names the place the file puts it in', () => {
+    const two = { ...db, copies: [millie('C-0011', 'C-0011'), millie('C-0012', 'C-0012', { status: 'sold' }), millie('C-0013', 'C-0013', { status: 'sold' }), millie('h1', 'AC-0001')] }
+    const placed = { ...data, copies: [inFile('C-0011'), inFile('C-0013', { storage: 'Closet' }), inFile('C-0012'), inFile('C-0013')] }
+    expect(suggestLinks(placed, two).returning).toEqual([{ key: 'back:F-013', label: 'Millie (Hero)', sealed: false, fileCopyCodes: ['C-0012', 'C-0013'], appCopyIds: ['h1'], handMadeInStock: 1 }])
+    expect(buildSync(placed, two, '2026-11-30').summary.returning).toEqual(['C-0012 Millie (Hero)', 'C-0013 Millie (Hero), Closet'])
+  })
+
+  it('a sealed blind box that comes back is warned about when he added a sealed box of that release by hand', () => {
+    const box = (id: string, code: string, over: Partial<Copy> = {}): Copy => ({ ...appCopy(id, code, 'none', 'r-millie', over), figure_id: null })
+    const sealedApp = { ...db, copies: [box('C-0400', 'C-0400', { status: 'sold' }), box('b1', 'AC-0001'), millie('h1', 'AC-0002')] }
+    const sealedData = { ...data, copies: [inFile('C-0400', { figure_code: null })] }
+    expect(suggestLinks(sealedData, sealedApp).returning).toEqual([{ key: 'back-sealed:R-005', label: 'PIX! Millie', sealed: true, fileCopyCodes: ['C-0400'], appCopyIds: ['b1'], handMadeInStock: 1 }])
+    expect(buildSync(sealedData, sealedApp, '2026-11-30').summary.returning).toEqual(['C-0400 Sealed blind box'])
+    // A sealed box he revealed in the app keeps its figure when it comes back: it is a copy of that figure.
+    const revealed = { ...sealedApp, copies: [millie('C-0400', 'C-0400', { status: 'sold' }), box('b1', 'AC-0001'), millie('h1', 'AC-0002')] }
+    expect(suggestLinks(sealedData, revealed).returning).toEqual([{ key: 'back:F-013', label: 'Millie (Hero)', sealed: false, fileCopyCodes: ['C-0400'], appCopyIds: ['h1'], handMadeInStock: 1 }])
+    expect(buildSync(sealedData, revealed, '2026-11-30').summary.returning).toEqual(['C-0400 Millie (Hero)'])
+  })
+})
+
 /**
  * The file's own records as if every one had been added by hand: the same names and
  * details, but the app's kind of ID. The ids stay the file's codes (as dbFromImport makes
@@ -844,28 +1348,34 @@ describe.skipIf(!present)('linking against Greg’s real files', () => {
       expect(links.releases).toHaveLength(data.releases.length)
       expect(links.figures).toHaveLength(data.figures.length)
 
-      // Every in-stock copy of a figure is paired with a copy of the same figure; none is left on either side.
+      // Every in-stock copy of a figure is paired with a copy of the same figure, and every sealed
+      // blind box with a sealed box of the same release; none is left on either side.
       const inStock = data.copies.filter((copy) => copy.figure_code !== null && copy.status !== 'sold' && copy.status !== 'shipped')
-      expect(links.copies).toHaveLength(inStock.length)
+      const sealed = data.copies.filter((copy) => copy.figure_code === null && copy.status !== 'sold' && copy.status !== 'shipped').length
+      expect(links.copies).toHaveLength(inStock.length + sealed)
       expect(suggestions.reduce((n, s) => n + s.fileCopiesToAdd + s.appCopiesLeft, 0)).toBe(0)
-      const figureOfFileCopy = new Map(data.copies.map((copy) => [copy.code, copy.figure_code]))
-      const figureOfAppCopy = new Map(db.copies.map((copy) => [copy.id, copy.figure_id]))
-      expect(links.copies.filter((pair) => figureOfFileCopy.get(pair.code) !== figureOfAppCopy.get(pair.id))).toEqual([])
+      const fileCopyOf = new Map(data.copies.map((copy) => [copy.code, copy]))
+      const appCopyOf = new Map(db.copies.map((copy) => [copy.id, copy]))
+      expect(links.copies.filter((pair) => fileCopyOf.get(pair.code)?.figure_code !== appCopyOf.get(pair.id)?.figure_id || fileCopyOf.get(pair.code)?.release_code !== appCopyOf.get(pair.id)?.release_id)).toEqual([])
+      // Copies in the same state are paired with each other: none ends up with a flaw, or boxed, where the file says otherwise.
+      expect(links.copies.filter((pair) => fileCopyOf.get(pair.code)?.flaw !== appCopyOf.get(pair.id)?.flaw || fileCopyOf.get(pair.code)?.boxed !== appCopyOf.get(pair.id)?.boxed)).toEqual([])
+      // Nothing here was added to a figure that is already in the app, and nothing typed would be lost.
+      expect(suggestLinks(data, db).copyLinks).toBeUndefined()
+      expect(suggestions.filter((s) => s.cleared !== undefined)).toEqual([])
       // No ID and no record is used twice.
       for (const list of [links.releases, links.figures, links.copies]) {
         expect(new Set(list.map((link) => link.id)).size).toBe(list.length)
         expect(new Set(list.map((link) => link.code)).size).toBe(list.length)
       }
 
-      // Without the links a sync would add everything again; with them, only the sealed blind boxes (no figure to match by).
-      const sealed = data.copies.filter((copy) => copy.figure_code === null && copy.status !== 'sold' && copy.status !== 'shipped').length
+      // Without the links a sync would add everything again; with them, nothing.
       const before = buildSync(data, db, '2026-11-30').summary
       expect([before.releases.add, before.figures.add, before.copies.add]).toEqual([data.releases.length, data.figures.length, inStock.length + sealed])
       const after = buildSync(data, applyLinks(db, links), '2026-11-30').summary
       expect([after.releases, after.figures, after.copies]).toEqual([
         { add: 0, existing: data.releases.length },
         { add: 0, existing: data.figures.length },
-        { add: sealed, existing: inStock.length },
+        { add: 0, existing: inStock.length + sealed },
       ])
       expect(after.retiring).toEqual([])
     })

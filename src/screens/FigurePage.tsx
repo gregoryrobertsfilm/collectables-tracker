@@ -2,8 +2,10 @@ import { useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router'
 import { Chip, ListedBadges, TagLink, VariantChip } from '../components/catalogue-ui'
 import { CopyCard, CopyGroup } from '../components/CopyCard'
+import { pageProblemAfter, type PageProblem } from '../components/copy-save'
 import { groupIdentical } from '../lib/catalogue/copies'
 import { SelectBox, TagEditor, TextBox } from '../components/forms'
+import { bringIntoView } from '../components/into-view'
 import { IconChevronLeft, IconChevronRight, IconExternal, IconPlus } from '../components/icons'
 import { ListingTextCard } from '../components/ListingTextCard'
 import { FigurePhoto } from '../components/Photo'
@@ -13,11 +15,10 @@ import { Button, buttonClass, Card, CountBadge, LinkButton, Notice, SectionHeade
 import { useData } from '../data/store'
 import { BUCKET_SHORT, BUCKETS, type Figure, type Release } from '../data/types'
 import type { Entry, Partner } from '../lib/catalogue/build'
-import { popLabel } from '../lib/figures/standalone'
 import { wantedItemFor } from '../lib/hunt/hunt'
 import { ageLabel } from '../lib/listings/check'
 import { formatCents, formatCentsOrUnknown } from '../lib/money'
-import { detailsBoxes, detailsChanges, detailsVariants, FROM_FILE_NOTICE, fromDataFile, hasCustomLabel, isAlone, movesLabel, type DetailsBoxes } from './figure-details'
+import { afterFigureSaved, detailsBoxes, detailsChanges, detailsVariants, FROM_FILE_NOTICE, fromDataFile, hasCustomLabel, isAlone, movesLabel, saveDetails, shownAs, type DetailsBoxes, type OpenedDetails } from './figure-details'
 
 /** Everything about one figure (or one release's sealed blind boxes). */
 export function FigurePage() {
@@ -28,6 +29,9 @@ export function FigurePage() {
   const entry = catalogue.byKey.get(key)
   // Go back to the list he came from, with its search and filters, when we know it.
   const back = (location.state as { back?: string } | null)?.back ?? '/catalogue'
+  // A copy's Save that failed after its editor had left the page (the first half of the save regrouped the copies).
+  // Kept with the figure it is about: it is not shown on another figure's page.
+  const [copyProblem, setCopyProblem] = useState<PageProblem | null>(null)
 
   if (!entry) {
     return (
@@ -45,6 +49,8 @@ export function FigurePage() {
   const figures = db.figures.filter((f) => f.release_id === release.id).sort((a, b) => a.variant.localeCompare(b.variant))
   const groups = groupIdentical(entry.copies)
   const here = `/figure/${encodeURIComponent(entry.key)}`
+  // A Save that went through takes the notice down only when it was a Save of the copy the notice is about.
+  const onCopyProblem = (text: string | null, copyIds: string[]) => setCopyProblem((current) => pageProblemAfter(current, entry.key, text, copyIds))
 
   return (
     // The key makes every figure start with fresh forms: nothing typed on one page can be saved onto another.
@@ -116,6 +122,8 @@ export function FigurePage() {
             Sold one sealed
           </LinkButton>
         ) : null}
+        {/* Above the copies, which have just been regrouped: the editor that would have said this has gone. */}
+        {copyProblem && copyProblem.key === entry.key ? <CopyProblem text={copyProblem.text} /> : null}
         {entry.copies.length === 0 ? (
           <Card>
             <p className="text-ink-2">You don’t own any copies of this right now.</p>
@@ -130,13 +138,14 @@ export function FigurePage() {
           <ul className="space-y-3">
             {groups.map((views) =>
               views.length === 1 ? (
-                <CopyCard key={views[0].copy.id} entry={entry} view={views[0]} figures={figures} />
+                <CopyCard key={views[0].copy.id} entry={entry} view={views[0]} figures={figures} onProblem={onCopyProblem} />
               ) : (
-                <CopyGroup key={views.map((v) => v.copy.id).join()} entry={entry} views={views} figures={figures} />
+                <CopyGroup key={views.map((v) => v.copy.id).join()} entry={entry} views={views} figures={figures} onProblem={onCopyProblem} />
               ),
             )}
           </ul>
         )}
+
       </section>
 
       {entry.kind === 'figure' ? (
@@ -251,6 +260,28 @@ export function FigurePage() {
           </LinkButton>
         </Card>
       ) : null}
+    </div>
+  )
+}
+
+/**
+ * Why a copy's Save failed, said on the page when the copy's own editor is no longer there
+ * to say it. Scrolled into view as it appears.
+ *
+ * The editor has gone, and with it the part that was not saved (the "Signed" boxes, or the
+ * choice of figure): an editor opened again starts from what IS saved. So the second line
+ * says to make that change again, not just to save again, which would send nothing.
+ */
+export function CopyProblem({ text }: { text: string }) {
+  return (
+    <div ref={bringIntoView}>
+      <Notice tone="bad">
+        <p>{text}</p>
+        <p className="mt-1">
+          What was not saved is no longer in the form. To finish, find that copy below (tap “Show each copy” first if it is in a group), tap “Edit this
+          copy”, make that change again and tap Save.
+        </p>
+      </Notice>
     </div>
   )
 }
@@ -497,48 +528,53 @@ function DetailsCard({ release, figure }: { release: Release; figure: Figure | n
  * The boxes for correcting a figure and its release: the figure's name and variant, the
  * details only a figure on its own (a Pop) has, and what the release carries (license,
  * edition size and so on). What a Save sends is worked out in figure-details.ts: only
- * what differs from what is saved now, in two saves (the figure's own details, then the
- * release's).
+ * what differs from what the form opened with, in two saves (the figure's own details,
+ * then the release's).
  */
 export function DetailsForm({ release, figure, onDone }: { release: Release; figure: Figure | null; onDone: () => void }) {
   const { actions, db } = useData()
-  const alone = isAlone(release, figure)
+  // The rows as they were when the form opened. `release` and `figure` follow memory, which can be read again
+  // while the form is open; what he changed is what differs from these, so a change made on his other device
+  // in the meantime is never sent back as if he had typed it.
+  const [opened, setOpened] = useState<OpenedDetails>(() => ({ release, figure }))
+  const alone = isAlone(opened.release, opened.figure)
   const [form, setForm] = useState(() => detailsBoxes(release, figure))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  // True once this form has saved a new name or box number on a figure on its own: until its
+  // True once this form has saved a new name, box number or variant on a figure on its own: until its
   // release has been made to match, a second try sends the release's part again.
   const [releaseBehind, setReleaseBehind] = useState(false)
   const set = (field: keyof DetailsBoxes) => (value: string) => setForm((current) => ({ ...current, [field]: value }))
 
-  const customLabel = hasCustomLabel(release, figure)
-  const newLabel = alone ? popLabel(form.figureName, form.box) : ''
-  const variants = detailsVariants(db, release, figure)
+  const customLabel = hasCustomLabel(opened.release, opened.figure)
+  // The label a Save would give: a Chase carries it in its name ("Aaron Burr (Chase) #02"). A box he has not
+  // touched counts as the figure has it now, not as the form opened with it (see shownAs).
+  const newLabel = alone && opened.figure ? shownAs(opened.figure, figure, form) : ''
+  const variants = detailsVariants(db, opened.release, opened.figure)
 
   async function save() {
     if (busy) return
-    const changes = detailsChanges(release, figure, db.figures, form, releaseBehind)
+    const changes = detailsChanges(opened.release, opened.figure, db.figures, form, releaseBehind)
     if (!changes.ok) return setError(changes.message)
     setBusy(true)
     setError(null)
-    // Said in front of the problem when the figure's part was saved and the release's part was not.
-    let lead = ''
-    try {
-      if (figure && Object.keys(changes.figurePatch).length > 0) {
-        await actions.updateFigure(figure.id, changes.figurePatch)
-        if (alone && movesLabel(changes.figurePatch)) setReleaseBehind(true)
-        if (Object.keys(changes.releasePatch).length > 0) lead = 'The figure’s own details were saved, but the rest was not.'
-      }
-      await actions.updateRelease(release.id, changes.releasePatch)
-      onDone()
-    } catch (problem) {
-      // The database's own refusal of a doubled-up record, in words that fit this form.
-      const code = problem instanceof Error ? (problem.cause as { code?: string } | null | undefined)?.code : undefined
-      const message = code === '23505' ? 'Another record already uses that name. Choose a different one.' : problem instanceof Error ? problem.message : 'That change could not be saved.'
-      setError(lead ? `${lead} ${message} Tap Save to try again.` : message)
-    } finally {
-      setBusy(false)
-    }
+    // The figure's part, then its label and its release made to follow the row that was really saved, then the release's part.
+    const problem = await saveDetails({
+      opened,
+      live: figure,
+      changes,
+      releaseBehind,
+      updateFigure: actions.updateFigure,
+      updateRelease: actions.updateRelease,
+      onFigureSaved: (figurePatch) => {
+        // What this form has just saved is no longer a difference: trying again sends only the rest.
+        setOpened((before) => afterFigureSaved(before, figurePatch))
+        if (alone && movesLabel(figurePatch)) setReleaseBehind(true)
+      },
+    })
+    setBusy(false)
+    if (problem === null) onDone()
+    else setError(problem)
   }
 
   return (
@@ -555,7 +591,7 @@ export function DetailsForm({ release, figure, onDone }: { release: Release; fig
               <TextBox label="Box number" value={form.box} onChange={set('box')} placeholder="For example 02" />
               {customLabel ? (
                 <p className="text-sm text-ink-2">
-                  It stays shown as “{figure?.label}”. That title was written by hand in your data file, so it does not follow the name and box number.
+                  It stays shown as “{opened.figure?.label}”. That title was written by hand in your data file, so it does not follow the name, box number or variant.
                 </p>
               ) : newLabel !== '' ? (
                 <p className="text-sm text-ink-2">Shown as “{newLabel}”.</p>

@@ -1,8 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { nextCodes } from '../lib/codes'
 import type { Links } from '../lib/import/links'
 import type { Snapshot } from '../lib/inventory/stats'
 import { plainDate } from '../lib/ledger/ledger'
-import { DEFAULT_SETTINGS, type AppSettings, type Db, type ListingText, type PackagePreset } from './types'
+import { DEFAULT_SETTINGS, type AppSettings, type CopySignature, type Db, type Figure, type ListingText, type PackagePreset, type Release } from './types'
 // Types only: nothing of the store is loaded here.
 import type { FigurePatch, HuntFields, ListingTextPatch, ListingTextTarget, NewRelease, SignatureFields, StandaloneFigureFields } from './store'
 
@@ -126,11 +127,15 @@ export function figureChange(patch: FigurePatch): FigurePatch {
  * before; a figure on its own (`standalone`) also carries its label, box number, Pop line
  * and so on. A figure with no name or no variant is left out; a release must be left with
  * at least one, and a figure on its own with exactly one.
+ *
+ * A figure's `new_id` (made up once by the form) becomes its `id`, so saving the same form
+ * again never makes the figure a second time. It is kept only when every figure has one:
+ * rows saved together must name the same fields.
  */
-export function newFigureRows(input: Pick<NewRelease, 'standalone' | 'figures'>): Array<{ name: string; variant: string } & Partial<StandaloneFigureFields>> {
-  const figures = input.figures
-    .map(({ name, variant, ...more }) => ({ name: name.trim(), variant: variant.trim(), ...standaloneFigureFields(more) }))
-    .filter((figure) => figure.name && figure.variant)
+export function newFigureRows(input: Pick<NewRelease, 'standalone' | 'figures'>): Array<{ id?: string; name: string; variant: string } & Partial<StandaloneFigureFields>> {
+  const named = input.figures.filter((figure) => figure.name.trim() && figure.variant.trim())
+  const withIds = named.length > 0 && named.every((figure) => figure.new_id)
+  const figures = named.map(({ name, variant, new_id, ...more }) => ({ ...(withIds ? { id: new_id } : {}), name: name.trim(), variant: variant.trim(), ...standaloneFigureFields(more) }))
   if (figures.length === 0) throw new DataError(input.standalone ? 'The figure needs a name.' : 'Add at least one figure (a Hero or a Chase) to the release.', null)
   // A figure on its own is exactly that: its release is only the container of the one figure.
   if (input.standalone && figures.length > 1) throw new DataError('A figure on its own cannot hold a second figure. Add the other one as its own figure.', null)
@@ -146,6 +151,187 @@ export function signatureRow(fields: SignatureFields): SignatureFields {
   const count = fields.signed_count
   if (count !== null && (!Number.isInteger(count) || count < 1)) throw new DataError('How many were signed should be a whole number above 0, or left blank.', null)
   return { signed_by: signedBy, authenticated_by: fields.authenticated_by === null ? null : tidyName(fields.authenticated_by) || null, signed_count: count }
+}
+
+/**
+ * What is written when a signature record that is already there is changed: only the
+ * boxes he changed (`changed`), so a phone that has not caught up cannot undo what was
+ * typed on the computer ("Authenticated by" filled in there stays when only "How many
+ * were signed" is changed here). With no `changed` (the copy is being marked as signed for
+ * the first time) everything on the form was typed by him, and all of it is sent.
+ */
+export function signatureChange(fields: SignatureFields, changed?: ReadonlyArray<keyof SignatureFields>): Partial<SignatureFields> {
+  const row = signatureRow(fields)
+  if (!changed) return row
+  const out: Partial<SignatureFields> = {}
+  if (changed.includes('signed_by')) out.signed_by = row.signed_by
+  if (changed.includes('authenticated_by')) out.authenticated_by = row.authenticated_by
+  if (changed.includes('signed_count')) out.signed_count = row.signed_count
+  return out
+}
+
+/** "Gone" means another device removed or changed the record since this one last looked. */
+export const GONE = 'That record has changed or been removed on another device. The app has refreshed; please look again.'
+export const SIGNED_COPY_GONE = 'That copy is no longer in the app. The app has refreshed; please look again.'
+
+type Problem = { code?: string; message?: string }
+
+/**
+ * True when the database turned a new signature away because its copy is not there (or is
+ * not his): "missing" (23503), or the rule that a signature's copy must be the signed-in
+ * user's own (row-level security), which is asked before the database looks for the copy.
+ */
+export const signedCopyMissing = (problem: Problem): boolean => problem.code === '23503' || (problem.code === '42501' && /row-level security/i.test(problem.message ?? ''))
+
+/**
+ * Records who signed a copy, or changes that. Returns the record as the database now holds
+ * it, or null when there was nothing to write (`changed` names no box).
+ *
+ *  - `known`: this device already holds a signature record for the copy. Then only the
+ *    boxes he changed are written (`signatureChange`).
+ *  - Otherwise the record is added. If one turns out to be there already (recorded a moment
+ *    ago on another device, or by an earlier try whose answer never arrived), it is changed
+ *    instead: a copy has one signature record at most, and it is found by the copy.
+ * When the record or the copy has gone, the data is read again (`reread`) and a DataError
+ * says so.
+ */
+export async function saveSignature(
+  client: SupabaseClient,
+  copyId: string,
+  fields: SignatureFields,
+  options: { changed?: ReadonlyArray<keyof SignatureFields>; known: boolean; reread: () => Promise<unknown> },
+): Promise<CopySignature | null> {
+  const row = signatureRow(fields)
+  const change = signatureChange(fields, options.changed)
+  const table = () => client.from('copy_signatures')
+  const update = (values: Partial<SignatureFields>) => table().update(values).eq('copy_id', copyId).select(COPY_SIGNATURE_COLUMNS).maybeSingle()
+  const failed = (problem: Problem): never => {
+    throw new DataError(friendlyDataError(problem), problem)
+  }
+  if (options.known) {
+    if (Object.keys(change).length === 0) return null
+    const { data, error } = await update(change)
+    if (error) failed(error)
+    if (data) return data as unknown as CopySignature
+    // Removed on the other device since this one last looked: recorded afresh, below.
+  }
+  const { data, error } = await table()
+    .insert({ copy_id: copyId, ...row })
+    .select(COPY_SIGNATURE_COLUMNS)
+    .single()
+  if (!error) return data as unknown as CopySignature
+  if (error.code === '23505') {
+    const again = await update(Object.keys(change).length > 0 ? change : row)
+    if (again.error) failed(again.error)
+    if (again.data) return again.data as unknown as CopySignature
+    await options.reread().catch(() => {})
+    throw new DataError(GONE, null)
+  }
+  if (signedCopyMissing(error)) {
+    // The copy itself was removed on the other device.
+    await options.reread().catch(() => {})
+    throw new DataError(SIGNED_COPY_GONE, error)
+  }
+  return failed(error)
+}
+
+/**
+ * Adds a release with its figures (the Add screen: a Hero and Chase release, or a figure on
+ * its own such as a Pop). Returns both as the database now holds them.
+ *
+ * The form makes up the release's id and each figure's id once (`new_id`), so tapping the
+ * button again after "can't reach the database" never makes a second one. The first try may
+ * have reached the database although its answer was lost: a record with that id that is
+ * already there (in `memory()`, which is read again whenever an id or an ID turns out to be
+ * taken, and after a save that got no answer) is brought up to date with what is on the form
+ * now, instead of being added again. A twin made this way would later look like two
+ * hand-made figures to the sync screen, which then links neither.
+ *
+ * Without `new_id` (an older caller) it saves as it always did.
+ */
+export async function saveNewRelease(
+  client: SupabaseClient,
+  input: NewRelease,
+  memory: () => Pick<Db, 'releases' | 'figures'>,
+  reread: () => Promise<unknown>,
+): Promise<{ release: Release; figures: Figure[] }> {
+  const name = input.name.trim()
+  if (!name) throw new DataError(input.standalone ? 'The figure needs a name.' : 'The release needs a name.', null)
+  // The figures as they are saved: a Hero and a Chase by name and variant, or the one figure of a
+  // release on its own with its label, box number and the rest.
+  const figureRows = newFigureRows(input)
+  const { figures: _figures, new_id: releaseId, ...releaseFields } = input
+  const releaseRow = { ...releaseFields, name }
+
+  type Result = { data: unknown; error: Problem | null }
+  /** Runs a save that uses "next ID" codes. An id or an ID that is taken: read again and try once more. No answer: read again, so what did land is in memory for the next try. */
+  async function attempt<T>(save: () => PromiseLike<Result>): Promise<T> {
+    let result = await save()
+    if (result.error?.code === '23505') {
+      await reread()
+      result = await save()
+    }
+    if (result.error) {
+      if (!result.error.code) await reread().catch(() => {})
+      throw new DataError(friendlyDataError(result.error), result.error)
+    }
+    return result.data as T
+  }
+
+  const release = await attempt<Release>(async () => {
+    if (releaseId && memory().releases.some((item) => item.id === releaseId)) {
+      // Saved by an earlier try: store what is on the form now.
+      const result = await client.from('releases').update(releaseRow).eq('id', releaseId).select(RELEASE_COLUMNS).maybeSingle()
+      if (result.error || result.data) return result
+      // Memory was a step behind: an earlier try's release was removed again after its figure was refused. Added afresh, below.
+    }
+    const code = nextCodes('AR', 3, memory().releases.map((item) => item.code), 1)[0]
+    return client
+      .from('releases')
+      .insert({ ...(releaseId ? { id: releaseId } : {}), ...releaseRow, code })
+      .select(RELEASE_COLUMNS)
+      .single()
+  })
+
+  let figures: Figure[]
+  try {
+    figures = await attempt<Figure[]>(async () => {
+      const here = new Set(memory().figures.map((item) => item.id))
+      const saved = new Map<string, Figure>()
+      // Figures an earlier try already saved: store what is on the form now.
+      for (const { id, ...fields } of figureRows) {
+        if (id === undefined || !here.has(id)) continue
+        const result = await client.from('figures').update(fields).eq('id', id).select(FIGURE_COLUMNS).single()
+        if (result.error) return { data: null, error: result.error }
+        saved.set(id, result.data as unknown as Figure)
+      }
+      const fresh = figureRows.filter((row) => row.id === undefined || !saved.has(row.id))
+      let added: Figure[] = []
+      if (fresh.length > 0) {
+        const codes = nextCodes('AF', 3, memory().figures.map((item) => item.code), fresh.length)
+        const result = await client
+          .from('figures')
+          .insert(fresh.map((row, i) => ({ release_id: release.id, code: codes[i], ...row })))
+          .select(FIGURE_COLUMNS)
+        if (result.error) return { data: null, error: result.error }
+        added = (result.data ?? []) as unknown as Figure[]
+      }
+      // In the order of the form.
+      const addedById = new Map(added.map((figure) => [figure.id, figure]))
+      const inOrder = figureRows.map((row) => (row.id === undefined ? undefined : (saved.get(row.id) ?? addedById.get(row.id))))
+      return { data: inOrder.every((figure) => figure !== undefined) ? inOrder : added, error: null }
+    })
+  } catch (problem) {
+    const noAnswer = problem instanceof DataError && typeof problem.cause === 'object' && problem.cause !== null && !(problem.cause as Problem).code
+    if (!noAnswer) {
+      // Refused: do not leave a release with no figures behind. If it cannot be removed, read
+      // again so that it is at least in memory (and is found, not made again, by the next try).
+      const cleanup = await client.from('releases').delete().eq('id', release.id)
+      if (cleanup.error) await reread().catch(() => {})
+    }
+    throw problem
+  }
+  return { release, figures }
 }
 
 /** A hunt list item as it is sent, checked and tidied. Only the fields given are looked at (and sent). */

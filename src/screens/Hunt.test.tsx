@@ -5,7 +5,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { EMPTY_DB, type Copy, type Db, type HuntItem } from '../data/types'
 import { buildCatalogue, type Catalogue } from '../lib/catalogue/build'
 import { baseDb } from '../lib/listing-text/test-fixtures'
-import { FoundNotice, Hunt } from './Hunt'
+import { bringIntoView } from '../components/into-view'
+import { FoundNotice, FoundSpot, Hunt } from './Hunt'
 import { HuntForm } from './HuntForm'
 import { More } from './More'
 
@@ -195,6 +196,20 @@ describe('the notice after "Got it"', () => {
     expect(plain(html)).toContain('Draco Malfoy (Chase) is marked as found. It is kept under “Found” below.')
     expect(html).not.toContain('Add the copy')
     expect(html).toMatch(/<button[^>]*>Undo<\/button>/)
+  })
+})
+
+describe('where the notice after "Got it" is drawn', () => {
+  // The notice sits above the list, and the row he tapped may be far down it. (No browser here, so the scroll
+  // itself is tested in src/components/into-view.test.ts; this checks the notice's holder asks for it.)
+  it('is scrolled into view the moment it appears, so the Undo and “Add the copy” are not left off screen', () => {
+    const spot = FoundSpot({ children: null }) as ReactElement<{ ref?: unknown }>
+    expect(spot.type).toBe('div')
+    expect(spot.props.ref).toBe(bringIntoView)
+  })
+
+  it('draws what it is given', () => {
+    expect(renderToStaticMarkup(<FoundSpot><p>marked as found</p></FoundSpot>)).toBe('<div><p>marked as found</p></div>')
   })
 })
 
