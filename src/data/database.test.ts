@@ -587,7 +587,8 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     const bundle = { new_id: SB, code: 'AS-050', platform_id: ebay, listing_id: null, sold_on: '2026-11-30', today: '2026-11-30', sale_price_cents: 5000, status: 'to_ship', copy_ids: [z1, z2], take_down_listing_ids: [] }
     await raises('a split that does not add up refuses the whole sale', () => sellSplit(bundle, [{ copy_id: z1, price_cents: 3000 }, { copy_id: z2, price_cents: 1000 }]), /add up to the sale price/)
     ok('the refused sale left nothing behind', (await q('select count(*)::int n from public.sales'))[0].n === salesBefore && (await copyStatus(z1)) === 'in_hand' && (await copyStatus(z2)) === 'in_hand')
-    await raises('a sale with a split needs the split', () => sellSplit(bundle, []), /expected shape/)
+    await raises('the split must be a list', () => sellSplit(bundle, null), /expected shape/)
+    ok('the refused sale left nothing behind (again)', (await q('select count(*)::int n from public.sales'))[0].n === salesBefore)
     ok('a sale is recorded with its split in one step', (await sellSplit(bundle, [{ copy_id: z1, price_cents: 3500 }, { copy_id: z2, price_cents: 1500 }])) === SB)
     ok('each copy has its share, and is sold', (await shareOf(SB, z1)) === 3500 && (await shareOf(SB, z2)) === 1500 && (await copyStatus(z1)) === 'sold' && (await copyStatus(z2)) === 'sold')
     ok('a retry changes the price and the split together, with no second sale', (await sellSplit({ ...bundle, sale_price_cents: 6000 }, [{ copy_id: z2, price_cents: 2000 }, { copy_id: z1, price_cents: 4000 }])) === SB
@@ -618,6 +619,21 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     await split(SB, [])
     ok('an empty list goes back to an even split', (await shareOf(SB, z1)) === null && (await shareOf(SB, z2)) === null)
     await split(SB, [{ copy_id: z1, price_cents: 2500 }, { copy_id: z2, price_cents: 500 }])
+
+    // A save whose answer was lost, tried again after he went back to an even split: the first try's split is cleared.
+    const SR = '10000000-0000-4000-8000-0000000000b4'
+    const z4 = await copy(fig), z5 = await copy(fig)
+    const retried = { ...bundle, new_id: SR, code: 'AS-052', sale_price_cents: 2000, copy_ids: [z4, z5] }
+    await sellSplit(retried, [{ copy_id: z4, price_cents: 1200 }, { copy_id: z5, price_cents: 800 }])
+    ok('first try stored its split', (await shareOf(SR, z4)) === 1200 && (await shareOf(SR, z5)) === 800)
+    const salesNow = (await q('select count(*)::int n from public.sales'))[0].n
+    ok('the retry with an even split returns the same sale', (await sellSplit({ ...retried, sale_price_cents: 2500 }, [])) === SR)
+    ok('the retry cleared the split, kept the new price, and made no second sale', (await shareOf(SR, z4)) === null && (await shareOf(SR, z5)) === null && (await sale(SR)).sale_price_cents === 2500 && (await q('select count(*)::int n from public.sales'))[0].n === salesNow)
+    // A brand-new bundle saved with an even split stores nothing.
+    const SE = '10000000-0000-4000-8000-0000000000b5'
+    const z6 = await copy(fig), z7 = await copy(fig)
+    ok('a new bundle with an even split is recorded', (await sellSplit({ ...bundle, new_id: SE, code: 'AS-053', copy_ids: [z6, z7] }, [])) === SE)
+    ok('and has no shares', (await shareOf(SE, z6)) === null && (await shareOf(SE, z7)) === null && (await copyStatus(z6)) === 'sold')
 
     // A plain sale still works exactly as before, and has no shares.
     const SP = '10000000-0000-4000-8000-0000000000b2'

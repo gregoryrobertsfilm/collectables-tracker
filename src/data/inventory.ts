@@ -19,7 +19,7 @@ export const PHOTO_COLUMNS = 'id, figure_id, kind, path, thumb_path, width, heig
 export const PURCHASE_COLUMNS = 'id, code, bought_on, source, total_cents, note, created_at'
 export const EXPENSE_COLUMNS = 'id, spent_on, description, amount_cents, note, created_at'
 export const PLATFORM_COLUMNS = 'id, name, sort_order, fee_bp, fee_fixed_cents, fee_on_tax'
-/** `price_cents` exists from migration 0010 on: apply that before publishing an app that reads it. */
+/** `price_cents` exists from migration 0010 on. The first load copes without it (`fallbackColumns`); saving a split does not. */
 export const SALE_COPY_COLUMNS = 'sale_id, copy_id, price_cents'
 export const SALE_COLUMNS =
   'id, code, platform_id, listing_id, sold_on, sale_price_cents, shipping_charged_cents, platform_fee_cents, label_cost_cents, other_cost_cents, buyer, order_number, external_id, status, note, needs_review'
@@ -27,7 +27,8 @@ export const TASK_COLUMNS = 'id, kind, listing_id, sale_id, copy_id, note, creat
 export const LISTING_COLUMNS =
   'id, code, platform_id, status, title, price_cents, floor_cents, quantity, external_id, url, listed_on, ended_on, reminder_on, reminder_note, note, needs_review'
 
-type Options = { optional?: boolean }
+/** `fallbackColumns`: read with these instead when a column in `columns` does not exist yet (the app published a moment before its migration). */
+type Options = { optional?: boolean; fallbackColumns?: string }
 
 /** Reads every row of a table, a page at a time (the database hands back at most 1,000 rows per request). */
 async function fetchAll<T>(client: SupabaseClient, table: string, columns: string, orderBy: string[], options: Options = {}): Promise<T[]> {
@@ -40,6 +41,10 @@ async function fetchAll<T>(client: SupabaseClient, table: string, columns: strin
     if (error) {
       // A table added by a newer version of the app may not exist yet: treat it as empty.
       if (options.optional && (error.code === 'PGRST205' || error.code === '42P01')) return []
+      // A column added by a newer version of the app may not exist yet: read without it.
+      if (options.fallbackColumns && error.code === '42703' && columns !== options.fallbackColumns) {
+        return fetchAll<T>(client, table, options.fallbackColumns, orderBy, { optional: options.optional })
+      }
       throw new DataError(friendlyDataError(error), error)
     }
     const page = (data ?? []) as unknown as T[]
@@ -109,7 +114,8 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
       SALE_COLUMNS,
       ['id'],
     ),
-    fetchAll<Db['saleCopies'][number]>(client, 'sale_copies', SALE_COPY_COLUMNS, ['sale_id', 'copy_id']),
+    // Without price_cents the price of a sale is simply split evenly, so the app still opens before migration 0010.
+    fetchAll<Db['saleCopies'][number]>(client, 'sale_copies', SALE_COPY_COLUMNS, ['sale_id', 'copy_id'], { fallbackColumns: 'sale_id, copy_id' }),
     fetchAll<Db['tags'][number]>(client, 'tags', 'id, name', ['id'], { optional: true }),
     fetchAll<Db['figureTags'][number]>(client, 'figure_tags', 'figure_id, tag_id', ['figure_id', 'tag_id'], { optional: true }),
     fetchAll<Db['copyTags'][number]>(client, 'copy_tags', 'copy_id, tag_id', ['copy_id', 'tag_id'], { optional: true }),

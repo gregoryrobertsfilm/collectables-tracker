@@ -736,9 +736,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
             1,
           )[0]
           const { price_shares: shares, ...sale } = input
-          // With a split, the sale and its split are saved in one step: both or neither.
-          return shares && shares.length > 0
-            ? client().rpc('record_sale_split', { payload: { ...sale, code }, shares })
+          // Two or more copies: the sale and how its price is split are saved in one step, both or
+          // neither. An empty list means "split evenly", and is sent on purpose: if an earlier try
+          // of this same sale got through with a hand split, it is cleared.
+          return sale.copy_ids.length >= 2
+            ? client().rpc('record_sale_split', { payload: { ...sale, code }, shares: shares ?? [] })
             : client().rpc('record_sale', { payload: { ...sale, code } })
         })
         await reloadAfterWrite()
@@ -766,7 +768,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
       async setSaleSplit(id, shares) {
         const { error: problem } = await client().rpc('set_sale_split', { sale: id, shares })
-        if (problem) fail(problem)
+        if (problem) {
+          // Refused on purpose (the price or the copies were changed on the other device): read the latest before saying so.
+          if (problem.code === 'P0001') await reloadAfterWrite().catch(() => {})
+          fail(problem)
+        }
         try {
           const { data, error: readProblem } = await client().from('sale_copies').select(SALE_COPY_COLUMNS).eq('sale_id', id)
           if (readProblem || !data) throw new Error('read failed')

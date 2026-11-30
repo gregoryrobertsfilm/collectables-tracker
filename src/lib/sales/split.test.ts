@@ -57,7 +57,7 @@ describe('splitting a sale price across the copies sold together', () => {
   it('refuses amounts that add up to more than the price', () => {
     const view = splitView(5000, ['a', 'b'], { a: '60' })
     expect(cents(view)).toEqual([6000, 0])
-    expect(view.problem).toBe('The figures add up to $60.00, but the sale price is $50.00. Change an amount, or tap “Split evenly”.')
+    expect(view.problem).toBe('The figures add up to $60.00, but the sale price is $50.00. Change an amount, empty a box so it takes what is left, or tap “Split evenly”.')
     expect(view.shares).toBeNull()
   })
 

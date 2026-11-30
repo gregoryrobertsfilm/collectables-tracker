@@ -8,7 +8,10 @@
 --    all (an empty list), all or nothing. The shares must cover each copy of the sale once
 --    and add up to the sale price exactly.
 --  * record_sale_split(payload, shares): record_sale and set_sale_split in ONE step, so a
---    sale is never saved without the split typed with it. record_sale itself is unchanged.
+--    sale is never saved without the split typed with it. An empty list means "split
+--    evenly"; it also clears a split left by an earlier attempt with the same new_id (a
+--    save whose answer was lost, tried again after he went back to an even split).
+--    record_sale itself is unchanged.
 --
 -- If a sale's price is changed later (update_sale) its stored shares stay as they are; the
 -- app then uses them as proportions of the new price until a new split is saved.
@@ -105,7 +108,7 @@ grant execute on function public.set_sale_split(uuid, jsonb) to authenticated;
 
 -- ---------------------------------------------------------------------------------------
 -- record_sale_split: mark copies sold AND store how the price is split, in one step.
--- If the split is refused, the sale is not saved either.
+-- If the split is refused, the sale is not saved either. shares = [] means split evenly.
 -- ---------------------------------------------------------------------------------------
 create or replace function public.record_sale_split(payload jsonb, shares jsonb)
 returns uuid
@@ -116,7 +119,7 @@ as $$
 declare
   sid uuid;
 begin
-  if shares is null or jsonb_typeof(shares) <> 'array' or jsonb_array_length(shares) = 0 then
+  if shares is null or jsonb_typeof(shares) <> 'array' then
     raise exception 'The split is not in the expected shape.';
   end if;
   sid := public.record_sale(payload);

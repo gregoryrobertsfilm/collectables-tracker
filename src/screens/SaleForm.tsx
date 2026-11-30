@@ -75,7 +75,7 @@ function Form({ row }: { row: SaleRow }) {
   const back = (location.state as { back?: string } | null)?.back ?? '/sales'
   const s = row.sale
   // The sale as this screen first showed it: only what differs from this is saved.
-  const [original] = useState(() => fieldsOf(row))
+  const [original, setOriginal] = useState(() => fieldsOf(row))
   const refunded = s.status === 'refunded'
   const platforms = [...db.platforms].sort((a, b) => a.sort_order - b.sort_order)
 
@@ -100,7 +100,8 @@ function Form({ row }: { row: SaleRow }) {
   const [storedSplit] = useState(() => storedShares(db.saleCopies.filter((item) => item.sale_id === s.id)))
   const [typedShares, setTypedShares] = useState<TypedShares>(() => typedFromStored(s.sale_price_cents, inSplitOrder(row.copies).map((copy) => copy.id), storedSplit))
   const [splitTouched, setSplitTouched] = useState(false)
-  const [splitOpen, setSplitOpen] = useState(false)
+  // A sale with a stored split opens with its amount boxes showing, and they stay while he retypes them.
+  const [splitOpen, setSplitOpen] = useState(storedSplit !== null)
   const splitting = soldCopies.length >= 2 && !refunded
 
   const reads = {
@@ -183,12 +184,18 @@ function Form({ row }: { row: SaleRow }) {
       return
     }
     if (newSplit) {
+      // What this screen has just saved is no longer a difference: trying again sends only the split,
+      // and "changed on your other device" keeps meaning the other device.
+      setOriginal((before) => ({ ...before, ...patch }))
       // After the sale itself, because the split has to add up to the price just saved.
       try {
         await actions.setSaleSplit(s.id, newSplit)
       } catch (problem) {
-        const why = problem instanceof Error ? problem.message.replace(/ Nothing was changed\.$/, '') : ''
-        setError(`${Object.keys(patch).length > 0 ? 'Your other changes were saved, but the split of the price was not.' : 'The split of the price was not saved.'} ${why} Tap Save changes to try again.`.replace(/\s+/g, ' '))
+        const message = problem instanceof Error ? problem.message : ''
+        // Refused by the database on purpose (its message says what to do); trying again would be refused again.
+        const refused = / Nothing was changed\.$/.test(message)
+        const lead = Object.keys(patch).length > 0 ? 'Your other changes were saved, but the split of the price was not.' : 'The split of the price was not saved.'
+        setError(`${lead} ${message.replace(/ Nothing was changed\.$/, '')}${refused ? '' : ' Tap Save changes to try again.'}`.replace(/\s+/g, ' ').trim())
         setBusy(null)
         return
       }

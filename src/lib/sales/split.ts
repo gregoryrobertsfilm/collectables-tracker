@@ -82,7 +82,7 @@ export function splitView(price: Cents | null, copyIds: string[], typed: TypedSh
   const known = rows.every((row) => row.cents !== null)
   const assigned = known ? sumCents(rows.map((row) => row.cents)) : null
   if (custom && problem === null && price !== null && assigned !== null && assigned !== price) {
-    problem = `The figures add up to ${formatCents(assigned)}, but the sale price is ${formatCents(price)}. Change an amount, or tap “Split evenly”.`
+    problem = `The figures add up to ${formatCents(assigned)}, but the sale price is ${formatCents(price)}. Change an amount, empty a box so it takes what is left, or tap “Split evenly”.`
   }
   const shares = custom && problem === null && price !== null && known ? rows.map((row) => ({ copy_id: row.copyId, price_cents: row.cents as Cents })) : null
   return { rows, custom, assigned, problem, shares }

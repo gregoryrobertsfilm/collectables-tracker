@@ -60,7 +60,7 @@ export function SaleSplitCard({
   return (
     <Card className="space-y-3">
       <h2 className="text-headline">How the price is split</h2>
-      <p className="text-sm text-ink-2">Type what each figure went for. The ones you leave alone share what is left.</p>
+      <p className="text-sm text-ink-2">Type what each figure went for. A box you leave empty shares what is left.</p>
       <ul className="space-y-2.5">
         {copies.map((copy, i) => {
           const row = view.rows[i]
