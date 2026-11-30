@@ -11,8 +11,8 @@ import { useData } from '../data/store'
 import { BUCKET_LABEL, BUCKETS, type Bucket, type CopyStatus, type Release } from '../data/types'
 import { figureLabel, sealedKey } from '../lib/catalogue/build'
 import { applyFilter, emptyFilter } from '../lib/catalogue/filter'
+import { listedVariant, nextVariant, variantChoices } from '../lib/settings-lists'
 
-const VARIANTS = ['Hero', 'Chase', 'Rare Chase']
 const SEALED = '__sealed__'
 const NEW_FIGURE = '__new_figure__'
 
@@ -103,7 +103,8 @@ function CopyForm({ release, start, onPickAnother }: { release: Release; start: 
     start === SEALED || start === NEW_FIGURE ? start : figures.some((f) => f.id === start) ? (start as string) : (figures[0]?.id ?? NEW_FIGURE),
   )
   const [newName, setNewName] = useState('')
-  const [newVariant, setNewVariant] = useState(figures.some((f) => f.variant === 'Hero') ? 'Chase' : 'Hero')
+  // Chase when the release already has a Hero, otherwise Hero; from his own list of variants (Settings → Variants).
+  const [newVariant, setNewVariant] = useState(() => nextVariant(db, figures.map((f) => f.variant)))
   const [quantity, setQuantity] = useState('1')
   const [bucket, setBucket] = useState<Bucket>('for_sale')
   const [storage, setStorage] = useState<StorageChoice>({ id: null, newName: null })
@@ -235,7 +236,7 @@ function CopyForm({ release, start, onPickAnother }: { release: Release; start: 
         {which === NEW_FIGURE ? (
           <div className="grid grid-cols-[1fr_8.5rem] gap-2">
             <TextBox label="New figure’s name" value={newName} onChange={setNewName} />
-            <SelectBox label="Variant" value={newVariant} onChange={setNewVariant} options={VARIANTS.map((v): [string, string] => [v, v])} />
+            <SelectBox label="Variant" value={newVariant} onChange={setNewVariant} options={variantChoices(db, newVariant).map((v): [string, string] => [v, v])} />
           </div>
         ) : null}
         <TextBox label="How many?" value={quantity} onChange={setQuantity} inputMode="numeric" hint="Each one becomes its own copy, so they can differ later." />
@@ -292,9 +293,10 @@ function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; onCreat
   const [exclusive, setExclusive] = useState('')
   const [barcode, setBarcode] = useState('')
   const [url, setUrl] = useState('')
-  const [figures, setFigures] = useState([
-    { name: '', variant: 'Hero' },
-    { name: '', variant: 'Chase' },
+  // A new release starts with its Hero and its Chase, spelled the way his list of variants spells them.
+  const [figures, setFigures] = useState(() => [
+    { name: '', variant: listedVariant(db, 'Hero') },
+    { name: '', variant: listedVariant(db, 'Chase') },
   ])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -375,7 +377,7 @@ function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; onCreat
               label="Variant"
               value={figure.variant}
               onChange={(value) => setFigures((list) => list.map((f, i) => (i === index ? { ...f, variant: value } : f)))}
-              options={VARIANTS.map((v): [string, string] => [v, v])}
+              options={variantChoices(db, figure.variant).map((v): [string, string] => [v, v])}
             />
           </div>
         ))}

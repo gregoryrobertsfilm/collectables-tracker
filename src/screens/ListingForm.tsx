@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'reac
 import { Chip, VariantChip } from '../components/catalogue-ui'
 import { Labeled, SelectBox, TextBox } from '../components/forms'
 import { IconChevronLeft, IconClose, IconExternal } from '../components/icons'
+import { ListingTextSummary, listingTextPath } from '../components/ListingTextCard'
 import { FigurePhoto } from '../components/Photo'
 import { Button, Card, LinkButton, Notice, PageHeader, StickyBar, inputClass } from '../components/ui'
 import { useData, type ListingFields } from '../data/store'
@@ -10,6 +11,8 @@ import { BUCKET_SHORT, type ListingStatus } from '../data/types'
 import { entryLabel, type ListingView } from '../lib/catalogue/build'
 import { applyFilter, emptyFilter } from '../lib/catalogue/filter'
 import { moneyText, readMoney, todayIso } from '../lib/form-values'
+import { EBAY_TITLE_MAX, effectiveText, priceForSite, titleForSite, titleLength, type EffectivePrice } from '../lib/listing-text/effective'
+import { targetForFigures, targetName } from '../lib/listing-text/targets'
 import { checkListing, listingLink } from '../lib/listings/check'
 import { fieldsFromView, listingChanges } from '../lib/listings/input'
 import { formatCentsOrUnknown } from '../lib/money'
@@ -19,7 +22,11 @@ type SameCopy = { listingId: string; copyId: string; added: boolean }
 /** The smaller buttons beside the main one in the bottom bar: still 44px tall, sharing the width. */
 const SMALL = 'min-h-11! px-2! py-1.5 text-center text-sm!'
 
-/** Create a listing, or change one. Route: /listing/new (optionally ?figure=<id>) or /listing/<id>. */
+/**
+ * Create a listing, or change one. Route: /listing/new or /listing/<id>. A new listing may
+ * be started for a figure with ?figure=<id> (given twice for a set) and on a site with
+ * ?site=<id>. A new listing's title, price and floor start from the saved listing text.
+ */
 export function ListingForm() {
   const { id } = useParams()
   const { catalogue } = useData()
@@ -54,20 +61,28 @@ function Form({ existing }: { existing: ListingView | undefined }) {
   const [newId] = useState(() => crypto.randomUUID())
 
   const platforms = [...db.platforms].sort((a, b) => a.sort_order - b.sort_order)
-  const startFigure = params.get('figure')
-  const [figureIds, setFigureIds] = useState<string[]>(existing?.figureIds ?? (startFigure && catalogue.byKey.get(startFigure)?.kind === 'figure' ? [startFigure] : []))
+  // The figures the address asks for (one, or two for a set); anything that is not a figure in the catalogue is ignored.
+  const startFigures = [...new Set(params.getAll('figure'))].filter((key) => catalogue.byKey.get(key)?.kind === 'figure')
+  const startFigure = startFigures[0]
+  const [figureIds, setFigureIds] = useState<string[]>(existing?.figureIds ?? startFigures)
   const [copyIds, setCopyIds] = useState<string[]>(existing?.copyIds ?? [])
   const [platform, setPlatform] = useState(() => {
     if (l) return l.platform_id
+    // Coming back from the saved-text screen: the site that was chosen before leaving.
+    const startSite = params.get('site')
+    if (startSite && platforms.some((p) => p.id === startSite)) return startSite
     // Starting from a figure: suggest the first site it is not already live on.
     const liveOn = new Set((startFigure ? catalogue.byKey.get(startFigure)?.live : undefined)?.map((view) => view.listing.platform_id) ?? [])
     return (platforms.find((p) => !liveOn.has(p.id)) ?? platforms[0])?.id ?? NEW_SITE
   })
   const [newSite, setNewSite] = useState('')
   const [status, setStatus] = useState<ListingStatus>(l?.status ?? 'live')
-  const [title, setTitle] = useState(l?.title ?? '')
-  const [price, setPrice] = useState(moneyText(l?.price_cents ?? null))
-  const [floor, setFloor] = useState(moneyText(l?.floor_cents ?? null))
+  // On a NEW listing the title, price and floor follow the saved listing text for the chosen
+  // figures and site until he types in that box (null = still following). An existing listing
+  // opens with its own values and nothing is ever filled in for it.
+  const [title, setTitle] = useState<string | null>(l ? (l.title ?? '') : null)
+  const [price, setPrice] = useState<string | null>(l ? moneyText(l.price_cents) : null)
+  const [floor, setFloor] = useState<string | null>(l ? moneyText(l.floor_cents) : null)
   const [quantity, setQuantity] = useState(String(l?.quantity ?? 1))
   const [url, setUrl] = useState(l?.url ?? '')
   const [externalId, setExternalId] = useState(l?.external_id ?? '')
@@ -111,6 +126,36 @@ function Form({ existing }: { existing: ListingView | undefined }) {
     () => checkListing(catalogue, { id: l?.id ?? null, status, quantity: Math.max(1, quantityNumber), figureIds, copyIds, platformId, sharedWith }),
     [catalogue, l?.id, status, quantityNumber, figureIds, copyIds, platformId, sharedWith],
   )
+  // The saved listing text this listing draws on: one figure's, or the set's when every
+  // figure is from one release. Nothing for figures of different releases.
+  const target = useMemo(() => targetForFigures(db, figureIds), [db, figureIds])
+  const savedText = useMemo(() => (target ? effectiveText(db, target) : null), [db, target])
+  const siteName = platform === NEW_SITE ? newSite : (platforms.find((p) => p.id === platform)?.name ?? '')
+  const follows = l ? null : savedText
+  const followedTitle = follows ? titleForSite(follows, siteName) : null
+  const followedAmounts = follows ? priceForSite(follows, platform) : null
+  // What each box shows: what he typed, or else what it follows.
+  const titleText = title ?? followedTitle?.text ?? ''
+  const priceText = price ?? moneyText(followedAmounts?.price.cents ?? null)
+  const floorText = floor ?? moneyText(followedAmounts?.floor.cents ?? null)
+  // Under a box that is still following: where its value came from.
+  let titleHint: string | undefined
+  if (title === null && follows && followedTitle && followedTitle.source !== 'none') {
+    titleHint = followedTitle.source === 'template' ? 'From your template' : `From your saved ${followedTitle === follows.fields.ebay_title ? 'eBay' : 'Vinted'} title`
+    const over = titleLength(followedTitle.text) - EBAY_TITLE_MAX
+    if (over > 0 && siteName.trim().toLowerCase() === 'ebay') titleHint += `. It is ${over} over eBay’s ${EBAY_TITLE_MAX} characters`
+  }
+  // The figure's own amount is named as its page's "Value and prices" card names it, which is where he changes it.
+  const amountHint = (typed: string | null, amount: EffectivePrice | undefined, word: 'price' | 'floor') =>
+    typed !== null || !amount || amount.cents === null
+      ? undefined
+      : amount.source === 'figure'
+        ? `This figure’s ${word === 'price' ? 'target price' : 'floor price'}`
+        : `From your saved ${siteName.trim() || 'site'} ${word}`
+  // The saved-text screen comes back to this form: the same listing, or a new one for the same figures and site.
+  const here = l
+    ? `/listing/${encodeURIComponent(l.id)}`
+    : `/listing/new?${new URLSearchParams([...figureIds.map((figureId) => ['figure', figureId]), ...(platformId ? [['site', platformId]] : [])]).toString()}`
   const warnings = [...new Set(checks.flatMap((check) => check.warnings))]
   const reminders = [...new Set(checks.flatMap((check) => check.reminders))]
   // Compared the way a save compares, so the same copies in a different order are not "a change".
@@ -161,9 +206,9 @@ function Form({ existing }: { existing: ListingView | undefined }) {
         return fail(`You ticked ${ticked} copies of ${entry ? entryLabel(entry) : 'a figure'} but the quantity is ${quantityNumber}. Untick one or raise the quantity.`)
       }
     }
-    const p = readMoney(price, 'List price')
+    const p = readMoney(priceText, 'List price')
     if (!p.ok) return fail(p.message)
-    const f = readMoney(floor, 'Floor price')
+    const f = readMoney(floorText, 'Floor price')
     if (!f.ok) return fail(f.message)
     if (url.trim() !== '' && !/^https?:\/\//i.test(url.trim())) return fail('The link should start with https://')
     if (platform === NEW_SITE && newSite.trim() === '') return fail('Type the name of the new site.')
@@ -176,7 +221,7 @@ function Form({ existing }: { existing: ListingView | undefined }) {
     return {
       platform_id: platformId,
       status: finalStatus,
-      title: text(title),
+      title: text(titleText),
       price_cents: p.cents,
       floor_cents: f.cents,
       quantity: quantityNumber,
@@ -405,8 +450,8 @@ function Form({ existing }: { existing: ListingView | undefined }) {
         <h2 className="eyebrow">The listing</h2>
         <SelectBox label="Status" value={status} onChange={(v) => changeStatus(v as ListingStatus)} options={statusOptions} />
         <div className="grid grid-cols-2 gap-3">
-          <TextBox label="List price" value={price} onChange={setPrice} inputMode="decimal" placeholder="0.00" />
-          <TextBox label="Floor (auto-decline)" value={floor} onChange={setFloor} inputMode="decimal" placeholder="Optional" />
+          <TextBox label="List price" value={priceText} onChange={setPrice} inputMode="decimal" placeholder="0.00" hint={amountHint(price, followedAmounts?.price, 'price')} />
+          <TextBox label="Floor (auto-decline)" value={floorText} onChange={setFloor} inputMode="decimal" placeholder="Optional" hint={amountHint(floor, followedAmounts?.floor, 'floor')} />
         </div>
         <TextBox
           label={figureIds.length > 1 ? 'How many sets?' : 'Quantity'}
@@ -420,11 +465,22 @@ function Form({ existing }: { existing: ListingView | undefined }) {
             <input type="date" className={inputClass} value={listedOn} onChange={(e) => setListedOn(e.target.value)} />
           </Labeled>
         )}
-        <TextBox label="Listing title" value={title} onChange={setTitle} placeholder="Optional" />
+        <TextBox label="Listing title" value={titleText} onChange={setTitle} placeholder="Optional" hint={titleHint} />
         <TextBox label="Listing number" value={externalId} onChange={setExternalId} placeholder="Optional" hint="The site’s own number for it, such as the eBay item ID." />
         <TextBox label="Link to the listing" value={url} onChange={setUrl} inputMode="url" placeholder="Optional" />
         <TextBox label="Note" value={note} onChange={setNote} placeholder="Optional" />
       </Card>
+
+      {/* The saved text to paste into the site, for the figures and site chosen above. Read-only: it never changes this listing. */}
+      {target && savedText && (status === 'live' || status === 'draft') ? (
+        <ListingTextSummary
+          effective={savedText}
+          name={targetName(db, target)}
+          siteName={siteName}
+          editTo={listingTextPath(target.kind === 'figure' ? target.figureId : figureIds[0], target.kind)}
+          editState={{ back: here, backState: location.state as unknown }}
+        />
+      ) : null}
 
       <Card className="space-y-3">
         <h2 className="eyebrow">Reminder</h2>

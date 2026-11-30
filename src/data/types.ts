@@ -215,6 +215,55 @@ export type FigureTag = { figure_id: string; tag_id: string }
 export type CopyTag = { copy_id: string; tag_id: string }
 export type SavedFilter = { id: string; name: string; query: string; sort_order: number }
 
+/**
+ * The text Greg reuses when listing one figure, or one release's figures sold together as a
+ * set (exactly one of `figure_id` and `release_id` is set). A blank field (null) means
+ * "not written for this one": the brand's template is used instead.
+ */
+export type ListingText = {
+  id: string
+  figure_id: string | null
+  release_id: string | null
+  /** At most 80 characters (eBay's limit). */
+  ebay_title: string | null
+  /** HTML source, kept and copied as plain text. Never drawn as HTML. */
+  ebay_description: string | null
+  vinted_title: string | null
+  vinted_description: string | null
+  /** The package preset it ships in, or null. When null, the four fields below hold a package typed by hand (or nothing). */
+  package_preset_id: string | null
+  weight_oz: number | null
+  length_in: number | null
+  width_in: number | null
+  height_in: number | null
+}
+
+/** The list price and floor for one selling site, for one saved listing text. A blank is null, never zero. */
+export type ListingTextPrice = { listing_text_id: string; platform_id: string; price_cents: number | null; floor_cents: number | null }
+
+/** Which kind of thing a template or saved text is for: one figure, or a release's figures sold together. */
+export type ListingTextKind = 'figure' | 'set'
+
+/** The starting text for every figure (or set) of one brand, with {placeholders}. One row per brand and kind. */
+export type ListingTemplate = {
+  id: string
+  brand_id: string
+  kind: ListingTextKind
+  ebay_title: string | null
+  ebay_description: string | null
+  vinted_title: string | null
+  vinted_description: string | null
+}
+
+/** A usual package: "Single Hero", 14 oz, 9 x 6 x 6 in. Weight in whole ounces, sizes in inches. */
+export type PackagePreset = { id: string; name: string; weight_oz: number; length_in: number; width_in: number; height_in: number; sort_order: number }
+
+/** A variant name offered when adding a figure ("Hero", "Chase", "Rare Chase"). Figures keep their own variant text. */
+export type Variant = { id: string; name: string; sort_order: number }
+
+/** A name a storage place used to have. A data file that still uses it is matched to the renamed place. */
+export type StorageAlias = { id: string; storage_location_id: string; name: string }
+
 /** Everything the app holds in memory: one array per table. */
 export type Db = {
   brands: Brand[]
@@ -238,6 +287,12 @@ export type Db = {
   purchases: Purchase[]
   purchaseCopies: PurchaseCopy[]
   expenses: Expense[]
+  listingTexts: ListingText[]
+  listingTextPrices: ListingTextPrice[]
+  listingTemplates: ListingTemplate[]
+  packagePresets: PackagePreset[]
+  variants: Variant[]
+  storageAliases: StorageAlias[]
 }
 
 export const EMPTY_DB: Db = {
@@ -262,4 +317,10 @@ export const EMPTY_DB: Db = {
   purchases: [],
   purchaseCopies: [],
   expenses: [],
+  listingTexts: [],
+  listingTextPrices: [],
+  listingTemplates: [],
+  packagePresets: [],
+  variants: [],
+  storageAliases: [],
 }

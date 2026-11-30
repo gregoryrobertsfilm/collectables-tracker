@@ -5,6 +5,7 @@ import { CopyCard, CopyGroup } from '../components/CopyCard'
 import { groupIdentical } from '../lib/catalogue/copies'
 import { TagEditor, TextBox } from '../components/forms'
 import { IconChevronLeft, IconChevronRight, IconExternal, IconPlus } from '../components/icons'
+import { ListingTextCard } from '../components/ListingTextCard'
 import { FigurePhoto } from '../components/Photo'
 import { PhotosCard } from '../components/PhotosCard'
 import { moneyText, readMoney, todayIso } from '../lib/form-values'
@@ -173,6 +174,9 @@ export function FigurePage() {
         </Card>
       ) : null}
 
+      {/* The text he reuses when listing it: titles, descriptions, prices and the package, each with a Copy button. */}
+      {entry.kind === 'figure' ? <ListingTextCard entry={entry} /> : null}
+
       {entry.kind === 'figure' ? <PhotosCard entry={entry} /> : null}
 
       <DetailsCard release={release} figure={figure} />
@@ -309,7 +313,7 @@ function ValueCard({ figure }: { figure: Figure }) {
   async function save() {
     if (busy) return
     const v = readMoney(value, 'Estimated value')
-    const t = readMoney(target, 'Target list price')
+    const t = readMoney(target, 'Target price')
     const f = readMoney(floor, 'Floor price')
     for (const result of [v, t, f]) {
       if (!result.ok) {
@@ -350,7 +354,7 @@ function ValueCard({ figure }: { figure: Figure }) {
       {editing ? (
         <div className="mt-3 space-y-4">
           <TextBox label="Your estimated market value" value={value} onChange={setValue} inputMode="decimal" placeholder="Leave blank if not checked" />
-          <TextBox label="Target list price" value={target} onChange={setTarget} inputMode="decimal" />
+          <TextBox label="Target price (what you list at)" value={target} onChange={setTarget} inputMode="decimal" />
           <TextBox label="Floor price (lowest you’d take)" value={floor} onChange={setFloor} inputMode="decimal" />
           {error ? <Notice tone="bad">{error}</Notice> : null}
           <div className="flex gap-2">

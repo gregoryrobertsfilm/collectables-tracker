@@ -72,8 +72,16 @@ export function compareWithApp(checks: FileCheck[], db: Db, data: ImportData): C
   const owned = db.copies.filter((c) => releaseIds.has(c.release_id) && (c.status === 'in_hand' || c.status === 'incoming'))
   const forSale = owned.filter((c) => c.bucket === 'for_sale')
   const storageName = new Map(db.storageLocations.map((s) => [s.id, plain(s.name)]))
-  const inStorage = (name: string) => owned.filter((c) => c.storage_location_id !== null && storageName.get(c.storage_location_id) === name).length
   const storageNames = new Set(storageName.values())
+  // A place renamed in the app is still found by the name the file uses: its earlier name
+  // (Settings → Storage places). A place that has the name today always wins.
+  const renamedPlace = new Map<string, string>()
+  for (const alias of db.storageAliases) {
+    if (storageName.has(alias.storage_location_id) && !storageNames.has(plain(alias.name))) renamedPlace.set(plain(alias.name), alias.storage_location_id)
+  }
+  const inPlace = (id: string | undefined) => (id === undefined ? 0 : owned.filter((c) => c.storage_location_id === id).length)
+  const inStorage = (name: string) =>
+    storageNames.has(name) ? owned.filter((c) => c.storage_location_id !== null && storageName.get(c.storage_location_id) === name).length : inPlace(renamedPlace.get(name))
 
   const figureIds = new Set(figures.map((f) => f.id))
   const listingIds = new Set(db.listingFigures.filter((row) => figureIds.has(row.figure_id)).map((row) => row.listing_id))
@@ -121,6 +129,9 @@ export function compareWithApp(checks: FileCheck[], db: Db, data: ImportData): C
     } else if (label.startsWith('net earnings')) actual = net
     else if (storageNames.has(label)) actual = inStorage(label)
     else if (storageNames.has(`thrilljoy selling ${label}`)) actual = inStorage(`thrilljoy selling ${label}`)
+    // The bag was renamed in the app: counted by its earlier name, as the app knew it or as the file writes it.
+    else if (renamedPlace.has(`thrilljoy selling ${label}`)) actual = inStorage(`thrilljoy selling ${label}`)
+    else if (renamedPlace.has(label)) actual = inStorage(label)
     // "In Greg's personal collection bags": a storage location that may not exist in the app yet (then nothing is in it).
     else if (label.startsWith('in ') && /\bbags?$/.test(label)) actual = inStorage(label.slice(3))
     return { ...check, actual, ok: actual !== null && actual === check.expected, note: actual === null ? 'The app does not know how to count this one.' : note }

@@ -52,6 +52,7 @@ export function TextBox({
   placeholder,
   inputMode,
   maxLength,
+  onFocus,
 }: {
   label: string
   value: string
@@ -60,6 +61,8 @@ export function TextBox({
   placeholder?: string
   inputMode?: 'text' | 'decimal' | 'numeric' | 'url'
   maxLength?: number
+  /** Called when the box is tapped into, for a screen that needs to know which box was used last. */
+  onFocus?: () => void
 }) {
   return (
     <Labeled label={label} hint={hint}>
@@ -71,6 +74,44 @@ export function TextBox({
         maxLength={maxLength}
         autoComplete="off"
         onChange={(e) => onChange(e.target.value)}
+        onFocus={onFocus}
+      />
+    </Labeled>
+  )
+}
+
+/**
+ * A box for text of several lines (a description). It starts `rows` lines tall and can be
+ * dragged taller. The text is 16px so the iPhone does not zoom in when it is tapped.
+ */
+export function TextArea({
+  label,
+  value,
+  onChange,
+  hint,
+  placeholder,
+  rows = 4,
+  onFocus,
+}: {
+  label: string
+  value: string
+  onChange: (value: string) => void
+  hint?: string
+  placeholder?: string
+  rows?: number
+  /** Called when the box is tapped into, for a screen that needs to know which box was used last. */
+  onFocus?: () => void
+}) {
+  return (
+    <Labeled label={label} hint={hint}>
+      <textarea
+        className={`${inputClass} h-auto resize-y py-3 text-base leading-normal`}
+        value={value}
+        placeholder={placeholder}
+        rows={rows}
+        autoComplete="off"
+        onChange={(e) => onChange(e.target.value)}
+        onFocus={onFocus}
       />
     </Labeled>
   )

@@ -53,7 +53,7 @@ export function More() {
     },
     {
       label: 'App',
-      rows: [{ to: '/settings', title: 'Settings and account', detail: 'Selling fees, reminders, sign out', icon: <IconGear size={22} /> }],
+      rows: [{ to: '/settings', title: 'Settings and account', detail: 'Selling fees, your lists and listing templates, sign out', icon: <IconGear size={22} /> }],
     },
   ]
   return (

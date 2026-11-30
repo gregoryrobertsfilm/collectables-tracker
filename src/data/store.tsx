@@ -8,7 +8,36 @@ import { preparePicture } from '../lib/photos/resize'
 import { PHOTO_BUCKET, rememberLocalPicture } from '../lib/photos/urls'
 import type { SaleShare } from '../lib/sales/split'
 import { supabase } from '../lib/supabase'
-import { COPY_COLUMNS, DataError, EXPENSE_COLUMNS, FIGURE_COLUMNS, friendlyDataError, LISTING_COLUMNS, loadAll, PHOTO_COLUMNS, PLATFORM_COLUMNS, RELEASE_COLUMNS, SALE_COLUMNS, SALE_COPY_COLUMNS, snapshotFromDb } from './inventory'
+import {
+  COPY_COLUMNS,
+  DataError,
+  earlierNameOf,
+  earlierNameTaken,
+  EXPENSE_COLUMNS,
+  FIGURE_COLUMNS,
+  forgetStorageAlias,
+  friendlyDataError,
+  isNamed,
+  LISTING_COLUMNS,
+  LISTING_TEMPLATE_COLUMNS,
+  LISTING_TEXT_COLUMNS,
+  LISTING_TEXT_PRICE_COLUMNS,
+  listingTextFromRow,
+  listingTextPayload,
+  loadAll,
+  PACKAGE_PRESET_COLUMNS,
+  packagePresetFromRow,
+  PHOTO_COLUMNS,
+  PLATFORM_COLUMNS,
+  RELEASE_COLUMNS,
+  SALE_COLUMNS,
+  SALE_COPY_COLUMNS,
+  sendSync,
+  snapshotFromDb,
+  STORAGE_ALIAS_COLUMNS,
+  VARIANT_COLUMNS,
+} from './inventory'
+import { renameInSavedQuery, repairSavedQuery, rewriteSavedFilters, type RenamableGroup } from './saved-filters'
 import {
   EMPTY_DB,
   type AppSettings,
@@ -22,14 +51,21 @@ import {
   type ListingCopy,
   type ListingFigure,
   type ListingStatus,
+  type ListingTemplate,
+  type ListingText,
+  type ListingTextKind,
+  type ListingTextPrice,
+  type PackagePreset,
   type Photo,
   type Platform,
   type Release,
   type Sale,
   type SaleStatus,
   type SavedFilter,
+  type StorageAlias,
   type StorageLocation,
   type Tag,
+  type Variant,
 } from './types'
 
 /**
@@ -197,6 +233,21 @@ export type PurchasePatch = Partial<PurchaseFields> & { copies?: PurchaseCopyCos
 
 export type ExpenseFields = { spent_on: string; description: string; amount_cents: number; note: string | null }
 
+/** What a saved listing text is for: one figure, or a release's figures sold together as a set. */
+export type ListingTextTarget = { kind: 'figure'; figureId: string } | { kind: 'set'; releaseId: string }
+
+/** Only the keys present are saved. A text of '' or null clears that field (back to the template). */
+export type ListingTextPatch = Partial<
+  Pick<ListingText, 'ebay_title' | 'ebay_description' | 'vinted_title' | 'vinted_description' | 'package_preset_id' | 'weight_oz' | 'length_in' | 'width_in' | 'height_in'>
+> & {
+  /** Only the sites named are written, and inside each only the keys present. */
+  prices?: Array<{ platform_id: string; price_cents?: number | null; floor_cents?: number | null }>
+}
+
+export type ListingTemplateFields = Pick<ListingTemplate, 'ebay_title' | 'ebay_description' | 'vinted_title' | 'vinted_description'>
+
+export type PackagePresetFields = Pick<PackagePreset, 'name' | 'weight_oz' | 'length_in' | 'width_in' | 'height_in'>
+
 export type Actions = {
   /** Records a purchase: its details, the copies it covers with their costs, and any new copies, in one step. Returns its id. */
   createPurchase: (input: NewPurchase) => Promise<string>
@@ -214,7 +265,10 @@ export type Actions = {
   removePhoto: (id: string) => Promise<void>
   /** Makes one picture the main one for its figure (the one shown in lists). */
   setMainPhoto: (id: string) => Promise<void>
-  /** Makes the app match a data file, by ID, in one all-or-nothing step. Returns what the database changed. */
+  /**
+   * Makes the app match a data file, by ID, in one all-or-nothing step. Returns what the database changed.
+   * Refused, with the data read again, when the sync was worked out before this device heard of a renamed storage place.
+   */
   syncFromFile: (payload: SyncPayload) => Promise<Record<string, number>>
   /** Marks copies sold: the sale, the copies, the listing's quantity and any take-down tasks, in one step. */
   recordSale: (input: NewSale) => Promise<string>
@@ -249,11 +303,38 @@ export type Actions = {
   addRelease: (input: NewRelease) => Promise<{ release: Release; figures: Figure[] }>
   /** Adds a missing Hero or Chase to a release that already exists. */
   addFigure: (releaseId: string, name: string, variant: string) => Promise<Figure>
+  /** Finds the storage place of that name or makes it. A name that is another place's earlier name is refused. */
   addStorageLocation: (name: string) => Promise<StorageLocation>
   setFigureTag: (figureId: string, tagName: string, on: boolean) => Promise<void>
   setCopyTag: (copyId: string, tagName: string, on: boolean) => Promise<void>
   saveFilter: (name: string, query: string) => Promise<void>
   deleteFilter: (id: string) => Promise<void>
+  /** Creates or changes the saved listing text for a figure or a set, its prices included, in one step. Only what is given is written. */
+  saveListingText: (target: ListingTextTarget, patch: ListingTextPatch) => Promise<void>
+  /** Creates or changes the template for a brand and kind. Only the fields given are written. */
+  saveListingTemplate: (brandId: string, kind: ListingTextKind, patch: Partial<ListingTemplateFields>) => Promise<void>
+  /** Adds a package preset. new_id is made up once by the form, so saving twice (a retry on a weak signal) adds it only once. */
+  addPackagePreset: (input: PackagePresetFields & { new_id: string }) => Promise<PackagePreset>
+  updatePackagePreset: (id: string, patch: Partial<PackagePresetFields>) => Promise<void>
+  /** Removes a package preset. Saved listing texts that used it are left with no package. */
+  deletePackagePreset: (id: string) => Promise<void>
+  /** Adds a variant name to the list offered when adding a figure. A name already on the list (whatever its capitals) is refused. */
+  addVariant: (name: string) => Promise<Variant>
+  renameVariant: (id: string, name: string) => Promise<void>
+  deleteVariant: (id: string) => Promise<void>
+  /** Renames a storage place, keeps its old name as an earlier name, and rewrites saved filters that used the old name. */
+  renameStorageLocation: (id: string, name: string) => Promise<void>
+  /** Removes a storage place that holds no copies. */
+  deleteStorageLocation: (id: string) => Promise<void>
+  /**
+   * Lets go of one earlier name of a storage place, so another place can be given it. A data file that
+   * still uses the name then gets a new place of that name at the next sync (the screen says so first).
+   */
+  forgetEarlierName: (aliasId: string) => Promise<void>
+  /** Renames a selling site (never eBay or Vinted) and rewrites saved filters that used the old name. */
+  renamePlatform: (id: string, name: string) => Promise<void>
+  /** Removes a selling site that has no listings and no sales (never eBay or Vinted). */
+  deletePlatform: (id: string) => Promise<void>
 }
 
 export type DataState = {
@@ -298,6 +379,24 @@ function client(): SupabaseClient {
 /** "Gone" means another device removed or changed the record since this one last looked. */
 const GONE = 'That record has changed or been removed on another device. The app has refreshed; please look again.'
 
+/** A name as it is stored: ends trimmed, runs of spaces made one. */
+const cleanName = (raw: string) => raw.trim().replace(/\s+/g, ' ')
+/** Names are one and the same whatever their capitals (the database's rule too). */
+const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+/** A text field as it is stored: nothing but spaces and line breaks is "not written" (null); anything else is kept as typed. */
+const textOrNull = (value: string | null) => (value === null || value.trim() === '' ? null : value)
+/** Puts a saved record into a list: in place of the one with the same id, or at the end. */
+const putById = <T extends { id: string }>(rows: T[], row: T): T[] => (rows.some((item) => item.id === row.id) ? rows.map((item) => (item.id === row.id ? row : item)) : [...rows, row])
+
+/**
+ * The two selling sites that cannot be renamed or removed. The data files name them
+ * ("eBay", "Vinted"), a Vinted listing from a file is marked unconfirmed by that name, and
+ * the link to an eBay listing is only made for a site called eBay.
+ */
+const isFixedSite = (name: string) => ['ebay', 'vinted'].includes(name.trim().toLowerCase())
+const FIXED_SITE_RENAME = 'eBay and Vinted cannot be renamed: your data files and the links to your eBay listings depend on those names.'
+const FIXED_SITE_REMOVE = 'eBay and Vinted cannot be removed: your data files and the links to your eBay listings depend on them.'
+
 export function DataProvider({ children }: { children: ReactNode }) {
   const [db, setDbState] = useState<Db>(EMPTY_DB)
   // The latest data, readable straight away by the actions below (state alone would only
@@ -312,6 +411,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
     latest.current = typeof change === 'function' ? change(latest.current) : change
     setDbState(latest.current)
   }, [])
+  /** Puts saved filters that were just rewritten in the database into memory. */
+  const putSavedFilters = useCallback(
+    (saved: SavedFilter[]) => {
+      if (saved.length > 0) setDb((current) => ({ ...current, savedFilters: saved.reduce(putById, current.savedFilters) }))
+    },
+    [setDb],
+  )
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [error, setError] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
@@ -340,7 +446,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
     setError(null)
     setBehind(false)
     setStatus('ready')
-  }, [setDb])
+    // A saved filter that still calls a storage place by an earlier name (the rewrite at the
+    // moment of the rename was missed: a lost answer, or a filter saved on the other device)
+    // would show an empty catalogue. Put it right now, quietly; this never fails the read.
+    void rewriteSavedFilters(client(), loaded.savedFilters, (query) => repairSavedQuery(query, loaded)).then(putSavedFilters)
+  }, [setDb, putSavedFilters])
 
   const reload = useCallback(async () => {
     setRefreshing(true)
@@ -545,6 +655,86 @@ export function DataProvider({ children }: { children: ReactNode }) {
       }
     }
 
+    /**
+     * The message for a name that is already taken ("You already have a variant called Chase.").
+     * `find` looks for the record that has the name; when this device does not know of one,
+     * it was made on another device, so the data is read again first (and the list shows it).
+     */
+    async function nameTaken(kind: string, typed: string, find: () => { name: string } | undefined): Promise<DataError> {
+      if (!find()) await refresh().catch(() => {})
+      return new DataError(`You already have a ${kind} called ${find()?.name ?? typed}.`, null)
+    }
+
+    /** Reads one saved listing text back from the database, with its prices, into memory. */
+    async function pullListingText(id: string) {
+      const [text, prices] = await Promise.all([
+        client().from('listing_texts').select(LISTING_TEXT_COLUMNS).eq('id', id).maybeSingle(),
+        client().from('listing_text_prices').select(LISTING_TEXT_PRICE_COLUMNS).eq('listing_text_id', id).order('platform_id'),
+      ])
+      if (text.error) fail(text.error)
+      if (prices.error) fail(prices.error)
+      const row = text.data ? listingTextFromRow(text.data as unknown as ListingText) : null
+      const rows = row ? ((prices.data ?? []) as unknown as ListingTextPrice[]) : []
+      setDb((current) => {
+        // There is one saved text per figure and per release: a row this device held for the same
+        // target under another id is out of date.
+        const sameTarget = (other: ListingText) => row !== null && other.figure_id === row.figure_id && other.release_id === row.release_id
+        const texts = [...current.listingTexts.filter((other) => other.id !== id && !sameTarget(other)), ...(row ? [row] : [])]
+        const kept = new Set(texts.map((other) => other.id))
+        return {
+          ...current,
+          listingTexts: texts,
+          listingTextPrices: [...current.listingTextPrices.filter((price) => price.listing_text_id !== id && kept.has(price.listing_text_id)), ...rows],
+        }
+      })
+    }
+
+    /** Checks what was typed for a package preset and tidies it. Only the fields given are looked at. */
+    function presetFields(input: Partial<PackagePresetFields>): Partial<PackagePresetFields> {
+      const out: Partial<PackagePresetFields> = {}
+      if (input.name !== undefined) {
+        out.name = cleanName(input.name)
+        if (!out.name) throw new DataError('A package preset needs a name.', null)
+      }
+      if (input.weight_oz !== undefined) {
+        if (!Number.isInteger(input.weight_oz) || input.weight_oz < 1 || input.weight_oz > 2400) {
+          throw new DataError('The weight must be a whole number of ounces, from 1 ounce up to 150 pounds.', null)
+        }
+        out.weight_oz = input.weight_oz
+      }
+      for (const [key, label] of [
+        ['length_in', 'length'],
+        ['width_in', 'width'],
+        ['height_in', 'height'],
+      ] as const) {
+        const typed = input[key]
+        if (typed === undefined) continue
+        // Sizes are kept to two decimal places (9.5, 10.25).
+        const inches = Math.round(typed * 100) / 100
+        if (!Number.isFinite(typed) || inches <= 0 || inches > 200) throw new DataError(`The ${label} must be more than 0 and at most 200 inches.`, null)
+        out[key] = inches
+      }
+      return out
+    }
+
+    /** Checks a variant name and tidies it. */
+    function variantName(raw: string): string {
+      const name = cleanName(raw)
+      if (!name) throw new DataError('A variant needs a name.', null)
+      if (name.toLowerCase() === 'standard') throw new DataError('“Standard” is what a Pop with no variant uses, so it cannot be on this list.', null)
+      return name
+    }
+
+    /**
+     * After a storage place or a selling site is renamed: saved filters that chose the old
+     * name are rewritten to the new one, so they keep working. The filters are read fresh
+     * first, so one saved on the other device a moment ago is included. The rename itself has
+     * already happened; a filter that cannot be rewritten is left as it was and never fails it.
+     */
+    async function renameInSavedFilters(group: RenamableGroup, oldName: string, newName: string) {
+      putSavedFilters(await rewriteSavedFilters(client(), latest.current.savedFilters, (query) => renameInSavedQuery(query, group, oldName, newName), { readFirst: true }))
+    }
+
     return {
       async createPurchase(input) {
         checkPurchase(input.total_cents, input.copies, input.new_copies)
@@ -718,10 +908,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
       },
 
       async syncFromFile(payload) {
-        const { data, error: problem } = await client().rpc('sync_batch', { payload })
-        if (problem) fail(problem)
+        // Refused when it was worked out before this device heard of a renamed storage place: the data
+        // is then read again, so the sync screen shows the plan afresh and the next tap sends the right one.
+        const counts = await sendSync(client(), payload, refresh)
         await reloadAfterWrite()
-        return (data ?? {}) as Record<string, number>
+        return counts
       },
 
       async recordSale(input) {
@@ -1010,6 +1201,15 @@ export function DataProvider({ children }: { children: ReactNode }) {
         const find = () => latest.current.storageLocations.find((s) => s.name.toLowerCase() === name.toLowerCase())
         const existing = find()
         if (existing) return existing
+        // A name another place used to have is still what a data file may call THAT place: a new place
+        // of that name would take its copies at the next sync. (This device may be behind, so look again first.)
+        if (earlierNameOf(latest.current, name)) {
+          await refresh().catch(() => {})
+          const now = find()
+          if (now) return now
+          const was = earlierNameOf(latest.current, name)
+          if (was) throw new DataError(earlierNameTaken(was), null)
+        }
         const nextOrder = latest.current.storageLocations.reduce((max, s) => Math.max(max, s.sort_order), 0) + 1
         const { data, error: problem } = await client()
           .from('storage_locations')
@@ -1085,8 +1285,321 @@ export function DataProvider({ children }: { children: ReactNode }) {
         if (problem) fail(problem)
         setDb((current) => ({ ...current, savedFilters: current.savedFilters.filter((f) => f.id !== id) }))
       },
+
+      async saveListingText(target, patch) {
+        const payload = listingTextPayload(target, patch)
+        if (payload === null) return
+        const { prices } = patch
+        const title = patch.ebay_title
+        if (typeof title === 'string' && title.trim() !== '' && [...title].length > 80) throw new DataError('An eBay title can be at most 80 characters.', null)
+        for (const price of prices ?? []) {
+          for (const cents of [price.price_cents, price.floor_cents]) {
+            if (cents !== undefined && cents !== null && (!Number.isInteger(cents) || cents < 0)) throw new DataError('A price or a floor must be an amount of zero or more.', null)
+          }
+        }
+        // One step in the database: the saved text is created if there is none yet (never twice), then
+        // only what was sent is written. Sending the same thing again (a retry) changes nothing more.
+        const { data, error: problem } = await client().rpc('save_listing_text', { payload })
+        if (problem) {
+          // The figure, a preset or a site was removed on the other device: read the latest before saying so.
+          if (problem.code === 'P0001' && /no longer exists/.test(problem.message ?? '')) await refresh().catch(() => {})
+          fail(problem)
+        }
+        // It is saved. Bring memory up to date; if that read fails, it is not reported as a failure.
+        try {
+          if (typeof data !== 'string') throw new Error('no id came back')
+          await pullListingText(data)
+        } catch {
+          loadedAt.current = 1
+          await refresh().catch(() => setBehind(true))
+        }
+      },
+
+      async saveListingTemplate(brandId, kind, patch) {
+        const change: Partial<ListingTemplateFields> = {}
+        for (const key of ['ebay_title', 'ebay_description', 'vinted_title', 'vinted_description'] as const) {
+          const value = patch[key]
+          if (value !== undefined) change[key] = textOrNull(value)
+        }
+        if (Object.keys(change).length === 0) return
+        const table = () => client().from('listing_templates')
+        // There is one template per brand and kind, so it is found by those, not by an id this device may hold out of date.
+        const update = () => table().update(change).eq('brand_id', brandId).eq('kind', kind).select(LISTING_TEMPLATE_COLUMNS).maybeSingle()
+        let saved: ListingTemplate | null = null
+        if (latest.current.listingTemplates.some((template) => template.brand_id === brandId && template.kind === kind)) {
+          const { data, error: problem } = await update()
+          if (problem) fail(problem)
+          saved = data as unknown as ListingTemplate | null
+        }
+        if (!saved) {
+          const { data, error: problem } = await table()
+            .insert({ brand_id: brandId, kind, ...change })
+            .select(LISTING_TEMPLATE_COLUMNS)
+            .single()
+          if (problem?.code === '23505') {
+            // Made a moment ago on another device, or by an earlier try whose answer never arrived: change that one.
+            const again = await update()
+            if (again.error) fail(again.error)
+            saved = again.data as unknown as ListingTemplate | null
+            if (!saved) {
+              await refresh().catch(() => {})
+              throw new DataError(GONE, null)
+            }
+          } else if (problem) {
+            if (problem.code === '23503') {
+              await refresh().catch(() => {})
+              throw new DataError('That brand no longer exists. The app has refreshed; please look again.', problem)
+            }
+            fail(problem)
+          } else {
+            saved = data as unknown as ListingTemplate
+          }
+        }
+        const template = saved
+        setDb((current) => ({
+          ...current,
+          listingTemplates: [...current.listingTemplates.filter((item) => item.id !== template.id && !(item.brand_id === brandId && item.kind === kind)), template],
+        }))
+      },
+
+      async addPackagePreset(input) {
+        const row = presetFields({ name: input.name, weight_oz: input.weight_oz, length_in: input.length_in, width_in: input.width_in, height_in: input.height_in }) as PackagePresetFields
+        const other = () => latest.current.packagePresets.find((preset) => preset.id !== input.new_id && sameName(preset.name, row.name))
+        if (other()) throw await nameTaken('package preset', row.name, other)
+        const nextOrder = latest.current.packagePresets.reduce((max, preset) => Math.max(max, preset.sort_order), 0) + 1
+        let { data, error: problem } = await client()
+          .from('package_presets')
+          .insert({ id: input.new_id, ...row, sort_order: nextOrder })
+          .select(PACKAGE_PRESET_COLUMNS)
+          .single()
+        if (problem?.code === '23505') {
+          // Either this preset was already saved by an earlier try whose answer never arrived
+          // (then store what is on the form now, instead of adding it a second time), or the
+          // name is taken by another preset. Changing it by its id tells the two apart.
+          const again = await client().from('package_presets').update(row).eq('id', input.new_id).select(PACKAGE_PRESET_COLUMNS).maybeSingle()
+          if (again.error && again.error.code !== '23505') fail(again.error)
+          if (again.error || !again.data) throw await nameTaken('package preset', row.name, other)
+          data = again.data
+          problem = null
+        }
+        if (problem) fail(problem)
+        const saved = packagePresetFromRow(data as unknown as PackagePreset)
+        setDb((current) => ({ ...current, packagePresets: putById(current.packagePresets, saved) }))
+        return saved
+      },
+
+      async updatePackagePreset(id, patch) {
+        const change = presetFields(patch)
+        if (Object.keys(change).length === 0) return
+        const name = change.name
+        const other = () => (name === undefined ? undefined : latest.current.packagePresets.find((preset) => preset.id !== id && sameName(preset.name, name)))
+        if (other()) throw await nameTaken('package preset', name ?? '', other)
+        const { data, error: problem } = await client().from('package_presets').update(change).eq('id', id).select(PACKAGE_PRESET_COLUMNS).maybeSingle()
+        if (problem) {
+          if (problem.code === '23505') throw await nameTaken('package preset', name ?? '', other)
+          fail(problem)
+        }
+        if (!data) {
+          await refresh().catch(() => {})
+          throw new DataError(GONE, null)
+        }
+        const saved = packagePresetFromRow(data as unknown as PackagePreset)
+        setDb((current) => ({ ...current, packagePresets: putById(current.packagePresets, saved) }))
+      },
+
+      async deletePackagePreset(id) {
+        const { error: problem } = await client().from('package_presets').delete().eq('id', id)
+        if (problem) fail(problem)
+        // The database leaves the saved texts that used it with no package; memory does the same.
+        setDb((current) => ({
+          ...current,
+          packagePresets: current.packagePresets.filter((preset) => preset.id !== id),
+          listingTexts: current.listingTexts.map((text) => (text.package_preset_id === id ? { ...text, package_preset_id: null } : text)),
+        }))
+      },
+
+      async addVariant(rawName) {
+        const name = variantName(rawName)
+        // This is only called from the list of variants, so a name already on it is said plainly
+        // (a selling site or a storage place, picked while filling in a form, is quietly reused instead).
+        const find = () => latest.current.variants.find((variant) => sameName(variant.name, name))
+        if (find()) throw await nameTaken('variant', name, find)
+        const nextOrder = latest.current.variants.reduce((max, variant) => Math.max(max, variant.sort_order), 0) + 1
+        const { data, error: problem } = await client().from('variants').insert({ name, sort_order: nextOrder }).select(VARIANT_COLUMNS).single()
+        if (problem) {
+          // Made on another device since this one last looked, or by an earlier try whose answer
+          // never arrived: the list is read again, so it shows there.
+          if (problem.code === '23505') throw await nameTaken('variant', name, find)
+          fail(problem)
+        }
+        const saved = data as unknown as Variant
+        setDb((current) => ({ ...current, variants: putById(current.variants, saved) }))
+        return saved
+      },
+
+      async renameVariant(id, rawName) {
+        const name = variantName(rawName)
+        if (latest.current.variants.find((variant) => variant.id === id)?.name === name) return
+        const other = () => latest.current.variants.find((variant) => variant.id !== id && sameName(variant.name, name))
+        if (other()) throw await nameTaken('variant', name, other)
+        const { data, error: problem } = await client().from('variants').update({ name }).eq('id', id).select(VARIANT_COLUMNS).maybeSingle()
+        if (problem) {
+          if (problem.code === '23505') throw await nameTaken('variant', name, other)
+          fail(problem)
+        }
+        if (!data) {
+          await refresh().catch(() => {})
+          throw new DataError(GONE, null)
+        }
+        const saved = data as unknown as Variant
+        setDb((current) => ({ ...current, variants: putById(current.variants, saved) }))
+      },
+
+      async deleteVariant(id) {
+        const { error: problem } = await client().from('variants').delete().eq('id', id)
+        if (problem) fail(problem)
+        setDb((current) => ({ ...current, variants: current.variants.filter((variant) => variant.id !== id) }))
+      },
+
+      async renameStorageLocation(id, rawName) {
+        const name = cleanName(rawName)
+        if (!name) throw new DataError('A storage place needs a name.', null)
+        if ([...name].length > 40) throw new DataError('A storage place name can be at most 40 characters.', null)
+        const before = latest.current.storageLocations.find((place) => place.id === id)
+        if (before?.name === name) return
+        const other = () => latest.current.storageLocations.find((place) => place.id !== id && sameName(place.name, name))
+        if (other()) throw await nameTaken('storage place', name, other)
+        // One step in the database: the name changes and the old one is kept as an earlier name,
+        // so a data file that still uses it goes on matching this place.
+        const { error: problem } = await client().rpc('rename_storage_location', { location: id, new_name: name })
+        if (problem) {
+          // Refused on purpose (the name was taken, is another place's earlier name, or the place was removed on the other device): read the latest before saying so.
+          if (problem.code === 'P0001') await refresh().catch(() => {})
+          // No answer at all (the connection dropped): the rename may have been saved all the same. Look before
+          // saying it failed, so that the saved filters below are still rewritten with the old name in hand.
+          if (problem.code || !(await isNamed(client(), 'storage_locations', id, name))) fail(problem)
+        }
+        // It is renamed. Read the place and every earlier name back (a rename can also drop an
+        // earlier name of another place); if that read fails, it is not reported as a failure.
+        try {
+          const [place, aliases] = await Promise.all([
+            client().from('storage_locations').select('id, name, sort_order').eq('id', id).maybeSingle(),
+            client().from('storage_aliases').select(STORAGE_ALIAS_COLUMNS).order('id'),
+          ])
+          if (place.error || aliases.error || !place.data) throw new Error('read failed')
+          const saved = place.data as StorageLocation
+          const earlier = (aliases.data ?? []) as StorageAlias[]
+          setDb((current) => ({ ...current, storageLocations: putById(current.storageLocations, saved), storageAliases: earlier }))
+        } catch {
+          setDb((current) => ({ ...current, storageLocations: current.storageLocations.map((place) => (place.id === id ? { ...place, name } : place)) }))
+          loadedAt.current = 1
+          await refresh().catch(() => setBehind(true))
+        }
+        if (before) await renameInSavedFilters('storage', before.name, name)
+      },
+
+      async deleteStorageLocation(id) {
+        // The database refuses, in plain words, while any copy is stored there.
+        const { error: problem } = await client().rpc('delete_storage_location', { location: id })
+        if (problem) {
+          // The count it gives may be news to this device (copies moved there on the other one): read the latest.
+          if (problem.code === 'P0001') await refresh().catch(() => {})
+          fail(problem)
+        }
+        // It only goes when nothing is stored there. If this device still shows copies there, they were moved on the other one.
+        const stale = latest.current.copies.some((copy) => copy.storage_location_id === id)
+        setDb((current) => ({
+          ...current,
+          storageLocations: current.storageLocations.filter((place) => place.id !== id),
+          storageAliases: current.storageAliases.filter((alias) => alias.storage_location_id !== id),
+        }))
+        if (stale) {
+          loadedAt.current = 1
+          await refresh().catch(() => setBehind(true))
+        }
+      },
+
+      async forgetEarlierName(aliasId) {
+        // Already gone (a second tap, or the other device) is not an error: the row is simply dropped here too.
+        await forgetStorageAlias(client(), aliasId)
+        setDb((current) => ({ ...current, storageAliases: current.storageAliases.filter((alias) => alias.id !== aliasId) }))
+      },
+
+      async renamePlatform(id, rawName) {
+        const name = cleanName(rawName)
+        if (!name) throw new DataError('The site needs a name.', null)
+        if ([...name].length > 40) throw new DataError('A site name can be at most 40 characters.', null)
+        const before = latest.current.platforms.find((site) => site.id === id)
+        if (!before) {
+          await refresh().catch(() => {})
+          throw new DataError(GONE, null)
+        }
+        if (isFixedSite(before.name)) throw new DataError(FIXED_SITE_RENAME, null)
+        if (before.name === name) return
+        const other = () => latest.current.platforms.find((site) => site.id !== id && sameName(site.name, name))
+        if (other()) throw await nameTaken('selling site', name, other)
+        // The request itself leaves eBay and Vinted alone too, in case this device's list is out of date.
+        const { data, error: problem } = await client()
+          .from('platforms')
+          .update({ name })
+          .eq('id', id)
+          .not('name', 'ilike', 'ebay')
+          .not('name', 'ilike', 'vinted')
+          .select(PLATFORM_COLUMNS)
+          .maybeSingle()
+        let saved = data as unknown as Platform | null
+        if (problem) {
+          if (problem.code === '23505') throw await nameTaken('selling site', name, other)
+          // No answer at all (the connection dropped): the rename may have been saved all the same. A site keeps
+          // no earlier names, so this is the one moment its saved filters can be rewritten: look before failing.
+          if (problem.code || !(await isNamed(client(), 'platforms', id, name))) fail(problem)
+          saved = { ...before, name }
+        }
+        if (!saved) {
+          await refresh().catch(() => {})
+          const now = latest.current.platforms.find((site) => site.id === id)
+          throw new DataError(now && isFixedSite(now.name) ? FIXED_SITE_RENAME : GONE, null)
+        }
+        const renamed = saved
+        setDb((current) => ({ ...current, platforms: putById(current.platforms, renamed) }))
+        await renameInSavedFilters('platform', before.name, name)
+      },
+
+      async deletePlatform(id) {
+        const before = latest.current.platforms.find((site) => site.id === id)
+        // Already removed (a second tap, or the other device): nothing to do.
+        if (!before) return
+        if (isFixedSite(before.name)) throw new DataError(FIXED_SITE_REMOVE, null)
+        const inUse = `${before.name} is still in use (it has listings or sales), so it cannot be removed.`
+        if (latest.current.listings.some((listing) => listing.platform_id === id) || latest.current.sales.some((sale) => sale.platform_id === id)) {
+          throw new DataError(inUse, null)
+        }
+        // The database refuses as well while a listing or a sale is on the site, and the request leaves eBay and Vinted alone.
+        const { data, error: problem } = await client().from('platforms').delete().eq('id', id).not('name', 'ilike', 'ebay').not('name', 'ilike', 'vinted').select('id')
+        if (problem) {
+          if (problem.code === '23503') {
+            // A listing or a sale was put on it from the other device.
+            await refresh().catch(() => {})
+            throw new DataError(inUse, problem)
+          }
+          fail(problem)
+        }
+        if ((data ?? []).length === 0) {
+          // Nothing was removed: it was already gone, or it has been renamed to eBay or Vinted on the other device.
+          await refresh().catch(() => {})
+          const now = latest.current.platforms.find((site) => site.id === id)
+          if (now) throw new DataError(isFixedSite(now.name) ? FIXED_SITE_REMOVE : GONE, null)
+          return
+        }
+        // Prices saved for that site (in saved listing text) go with it, as they do in the database.
+        setDb((current) => ({
+          ...current,
+          platforms: current.platforms.filter((site) => site.id !== id),
+          listingTextPrices: current.listingTextPrices.filter((price) => price.platform_id !== id),
+        }))
+      },
     }
-  }, [setDb, refresh])
+  }, [setDb, refresh, putSavedFilters])
 
   const catalogue = useMemo(() => buildCatalogue(db), [db])
   const stats = useMemo(() => computeStats(snapshotFromDb(db)), [db])

@@ -1,7 +1,11 @@
 import { PGlite } from '@electric-sql/pglite'
+import { pageinspect } from '@electric-sql/pglite/contrib/pageinspect'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import type { ImportData } from '../lib/import/model'
+import { buildSync } from '../lib/import/sync'
+import { EMPTY_DB, type Db } from './types'
 
 /**
  * A rehearsal of the database changes on a throwaway database that lives only in memory
@@ -13,7 +17,7 @@ import { describe, expect, it } from 'vitest'
  * touched. Add to this whenever a migration adds a function.
  */
 const MIGRATIONS = fileURLToPath(new URL('../../supabase/migrations/', import.meta.url))
-const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql', '0008_photos.sql', '0009_purchases_and_expenses.sql', '0010_sale_split.sql']
+const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql', '0008_photos.sql', '0009_purchases_and_expenses.sql', '0010_sale_split.sql', '0011_listing_text.sql']
 const U1 = '11111111-1111-1111-1111-111111111111'
 const U2 = '22222222-2222-2222-2222-222222222222'
 
@@ -21,9 +25,11 @@ type Row = Record<string, any> // oxlint-disable-line typescript/no-explicit-any
 
 describe('the database changes, rehearsed on a throwaway database', () => {
   it('apply cleanly, and saving listings behaves', async () => {
-    const db = new PGlite()
+    // (pageinspect comes with Postgres. It is here only so a test can read which lock a function left on a row.)
+    const db = new PGlite({ extensions: { pageinspect } })
     // What Supabase provides and the migrations rely on.
     await db.exec(`
+      create schema inspect; create extension pageinspect schema inspect;
       create role anon nologin; create role authenticated nologin; create role service_role nologin;
       create schema auth;
       create table auth.users (id uuid primary key);
@@ -653,6 +659,565 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     ok('split function grants', acl10.length === 2 && acl10.every((r) => r.anon === false && r.auth === true && r.prosecdef === false), JSON.stringify(acl10))
     ok('sold copies still cannot be deleted by the signed-in role', (await q(`select has_table_privilege('authenticated', 'public.sale_copies', 'delete') as d`))[0].d === false)
     ok('the migration is recorded', (await q(`select count(*)::int n from public.schema_migrations where version = '0010_sale_split'`))[0].n === 1)
+
+    // ===================================================================================
+    // Saved listing text, templates, package presets, variants, and storage places (0011)
+    // ===================================================================================
+    // The starting lists exist for every account.
+    const ltSeedPresets = await q(`select owner_id, name, weight_oz, length_in, width_in, height_in, sort_order from public.package_presets order by owner_id, sort_order`)
+    const ltSeedVariants = await q(`select owner_id, name, sort_order from public.variants order by owner_id, sort_order`)
+    for (const ltUser of [U1, U2]) {
+      const ltGotPresets = ltSeedPresets.filter((r) => r.owner_id === ltUser).map((r) => `${r.name}|${r.weight_oz}|${Number(r.length_in)}x${Number(r.width_in)}x${Number(r.height_in)}|${r.sort_order}`).join('; ')
+      ok(`starting package presets for ${ltUser}`, ltGotPresets === 'Single Hero|14|9x6x6|1; Single Chase in a protector|24|10x8x6|2; Two-figure set|40|12x10x6|3', ltGotPresets)
+      const ltGotVariants = ltSeedVariants.filter((r) => r.owner_id === ltUser).map((r) => `${r.name}|${r.sort_order}`).join('; ')
+      ok(`starting variants for ${ltUser}`, ltGotVariants === 'Hero|1; Chase|2; Rare Chase|3', ltGotVariants)
+    }
+    ok('the starting lists are for those two accounts only', ltSeedPresets.length === 6 && ltSeedVariants.length === 6)
+    const ltTheirEbay: string = (await q(`select id from public.platforms where owner_id = $1 and lower(name) = 'ebay'`, [U2]))[0].id
+    const ltTheirPreset: string = (await q(`select id from public.package_presets where owner_id = $1 and sort_order = 1`, [U2]))[0].id
+
+    await as(U1)
+    const ltSave = async (payload: Row): Promise<string> => (await q('select public.save_listing_text($1::jsonb) as id', [JSON.stringify(payload)]))[0].id
+    const ltText = async (tid: string): Promise<Row> => (await q('select * from public.listing_texts where id = $1', [tid]))[0]
+    const ltPrices = async (tid: string): Promise<string> =>
+      (await q(`select p.name, x.price_cents, x.floor_cents from public.listing_text_prices x join public.platforms p on p.id = x.platform_id where x.listing_text_id = $1 order by lower(p.name)`, [tid]))
+        .map((r) => `${r.name}:${r.price_cents}/${r.floor_cents}`).join(' ')
+    const ltCount = async (table: string, where = 'true', params?: unknown[]): Promise<number> => (await q(`select count(*)::int n from public.${table} where ${where}`, params))[0].n
+    const ltPackage = (r: Row): string => `${r.package_preset_id}|${r.weight_oz}|${r.length_in === null ? null : Number(r.length_in)}|${r.width_in === null ? null : Number(r.width_in)}|${r.height_in === null ? null : Number(r.height_in)}`
+    const ltMissing = '99999999-9999-4999-8999-999999999999'
+    const [ltHeroBox, ltChaseBox, ltSetBox]: string[] = (await q(`select id from public.package_presets order by sort_order`)).map((r) => r.id)
+    const ltMyVariant: string = (await q(`select id from public.variants where name = 'Hero'`))[0].id
+
+    // --- save_listing_text: created on the first save, and never twice for the same figure
+    const ltHero = await ltSave({ figure_id: hero, ebay_title: 'PIX! Bellatrix Hero' })
+    let ltRow = await ltText(ltHero)
+    ok('a saved text is created for a figure', typeof ltHero === 'string' && ltHero.length === 36 && ltRow.figure_id === hero && ltRow.release_id === null && ltRow.owner_id === U1 && ltRow.ebay_title === 'PIX! Bellatrix Hero')
+    ok('what was not sent starts blank', ltRow.ebay_description === null && ltRow.vinted_title === null && ltRow.vinted_description === null && ltPackage(ltRow) === 'null|null|null|null|null' && (await ltPrices(ltHero)) === '')
+    ok('a second create for the same figure changes the same text', (await ltSave({ figure_id: hero, release_id: null, vinted_title: 'Bellatrix PIX' })) === ltHero && (await ltCount('listing_texts')) === 1)
+    ltRow = await ltText(ltHero)
+    ok('only what was sent is written', ltRow.ebay_title === 'PIX! Bellatrix Hero' && ltRow.vinted_title === 'Bellatrix PIX')
+    ok('a save that names only the figure changes nothing', (await ltSave({ figure_id: hero })) === ltHero && (await ltText(ltHero)).ebay_title === 'PIX! Bellatrix Hero' && (await ltText(ltHero)).vinted_title === 'Bellatrix PIX' && (await ltCount('listing_texts')) === 1)
+
+    const ltHtml = '  <p>Brand new.</p>\n\n<ul>\n\t<li>Sealed</li>\n</ul>\n'
+    await ltSave({ figure_id: hero, ebay_description: ltHtml, vinted_description: 'Line one\nLine two' })
+    ltRow = await ltText(ltHero)
+    ok('text is stored exactly as typed, line breaks included', ltRow.ebay_description === ltHtml && ltRow.vinted_description === 'Line one\nLine two')
+    ok('and the titles were left alone', ltRow.ebay_title === 'PIX! Bellatrix Hero' && ltRow.vinted_title === 'Bellatrix PIX')
+    ok('a change moves the "last changed" time on', new Date(ltRow.updated_at) >= new Date(ltRow.created_at))
+
+    // Blank text is "not written" (null), never an empty text.
+    await ltSave({ figure_id: hero, ebay_title: '   ', vinted_title: '', ebay_description: null, vinted_description: ' \n\t \r\n' })
+    ltRow = await ltText(ltHero)
+    ok('blank text is stored as nothing', ltRow.ebay_title === null && ltRow.vinted_title === null && ltRow.ebay_description === null && ltRow.vinted_description === null)
+    ok('a text with nothing in it stays as a row', (await ltCount('listing_texts')) === 1)
+    await ltSave({ figure_id: hero, ebay_title: '  Padded title ', vinted_description: 'Kept' })
+    ok('text that is not blank keeps its own spaces', (await ltText(ltHero)).ebay_title === '  Padded title ')
+
+    // An eBay title is at most 80 characters.
+    const lt80 = 'x'.repeat(80)
+    await ltSave({ figure_id: hero, ebay_title: lt80 })
+    ok('an eBay title of exactly 80 characters is saved', (await ltText(ltHero)).ebay_title === lt80)
+    await raises('an eBay title of 81 characters is refused', () => ltSave({ figure_id: hero, ebay_title: lt80 + 'y', vinted_title: 'should not be saved' }), /An eBay title can be at most 80 characters\./)
+    await raises('spaces at the ends count towards the 80', () => ltSave({ figure_id: hero, ebay_title: lt80 + ' ' }), /at most 80 characters/)
+    ltRow = await ltText(ltHero)
+    ok('a refused save writes nothing at all', ltRow.ebay_title === lt80 && ltRow.vinted_title === null && ltRow.vinted_description === 'Kept')
+    await ltSave({ figure_id: hero, ebay_title: '😀'.repeat(80) })
+    ok('characters are counted the way a person counts them', (await ltText(ltHero)).ebay_title === '😀'.repeat(80))
+    await raises('81 of those is refused too', () => ltSave({ figure_id: hero, ebay_title: '😀'.repeat(81) }), /at most 80 characters/)
+    await raises('the column itself refuses a title over 80', () => q(`update public.listing_texts set ebay_title = repeat('x', 81) where id = $1`, [ltHero]), /check/)
+    await ltSave({ figure_id: hero, vinted_title: 'A Vinted title has no limit here: ' + 'y'.repeat(200), ebay_title: 'PIX! Bellatrix Hero' })
+    ok('only the eBay title has the limit', (await ltText(ltHero)).vinted_title.length === 234)
+
+    // The shape of what is sent.
+    await raises('a text must be text', () => ltSave({ figure_id: hero, ebay_title: 5 }), /expected shape/)
+    await raises('a text cannot be a list', () => ltSave({ figure_id: hero, vinted_description: ['a'] }), /expected shape/)
+    await raises('a save needs a figure or a release', () => ltSave({ ebay_title: 'x' }), /expected shape/)
+    await raises('a save cannot be for a figure and a release', () => ltSave({ figure_id: hero, release_id: rel }), /expected shape/)
+    await raises('a target that is not an id is refused', () => ltSave({ figure_id: 'hero' }), /expected shape/)
+    await raises('a save that is not an object is refused', () => q(`select public.save_listing_text('[]'::jsonb)`), /expected shape/)
+    await raises('a figure that does not exist', () => ltSave({ figure_id: ltMissing, ebay_title: 'x' }), /That figure no longer exists\./)
+    await raises('a release that does not exist', () => ltSave({ release_id: ltMissing, ebay_title: 'x' }), /That release no longer exists\./)
+    await raises('a release id is not a figure', () => ltSave({ figure_id: rel }), /That figure no longer exists\./)
+    ok('the refused saves left nothing behind', (await ltCount('listing_texts')) === 1 && (await ltText(ltHero)).ebay_title === 'PIX! Bellatrix Hero')
+
+    // --- prices: only the sites named, and for each only the amounts sent
+    await ltSave({ figure_id: hero, prices: [{ platform_id: ebay, price_cents: 2499, floor_cents: 1800 }, { platform_id: vinted, price_cents: 2000 }] })
+    ok('a price and a floor are saved per site', (await ltPrices(ltHero)) === 'eBay:2499/1800 Vinted:2000/null', await ltPrices(ltHero))
+    ok('a price row belongs to the signed-in user', (await ltCount('listing_text_prices', 'owner_id = $1', [U1])) === 2)
+    await ltSave({ figure_id: hero, prices: [{ platform_id: ebay, floor_cents: 1500 }] })
+    ok('a floor alone leaves the price, and the other site, alone', (await ltPrices(ltHero)) === 'eBay:2499/1500 Vinted:2000/null', await ltPrices(ltHero))
+    await ltSave({ figure_id: hero, prices: [{ platform_id: ebay, price_cents: null }] })
+    ok('a price can be cleared while the floor stays', (await ltPrices(ltHero)) === 'eBay:null/1500 Vinted:2000/null', await ltPrices(ltHero))
+    await ltSave({ figure_id: hero, prices: [{ platform_id: ebay }] })
+    await ltSave({ figure_id: hero, prices: [] })
+    ok('a site named with no amounts, and an empty list, change nothing', (await ltPrices(ltHero)) === 'eBay:null/1500 Vinted:2000/null', await ltPrices(ltHero))
+    await ltSave({ figure_id: hero, prices: [{ platform_id: ebay, floor_cents: null }] })
+    ok('a site left with no price and no floor has its row removed', (await ltPrices(ltHero)) === 'Vinted:2000/null' && (await ltCount('listing_text_prices')) === 1, await ltPrices(ltHero))
+    await ltSave({ figure_id: hero, prices: [{ platform_id: ebay, price_cents: null, floor_cents: null }] })
+    ok('a site sent with nothing to keep gets no row', (await ltCount('listing_text_prices')) === 1)
+    await ltSave({ figure_id: hero, prices: [{ platform_id: vinted, price_cents: 0 }] })
+    ok('a price of zero is zero, not blank', (await ltPrices(ltHero)) === 'Vinted:0/null', await ltPrices(ltHero))
+    await ltSave({ figure_id: hero, prices: [{ platform_id: ebay, price_cents: 2499 }, { platform_id: vinted, price_cents: 2000, floor_cents: 2500 }] })
+    ok('a row is made again, and a floor above the price is allowed', (await ltPrices(ltHero)) === 'eBay:2499/null Vinted:2000/2500', await ltPrices(ltHero))
+    ok('saving prices leaves the text alone', (await ltText(ltHero)).ebay_title === 'PIX! Bellatrix Hero' && (await ltText(ltHero)).vinted_description === 'Kept')
+
+    const ltPricesBefore = await ltPrices(ltHero)
+    await raises('a negative price is refused', () => ltSave({ figure_id: hero, prices: [{ platform_id: ebay, price_cents: -1 }] }), /whole number of cents/)
+    await raises('a negative floor is refused', () => ltSave({ figure_id: hero, prices: [{ platform_id: ebay, floor_cents: -100 }] }), /whole number of cents/)
+    await raises('a price with a fraction of a cent is refused', () => ltSave({ figure_id: hero, prices: [{ platform_id: ebay, price_cents: 10.5 }] }), /whole number of cents/)
+    await raises('a price typed as text is refused', () => ltSave({ figure_id: hero, prices: [{ platform_id: ebay, price_cents: '2499' }] }), /whole number of cents/)
+    await raises('a site that does not exist', () => ltSave({ figure_id: hero, prices: [{ platform_id: ltMissing, price_cents: 100 }] }), /That selling site no longer exists\./)
+    await raises('a site that is someone else\'s', () => ltSave({ figure_id: hero, prices: [{ platform_id: ltTheirEbay, price_cents: 100 }] }), /That selling site no longer exists\./)
+    await raises('a site named twice', () => ltSave({ figure_id: hero, prices: [{ platform_id: ebay, price_cents: 1 }, { platform_id: ebay, floor_cents: 1 }] }), /twice/)
+    await raises('prices that are not a list', () => ltSave({ figure_id: hero, prices: { platform_id: ebay, price_cents: 1 } }), /expected shape/)
+    await raises('a price with no site', () => ltSave({ figure_id: hero, prices: [{ price_cents: 1 }] }), /expected shape/)
+    await raises('a price entry that is not an object', () => ltSave({ figure_id: hero, prices: [ebay] }), /expected shape/)
+    await raises('a refused price refuses the text sent with it', () => ltSave({ figure_id: hero, vinted_title: 'should not be saved', prices: [{ platform_id: vinted, price_cents: 1 }, { platform_id: ebay, price_cents: -1 }] }), /whole number of cents/)
+    ok('the refused saves changed no price and no text', (await ltPrices(ltHero)) === ltPricesBefore && (await ltText(ltHero)).vinted_title !== 'should not be saved')
+    await raises('the column itself refuses a negative amount', () => q(`update public.listing_text_prices set floor_cents = -1 where listing_text_id = $1`, [ltHero]), /check/)
+
+    // --- the package: a preset, or a weight and size typed by hand
+    await ltSave({ figure_id: hero, package_preset_id: ltHeroBox })
+    ok('a preset is chosen', ltPackage(await ltText(ltHero)) === `${ltHeroBox}|null|null|null|null`, ltPackage(await ltText(ltHero)))
+    await ltSave({ figure_id: hero, weight_oz: 20, length_in: 9.5, width_in: 6, height_in: 6.25 })
+    ok('a weight and size sent on their own leave the preset alone', ltPackage(await ltText(ltHero)) === `${ltHeroBox}|20|9.5|6|6.25`, ltPackage(await ltText(ltHero)))
+    await ltSave({ figure_id: hero, package_preset_id: ltChaseBox })
+    ok('choosing a preset clears the weight and size typed by hand', ltPackage(await ltText(ltHero)) === `${ltChaseBox}|null|null|null|null`, ltPackage(await ltText(ltHero)))
+    await ltSave({ figure_id: hero, package_preset_id: null, weight_oz: 16, length_in: 10, width_in: 8, height_in: 6 })
+    ok('a package typed by hand, with no preset', ltPackage(await ltText(ltHero)) === 'null|16|10|8|6', ltPackage(await ltText(ltHero)))
+    await ltSave({ figure_id: hero, package_preset_id: ltSetBox, weight_oz: 30 })
+    ok('a preset clears what was typed by hand, except what came with it', ltPackage(await ltText(ltHero)) === `${ltSetBox}|30|null|null|null`, ltPackage(await ltText(ltHero)))
+    await ltSave({ figure_id: hero, package_preset_id: null })
+    ok('taking the preset off leaves what was typed by hand', ltPackage(await ltText(ltHero)) === 'null|30|null|null|null', ltPackage(await ltText(ltHero)))
+    await ltSave({ figure_id: hero, weight_oz: null, length_in: 200, width_in: 0.01, height_in: 12 })
+    ok('a weight can be cleared, and the size limits are allowed', ltPackage(await ltText(ltHero)) === 'null|null|200|0.01|12', ltPackage(await ltText(ltHero)))
+    await ltSave({ figure_id: hero, weight_oz: 2400, length_in: null, width_in: null, height_in: null })
+    ok('sizes can be cleared, and 150 pounds is allowed', ltPackage(await ltText(ltHero)) === 'null|2400|null|null|null', ltPackage(await ltText(ltHero)))
+    await raises('a preset that does not exist', () => ltSave({ figure_id: hero, package_preset_id: ltMissing }), /That package preset no longer exists\./)
+    await raises('a preset that is someone else\'s', () => ltSave({ figure_id: hero, package_preset_id: ltTheirPreset }), /That package preset no longer exists\./)
+    await raises('a preset that is not an id', () => ltSave({ figure_id: hero, package_preset_id: 'Single Hero' }), /expected shape/)
+    await raises('a weight of zero', () => ltSave({ figure_id: hero, weight_oz: 0 }), /package weight/)
+    await raises('a weight over 150 pounds', () => ltSave({ figure_id: hero, weight_oz: 2401 }), /package weight/)
+    await raises('a weight with part of an ounce', () => ltSave({ figure_id: hero, weight_oz: 1.5 }), /package weight/)
+    await raises('a weight typed as text', () => ltSave({ figure_id: hero, weight_oz: '14' }), /package weight/)
+    await raises('a size of zero', () => ltSave({ figure_id: hero, length_in: 0 }), /package size/)
+    await raises('a negative size', () => ltSave({ figure_id: hero, width_in: -2 }), /package size/)
+    await raises('a size over 200 inches', () => ltSave({ figure_id: hero, height_in: 200.01 }), /package size/)
+    await raises('a size with three decimal places', () => ltSave({ figure_id: hero, length_in: 9.555 }), /package size/)
+    await raises('a size typed as text', () => ltSave({ figure_id: hero, width_in: '9' }), /package size/)
+    await raises('a refused size refuses the preset sent with it', () => ltSave({ figure_id: hero, package_preset_id: ltHeroBox, length_in: 0 }), /package size/)
+    ok('the refused saves left the package as it was', ltPackage(await ltText(ltHero)) === 'null|2400|null|null|null', ltPackage(await ltText(ltHero)))
+    await raises('the column itself refuses a weight over the limit', () => q(`update public.listing_texts set weight_oz = 2401 where id = $1`, [ltHero]), /check/)
+    await raises('the column itself refuses a size of zero', () => q(`update public.listing_texts set height_in = 0 where id = $1`, [ltHero]), /check/)
+
+    // --- a set: the text for a release is its own row
+    const ltSet = await ltSave({ release_id: rel, figure_id: null, ebay_title: 'PIX! Bellatrix + Draco set', package_preset_id: ltChaseBox, prices: [{ platform_id: ebay, price_cents: 6000 }] })
+    ltRow = await ltText(ltSet)
+    ok('a saved text for a set is its own row', ltSet !== ltHero && ltRow.release_id === rel && ltRow.figure_id === null && ltRow.owner_id === U1 && (await ltCount('listing_texts')) === 2 && (await ltPrices(ltSet)) === 'eBay:6000/null')
+    ok('a second create for the same release changes the same text', (await ltSave({ release_id: rel, vinted_title: 'Set of two' })) === ltSet && (await ltCount('listing_texts')) === 2 && (await ltText(ltSet)).ebay_title === 'PIX! Bellatrix + Draco set')
+    ok('the figure\'s text and prices are untouched by the set\'s', (await ltText(ltHero)).ebay_title === 'PIX! Bellatrix Hero' && (await ltPrices(ltHero)) === ltPricesBefore)
+    await raises('a saved text is for a figure or a release, not both', () => q(`insert into public.listing_texts (figure_id, release_id) values ($1, $2)`, [chase, rel]), /check/)
+    await raises('and not for nothing', () => q(`insert into public.listing_texts (ebay_title) values ('x')`), /check/)
+    await raises('one saved text per figure', () => q(`insert into public.listing_texts (figure_id) values ($1)`, [hero]), /duplicate key|unique/)
+    await raises('one saved text per release', () => q(`insert into public.listing_texts (release_id) values ($1)`, [rel]), /duplicate key|unique/)
+
+    // --- package presets are plain rows; removing one leaves the texts that used it with no package
+    await ltSave({ figure_id: hero, package_preset_id: ltChaseBox, weight_oz: 22 })
+    const ltBox = await one(`insert into public.package_presets (name, weight_oz, length_in, width_in, height_in, sort_order) values ('Big box', 64, 14, 12, 8.5, 4) returning id`)
+    await raises('two presets cannot share a name, whatever the capitals', () => q(`insert into public.package_presets (name, weight_oz, length_in, width_in, height_in) values ('single HERO', 1, 1, 1, 1)`), /duplicate key|unique/)
+    await raises('a preset needs a name', () => q(`insert into public.package_presets (name, weight_oz, length_in, width_in, height_in) values ('  ', 1, 1, 1, 1)`), /check/)
+    await raises('a preset needs a weight above zero', () => q(`insert into public.package_presets (name, weight_oz, length_in, width_in, height_in) values ('Feather', 0, 1, 1, 1)`), /check/)
+    await raises('a preset cannot be longer than 200 inches', () => q(`insert into public.package_presets (name, weight_oz, length_in, width_in, height_in) values ('Pole', 10, 201, 1, 1)`), /check/)
+    await raises('a preset needs every size', () => q(`insert into public.package_presets (name, weight_oz, length_in, width_in) values ('Flat', 10, 5, 5)`), /null value|not-null/)
+    await q(`update public.package_presets set name = 'Bigger box', weight_oz = 70 where id = $1`, [ltBox])
+    ltRow = (await q(`select * from public.package_presets where id = $1`, [ltBox]))[0]
+    ok('a preset can be added and changed', ltRow.name === 'Bigger box' && ltRow.weight_oz === 70 && Number(ltRow.height_in) === 8.5 && ltRow.owner_id === U1 && new Date(ltRow.updated_at) >= new Date(ltRow.created_at))
+    await q(`delete from public.package_presets where id = $1`, [ltBox])
+    await q(`delete from public.package_presets where id = $1`, [ltChaseBox])
+    ok('a preset can be removed', (await ltCount('package_presets')) === 2)
+    ok('removing a preset leaves the texts that used it with no package', ltPackage(await ltText(ltHero)) === 'null|22|null|null|null' && ltPackage(await ltText(ltSet)) === 'null|null|null|null|null', `${ltPackage(await ltText(ltHero))} / ${ltPackage(await ltText(ltSet))}`)
+    ok('and keeps the texts themselves', (await ltCount('listing_texts')) === 2 && (await ltText(ltSet)).ebay_title === 'PIX! Bellatrix + Draco set')
+
+    // --- variants are plain rows; "Standard" is never one of them
+    const ltGlow = await one(`insert into public.variants (name, sort_order) values ('Glow', 4) returning id`)
+    await raises('"Standard" cannot be added as a variant', () => q(`insert into public.variants (name) values ('Standard')`), /check/)
+    await raises('however it is spelled', () => q(`insert into public.variants (name) values ('  standard ')`), /check/)
+    await raises('a variant needs a name', () => q(`insert into public.variants (name) values (' ')`), /check/)
+    await raises('two variants cannot share a name, whatever the capitals', () => q(`insert into public.variants (name) values ('hero')`), /duplicate key|unique/)
+    await q(`update public.variants set name = 'Glow Chase' where id = $1`, [ltGlow])
+    await raises('a variant cannot be renamed to one that exists', () => q(`update public.variants set name = 'CHASE' where id = $1`, [ltGlow]), /duplicate key|unique/)
+    await raises('a variant cannot be renamed to "Standard"', () => q(`update public.variants set name = 'STANDARD' where id = $1`, [ltGlow]), /check/)
+    ok('a variant can be added and renamed', (await q(`select name from public.variants where id = $1`, [ltGlow]))[0].name === 'Glow Chase' && (await ltCount('variants')) === 4)
+    await q(`delete from public.variants where id = $1`, [ltGlow])
+    ok('a variant can be removed', (await ltCount('variants')) === 3)
+
+    // --- templates: one per brand and kind
+    const ltTpl = await one(`insert into public.listing_templates (brand_id, kind, ebay_title) values ($1, 'figure', 'PIX! {name} {variant}') returning id`, [brand])
+    await raises('one template per brand and kind', () => q(`insert into public.listing_templates (brand_id, kind) values ($1, 'figure')`, [brand]), /duplicate key|unique/)
+    const ltTplSet = await one(`insert into public.listing_templates (brand_id, kind, vinted_title) values ($1, 'set', '{hero} + {chase}') returning id`, [brand])
+    await raises('a template is for a figure or a set', () => q(`insert into public.listing_templates (brand_id, kind) values ($1, 'bundle')`, [brand]), /check/)
+    await raises('a template needs a brand that exists', () => q(`insert into public.listing_templates (brand_id, kind) values ($1, 'figure')`, [ltMissing]), /foreign key/)
+    await q(`update public.listing_templates set ebay_description = $2, ebay_title = null where id = $1`, [ltTpl, '<p>{name}</p>\n<p>{license}</p>'])
+    ltRow = (await q(`select * from public.listing_templates where id = $1`, [ltTpl]))[0]
+    ok('a template can be added and changed', ltRow.ebay_description === '<p>{name}</p>\n<p>{license}</p>' && ltRow.ebay_title === null && ltRow.kind === 'figure' && ltRow.owner_id === U1 && ltTplSet !== ltTpl && (await ltCount('listing_templates')) === 2)
+    const ltBrand = await one(`insert into public.brands (name) values ('Short-lived brand') returning id`)
+    await q(`insert into public.listing_templates (brand_id, kind, ebay_title) values ($1, 'figure', '{name}')`, [ltBrand])
+    await q(`delete from public.brands where id = $1`, [ltBrand])
+    ok('removing a brand removes its templates', (await ltCount('listing_templates')) === 2 && (await ltCount('listing_templates', 'brand_id = $1', [ltBrand])) === 0)
+
+    // --- a link this account cannot see must not end in a silent "saved"
+    await as(U2)
+    await q(`insert into public.listing_texts (figure_id) values ($1)`, [chase])
+    await as(U1)
+    await raises('a text that cannot be created is refused', () => ltSave({ figure_id: chase, ebay_title: 'Draco' }), /could not be saved/)
+    await as(U2)
+    await q(`delete from public.listing_texts where figure_id = $1`, [chase])
+    await as(U1)
+    const ltChase = await ltSave({ figure_id: chase, ebay_title: 'PIX! Draco Chase' })
+    ok('once that is gone the text is created', (await ltText(ltChase)).figure_id === chase && (await ltCount('listing_texts')) === 3)
+    await as(U2)
+    await q(`insert into public.listing_text_prices (listing_text_id, platform_id, price_cents) values ($1, $2, 1)`, [ltChase, vinted])
+    await as(U1)
+    await raises('a price that cannot be stored is refused', () => ltSave({ figure_id: chase, vinted_title: 'should not be saved', prices: [{ platform_id: vinted, price_cents: 500 }] }), /could not be saved/)
+    ok('and the text sent with it is not written', (await ltText(ltChase)).vinted_title === null && (await ltPrices(ltChase)) === '')
+    await as(U2)
+    await q(`delete from public.listing_text_prices where listing_text_id = $1`, [ltChase])
+    await as(U1)
+    await ltSave({ figure_id: chase, prices: [{ platform_id: vinted, price_cents: 500 }] })
+    ok('once that is gone the price is stored', (await ltPrices(ltChase)) === 'Vinted:500/null')
+
+    // --- storage places: renaming keeps the old name as an earlier name
+    const ltBag1 = await one(`insert into public.storage_locations (name, sort_order) values ('Bag 01', 1) returning id`)
+    const ltBag2 = await one(`insert into public.storage_locations (name, sort_order) values ('Bag 02', 2) returning id`)
+    const ltTub = await one(`insert into public.storage_locations (name, sort_order) values ('Spare tub', 3) returning id`)
+    const ltKept = await copy(hero), ltKept2 = await copy(hero)
+    await q(`update public.copies set storage_location_id = $1 where id = $2`, [ltBag1, ltKept])
+    const ltRename = async (place: string, name: string | null) => q('select public.rename_storage_location($1, $2)', [place, name])
+    const ltRemove = async (place: string) => q('select public.delete_storage_location($1)', [place])
+    const ltPlace = async (place: string): Promise<string | undefined> => (await q('select name from public.storage_locations where id = $1', [place]))[0]?.name
+    const ltEarlier = async (place: string): Promise<string> => (await q('select name from public.storage_aliases where storage_location_id = $1 order by lower(name)', [place])).map((r) => r.name).join(' | ')
+    const ltWhere = async (cid: string): Promise<string | null> => (await q('select storage_location_id from public.copies where id = $1', [cid]))[0].storage_location_id
+
+    await ltRename(ltBag1, '  Hall   closet ')
+    ok('a rename tidies the spaces and keeps the old name as an earlier name', (await ltPlace(ltBag1)) === 'Hall closet' && (await ltEarlier(ltBag1)) === 'Bag 01', `${await ltPlace(ltBag1)} / ${await ltEarlier(ltBag1)}`)
+    ok('the earlier name belongs to the signed-in user', (await ltCount('storage_aliases', 'owner_id = $1', [U1])) === 1)
+    ok('the copies stay in the renamed place', (await ltWhere(ltKept)) === ltBag1)
+    await ltRename(ltBag1, 'Shelf A')
+    ok('a second rename keeps both earlier names', (await ltPlace(ltBag1)) === 'Shelf A' && (await ltEarlier(ltBag1)) === 'Bag 01 | Hall closet', await ltEarlier(ltBag1))
+    await ltRename(ltBag1, 'bag 01')
+    ok('renaming back to an earlier name: it is the name again, not an earlier one', (await ltPlace(ltBag1)) === 'bag 01' && (await ltEarlier(ltBag1)) === 'Hall closet | Shelf A', `${await ltPlace(ltBag1)} / ${await ltEarlier(ltBag1)}`)
+    await ltRename(ltBag1, 'Bag 01')
+    ok('a change of capitals only changes the spelling and records no earlier name', (await ltPlace(ltBag1)) === 'Bag 01' && (await ltEarlier(ltBag1)) === 'Hall closet | Shelf A', `${await ltPlace(ltBag1)} / ${await ltEarlier(ltBag1)}`)
+    await ltRename(ltBag1, ' Bag  01 ')
+    ok('renaming to the very same name changes nothing', (await ltPlace(ltBag1)) === 'Bag 01' && (await ltEarlier(ltBag1)) === 'Hall closet | Shelf A' && (await ltCount('storage_aliases')) === 2)
+    await raises('a name another place has is refused, whatever the capitals', () => ltRename(ltBag1, 'BAG 02'), /You already have a storage place called Bag 02\./)
+    ok('the refused rename changed nothing', (await ltPlace(ltBag1)) === 'Bag 01' && (await ltPlace(ltBag2)) === 'Bag 02' && (await ltEarlier(ltBag1)) === 'Hall closet | Shelf A' && (await ltEarlier(ltBag2)) === '')
+    await raises('a storage place needs a name', () => ltRename(ltBag1, '   '), /A storage place needs a name\./)
+    await raises('a missing name is refused too', () => ltRename(ltBag1, null), /A storage place needs a name\./)
+    await raises('a name over 40 characters is refused', () => ltRename(ltBag1, 'n'.repeat(41)), /at most 40 characters/)
+    await raises('a place that does not exist', () => ltRename(ltMissing, 'Anywhere'), /That storage place no longer exists\./)
+    ok('the refused renames changed nothing', (await ltPlace(ltBag1)) === 'Bag 01' && (await ltCount('storage_aliases')) === 2 && (await ltCount('storage_locations')) === 3)
+
+    // Another place cannot take a name that is the first place's earlier name: a data file may still call the
+    // FIRST place by it, and the next sync would then put that place's copies in this one.
+    await raises('a name that is another place\'s earlier name is refused, whatever the capitals', () => ltRename(ltBag2, ' shelf  a '), /^Bag 01 used to be called Shelf A, and a data file may still use that name for it\. Choose another name\.$/)
+    ok('that refused rename changed nothing', (await ltPlace(ltBag2)) === 'Bag 02' && (await ltEarlier(ltBag2)) === '' && (await ltPlace(ltBag1)) === 'Bag 01' && (await ltEarlier(ltBag1)) === 'Hall closet | Shelf A' && (await ltCount('storage_aliases')) === 2,
+      `${await ltPlace(ltBag2)} / ${await ltEarlier(ltBag2)} / ${await ltEarlier(ltBag1)}`)
+    await ltRename(ltBag2, 'Top shelf')
+    ok('a name nobody has had is fine', (await ltPlace(ltBag2)) === 'Top shelf' && (await ltEarlier(ltBag2)) === 'Bag 02' && (await ltEarlier(ltBag1)) === 'Hall closet | Shelf A')
+    await raises('the earlier name of the place just renamed is refused for the first place too', () => ltRename(ltBag1, 'bag 02'), /^Top shelf used to be called Bag 02, and a data file may still use that name for it\./)
+    // A place made later with a name that is someone's earlier name, then renamed: the earlier name follows the place that last had it.
+    const ltHall = await one(`insert into public.storage_locations (name, sort_order) values ('Hall closet', 4) returning id`)
+    await ltRename(ltHall, 'n'.repeat(40))
+    ok('a name of exactly 40 characters is allowed', (await ltPlace(ltHall)) === 'n'.repeat(40))
+    ok('an earlier name follows the place that last had it', (await ltEarlier(ltHall)) === 'Hall closet' && (await ltEarlier(ltBag1)) === 'Shelf A')
+    await ltRename(ltHall, 'Garage')
+    ok('each rename adds one earlier name', (await ltEarlier(ltHall)) === 'Hall closet | ' + 'n'.repeat(40) && (await ltCount('storage_aliases')) === 4, await ltEarlier(ltHall))
+    ok('an earlier name never equals a current name', (await q(`select count(*)::int n from public.storage_aliases a join public.storage_locations s on lower(s.name) = lower(a.name)`))[0].n === 0)
+    await raises('an earlier name points at one place only, whatever the capitals', () => q(`insert into public.storage_aliases (storage_location_id, name) values ($1, 'bag 02')`, [ltBag1]), /duplicate key|unique/)
+    await raises('an earlier name cannot be blank', () => q(`insert into public.storage_aliases (storage_location_id, name) values ($1, ' ')`, [ltBag1]), /check/)
+
+    // One earlier name can be let go by removing its row (the signed-in user's own rows only). A name typed on
+    // the wrong place and then put back stays that place's earlier name; once its row is gone the name is free
+    // for another place. (Tried inside a transaction and undone, so the places stay as the checks below expect.)
+    await db.exec('begin')
+    await ltRename(ltTub, 'Wrong row')
+    await ltRename(ltTub, 'Spare tub')
+    const ltSlip = await one(`select id from public.storage_aliases where name = 'Wrong row'`)
+    ok('a name typed on the wrong place and put back is that place\'s earlier name', (await ltEarlier(ltTub)) === 'Wrong row' && (await ltCount('storage_aliases')) === 5)
+    await db.exec('savepoint lt_slip')
+    await raises('and is refused for another place', () => ltRename(ltBag2, 'wrong row'), /^Spare tub used to be called Wrong row, and a data file may still use that name for it\. Choose another name\.$/)
+    await db.exec('rollback to savepoint lt_slip')
+    await as(U2)
+    await q('delete from public.storage_aliases where id = $1', [ltSlip])
+    await as(U1)
+    ok('another user cannot remove my earlier name', (await ltEarlier(ltTub)) === 'Wrong row' && (await ltCount('storage_aliases')) === 5)
+    await q('delete from public.storage_aliases where id = $1', [ltSlip])
+    ok('I can remove one earlier name, and only that one', (await ltEarlier(ltTub)) === '' && (await ltCount('storage_aliases')) === 4 && (await ltEarlier(ltBag1)) === 'Shelf A' && (await ltPlace(ltTub)) === 'Spare tub')
+    await q('delete from public.storage_aliases where id = $1', [ltSlip])
+    ok('removing one that is already gone is not an error', (await ltCount('storage_aliases')) === 4)
+    await ltRename(ltBag2, 'wrong  row')
+    ok('the freed name is then accepted for another place', (await ltPlace(ltBag2)) === 'wrong row' && (await ltEarlier(ltBag2)) === 'Bag 02 | Top shelf', `${await ltPlace(ltBag2)} / ${await ltEarlier(ltBag2)}`)
+    await db.exec('rollback')
+    await as(U1)
+    ok('that was only tried, then undone', (await ltPlace(ltBag2)) === 'Top shelf' && (await ltEarlier(ltBag2)) === 'Bag 02' && (await ltEarlier(ltTub)) === '' && (await ltCount('storage_aliases')) === 4)
+
+    // --- sync_file: sync_batch behind one check. A sync worked out on a device that had not heard of a rename is refused.
+    // Here: "Bag 01" (earlier name Shelf A), "Top shelf" (earlier name Bag 02), "Spare tub", "Garage" (earlier names Hall closet, nnn…).
+    const ltSync = async (payload: Row): Promise<Row> => (await q('select public.sync_file($1::jsonb) as counts', [JSON.stringify(payload)]))[0].counts
+    const ltPlaces = async (): Promise<string> => (await q('select name from public.storage_locations order by lower(name)')).map((r) => r.name).join(' | ')
+    const ltPlacesBefore = await ltPlaces()
+    const ltRunsBefore = await ltCount('import_runs')
+    const ltStopped = (was: string, now: string) => new RegExp(`^This sync was stopped: the storage place ${was} is now called ${now}, and this device had not caught up yet\\. Look at the list again, then sync\\.$`)
+    await q(`update public.copies set storage_location_id = $1 where id = $2`, [ltBag2, ltKept2])
+    await raises('a sync that lists a place by its earlier name is refused', () => ltSync({ file_name: 'stale.xlsx', storage_locations: [{ name: 'Bag 02', sort_order: 1 }] }), ltStopped('Bag 02', 'Top shelf'))
+    await raises('whatever the capitals', () => ltSync({ storage_locations: [{ name: 'Spare tub' }, { name: 'HALL CLOSET' }] }), ltStopped('Hall closet', 'Garage'))
+    await raises('a sync that puts a copy in a place by its earlier name is refused', () => ltSync({ storage_locations: [], copies: [{ code: 'C-9001', release_code: 'R-900', figure_code: null, bucket: 'for_sale', storage: 'bag 02' }] }), ltStopped('Bag 02', 'Top shelf'))
+    await raises('a bag rename that would give a place another place\'s earlier name is refused', () => ltSync({ storage_renames: [{ old_name: 'Spare tub', new_name: 'Shelf A' }] }), ltStopped('Shelf A', 'Bag 01'))
+    // The file calls a bag "Bag 02" and the app "Thrilljoy Selling Bag 02". When neither is a place today, the bag was renamed in the app.
+    await raises('a bag rename whose bag was renamed in the app is refused', () => ltSync({ storage_renames: [{ old_name: 'Bag 02', new_name: 'Thrilljoy Selling Bag 02' }], storage_locations: [{ name: 'Thrilljoy Selling Bag 02', sort_order: 2 }] }), ltStopped('Bag 02', 'Top shelf'))
+    ok('a refused sync changes nothing: no place made or renamed, no copy moved, no run recorded',
+      (await ltPlaces()) === ltPlacesBefore && (await ltWhere(ltKept)) === ltBag1 && (await ltWhere(ltKept2)) === ltBag2 && (await ltCount('import_runs')) === ltRunsBefore && (await ltCount('copies', `code = 'C-9001'`)) === 0, await ltPlaces())
+    await raises('(the older function alone would have made the old place again)', async () => {
+      await db.exec('begin')
+      try {
+        await q('select public.sync_batch_unchecked($1::jsonb)', [JSON.stringify({ storage_locations: [{ name: 'Bag 02', sort_order: 1 }] })])
+        if ((await ltCount('storage_locations', `name = 'Bag 02'`)) === 1) throw new Error('the old place came back')
+      } finally {
+        await db.exec('rollback')
+      }
+    }, /the old place came back/)
+    ok('and that was only tried, then undone', (await ltPlaces()) === ltPlacesBefore)
+    // The name an older copy of the app still calls goes through the same check.
+    await raises('the old name is checked too', () => q('select public.sync_batch($1::jsonb)', [JSON.stringify({ storage_locations: [{ name: 'Bag 02', sort_order: 1 }] })]), /This sync was stopped/)
+    ok('and the refused old-name sync changed nothing', (await ltPlaces()) === ltPlacesBefore)
+    // A sync worked out from up-to-date data uses today's names, and goes through to sync_batch as it always did.
+    const ltCounts = await ltSync({ file_name: 'fresh.xlsx', storage_locations: [{ name: 'top SHELF', sort_order: 1 }, { name: 'Brand new place', sort_order: 9 }], storage_renames: [{ old_name: 'Hall closet', new_name: 'Garage' }] })
+    ok('a sync that uses today\'s names goes through and gives the counts back', ltCounts.copies_added === 0 && ltCounts.listings_ended === 0 && (await ltCount('import_runs')) === ltRunsBefore + 1 && (await ltCount('import_runs', `file_name = 'fresh.xlsx'`)) === 1, JSON.stringify(ltCounts))
+    ok('a place nobody has had is still made, and a spent bag rename is not a reason to refuse', (await ltPlaces()) === ['Bag 01', 'Brand new place', 'Garage', 'Spare tub', 'Top shelf'].join(' | '), await ltPlaces())
+    await ltRemove((await q(`select id from public.storage_locations where name = 'Brand new place'`))[0].id)
+    await raises('a sync that is not in the expected shape is refused as before', () => q(`select public.sync_file('[]'::jsonb)`), /expected shape/)
+    ok('the places are as they were', (await ltPlaces()) === ltPlacesBefore, await ltPlaces())
+    await q(`update public.copies set storage_location_id = null where id = $1`, [ltKept2])
+
+    // Which lock a function leaves on my storage places, read from the rows themselves while its transaction
+    // is still open (this database has one connection, so two devices at once cannot be acted out).
+    //   'update'         FOR UPDATE: holds off everything, the check a copy save makes on its storage place included.
+    //   'no key update'  holds off a rename, a removal and another sync, and lets that check through.
+    const ltLocks = async (run: () => Promise<unknown>): Promise<string> => {
+      await db.exec('begin')
+      try {
+        await run()
+        // Reading a row's header is for the database's owner only. (Undone with the transaction.)
+        await db.exec('reset role')
+        const rows = await q(`
+          select s.name,
+            case when h.t_xmax::text <> pg_current_xact_id()::xid::text or (h.t_infomask & 128) = 0 then 'none'
+                 when (h.t_infomask & 80) = 80 then 'share'
+                 when (h.t_infomask & 64) = 64 and (h.t_infomask2 & 8192) <> 0 then 'update'
+                 when (h.t_infomask & 64) = 64 then 'no key update'
+                 when (h.t_infomask & 16) = 16 then 'key share'
+                 else 'none' end as held
+          from public.storage_locations s
+          cross join lateral inspect.heap_page_items(inspect.get_raw_page('public.storage_locations', (s.ctid::text::point)[0]::int)) h
+          where h.lp = (s.ctid::text::point)[1]::int and s.owner_id = $1
+          order by lower(s.name)`, [U1])
+        return rows.map((r) => `${r.name}: ${r.held}`).join(' | ')
+      } finally {
+        await db.exec('rollback')
+        await as(U1)
+      }
+    }
+    const ltSyncLocks = await ltLocks(() => ltSync({ file_name: 'locks.xlsx', storage_locations: [] }))
+    ok('a sync holds every storage place with the lock that lets a copy save on the other device through (it cannot then deadlock with one)',
+      ltSyncLocks === 'Bag 01: no key update | Garage: no key update | Spare tub: no key update | Top shelf: no key update', ltSyncLocks)
+    // The same name again changes nothing, so what is left on the row is only the lock the function took.
+    const ltRenameLocks = await ltLocks(() => ltRename(ltBag2, 'Top shelf'))
+    ok('a rename takes the full lock on its own place only, which a sync under way holds off (and which holds off a sync)',
+      ltRenameLocks === 'Bag 01: none | Garage: none | Spare tub: none | Top shelf: update', ltRenameLocks)
+    ok('and looking at the locks changed nothing', (await ltPlaces()) === ltPlacesBefore && (await ltCount('import_runs', `file_name = 'locks.xlsx'`)) === 0, await ltPlaces())
+
+    // The app (buildSync) and the database (sync_file) must agree on which storage names count. For each
+    // case: the plan worked out from up-to-date data is let through, and the plan a device would work out
+    // without the earlier names is refused exactly when those names would have changed it.
+    const ltBagRename = [{ old_name: 'Bag 01', new_name: 'Thrilljoy Selling Bag 01' }]
+    const ltCases: Array<{ name: string; places: string[]; earlier: Array<[place: string, name: string]>; file: string[]; renames?: ImportData['storage_renames']; stale: boolean }> = [
+      { name: 'a renamed place', places: ['Top shelf', 'Closet'], earlier: [['Top shelf', 'Shelf']], file: ['Shelf', 'Closet'], stale: true },
+      { name: 'a place renamed twice, other capitals', places: ['Blue tub'], earlier: [['Blue tub', 'Shelf'], ['Blue tub', 'Top shelf']], file: ['SHELF', 'top Shelf'], stale: true },
+      { name: 'a name in use today wins over the same earlier name', places: ['Top shelf', 'Shelf'], earlier: [['Top shelf', 'Shelf']], file: ['Shelf'], stale: false },
+      { name: 'a selling bag renamed in the app', places: ['Blue tub'], earlier: [['Blue tub', 'Thrilljoy Selling Bag 01']], file: ['Thrilljoy Selling Bag 01'], renames: ltBagRename, stale: true },
+      { name: 'a selling bag renamed back to the file\'s short name', places: ['Bag 01'], earlier: [['Bag 01', 'Thrilljoy Selling Bag 01']], file: ['Thrilljoy Selling Bag 01'], renames: ltBagRename, stale: true },
+      { name: 'a bag renamed in the app before it ever had its long name', places: ['Blue tub'], earlier: [['Blue tub', 'Bag 01']], file: ['Thrilljoy Selling Bag 01'], renames: ltBagRename, stale: true },
+      { name: 'a bag still called by its short name, which is also another place\'s earlier name', places: ['Bag 01', 'Blue tub'], earlier: [['Blue tub', 'Bag 01']], file: ['Thrilljoy Selling Bag 01'], renames: ltBagRename, stale: false },
+      { name: 'a bag rename already done, whose old name is now another place\'s earlier name', places: ['Thrilljoy Selling Bag 01', 'Tub'], earlier: [['Tub', 'Bag 01']], file: ['Thrilljoy Selling Bag 01'], renames: ltBagRename, stale: false },
+      { name: 'no place ever renamed', places: ['Bag 01'], earlier: [], file: ['Thrilljoy Selling Bag 01', 'Shelf'], renames: ltBagRename, stale: false },
+      { name: 'an earlier name the file does not use', places: ['Closet', 'Garage'], earlier: [['Closet', 'Shelf']], file: ['Closet', 'Attic'], stale: false },
+    ]
+    for (const ltCase of ltCases) {
+      await db.exec('begin')
+      await q('update public.copies set storage_location_id = null')
+      await q('delete from public.storage_locations')
+      const ltIds = new Map<string, string>()
+      for (const [ltIndex, ltName] of ltCase.places.entries()) ltIds.set(ltName, await one('insert into public.storage_locations (name, sort_order) values ($1, $2) returning id', [ltName, ltIndex + 1]))
+      for (const [ltOf, ltName] of ltCase.earlier) await q('insert into public.storage_aliases (storage_location_id, name) values ($1, $2)', [ltIds.get(ltOf), ltName])
+      const ltMemory: Db = {
+        ...EMPTY_DB,
+        storageLocations: ltCase.places.map((ltName, ltIndex) => ({ id: ltIds.get(ltName)!, name: ltName, sort_order: ltIndex + 1 })),
+        storageAliases: ltCase.earlier.map(([ltOf, ltName], ltIndex) => ({ id: `alias-${ltIndex}`, storage_location_id: ltIds.get(ltOf)!, name: ltName })),
+      }
+      const ltFile: ImportData = {
+        file_name: 'case.xlsx', brands: [], platforms: [], releases: [], figures: [], copies: [], listings: [], listing_figures: [], listing_copies: [], sales: [], sale_copies: [],
+        storage_locations: ltCase.file.map((ltName, ltIndex) => ({ name: ltName, sort_order: ltIndex + 1 })),
+        storage_renames: ltCase.renames ?? [],
+      }
+      const ltFresh = buildSync(ltFile, ltMemory, '2026-11-30').payload
+      const ltBlind = buildSync(ltFile, { ...ltMemory, storageAliases: [] }, '2026-11-30').payload
+      ok(`${ltCase.name}: the earlier names ${ltCase.stale ? 'change' : 'do not change'} the plan`, (JSON.stringify(ltFresh) !== JSON.stringify(ltBlind)) === ltCase.stale)
+      await db.exec('savepoint lt_fresh')
+      try {
+        await ltSync(ltFresh)
+      } catch (problem) {
+        failures.push(`${ltCase.name}: a plan worked out from up-to-date data was refused: ${(problem as Error).message}`)
+      }
+      // (What the up-to-date sync did is undone before the other plan is tried against the same places.)
+      await db.exec('rollback to savepoint lt_fresh')
+      if (ltCase.stale) await raises(`${ltCase.name}: the plan worked out without the earlier names is refused`, () => ltSync(ltBlind), /^This sync was stopped: the storage place /)
+      await db.exec('rollback')
+    }
+    ok('the cases left the places as they were', (await ltPlaces()) === ltPlacesBefore && (await ltWhere(ltKept)) === ltBag1, await ltPlaces())
+
+    // Removing a storage place: only one that holds no copies.
+    await raises('a place with one copy cannot be removed', () => ltRemove(ltBag1), /1 copy is stored there\. Move it first\./)
+    await q(`update public.copies set storage_location_id = $1, status = 'sold' where id = $2`, [ltBag1, ltKept2])
+    await raises('a place with two copies cannot be removed (a sold copy counts)', () => ltRemove(ltBag1), /2 copies are stored there\. Move them first\./)
+    ok('the refused removal changed nothing', (await ltPlace(ltBag1)) === 'Bag 01' && (await ltWhere(ltKept)) === ltBag1 && (await ltWhere(ltKept2)) === ltBag1)
+    await ltRemove(ltTub)
+    ok('a place with no copies is removed', (await ltPlace(ltTub)) === undefined && (await ltCount('storage_locations')) === 3)
+    await ltRemove(ltTub)
+    await ltRemove(ltMissing)
+    ok('removing a place that is already gone is not an error', (await ltCount('storage_locations')) === 3)
+    await ltRemove(ltHall)
+    ok('its earlier names go with it', (await ltPlace(ltHall)) === undefined && (await ltCount('storage_aliases', 'storage_location_id = $1', [ltHall])) === 0 && (await ltCount('storage_aliases')) === 2)
+    await q(`update public.copies set storage_location_id = null where id = any($1::uuid[])`, [[ltKept, ltKept2]])
+    await ltRemove(ltBag1)
+    ok('once its copies are moved a place can be removed', (await ltPlace(ltBag1)) === undefined && (await ltCount('copies', 'id = any($1::uuid[])', [[ltKept, ltKept2]])) === 2)
+
+    // --- another signed-in user sees and changes nothing
+    await as(U2)
+    ok('another user sees none of my saved text, prices, templates or earlier names',
+      (await q('select (select count(*) from public.listing_texts) + (select count(*) from public.listing_text_prices) + (select count(*) from public.listing_templates) + (select count(*) from public.storage_aliases) as n'))[0].n == 0)
+    ok('another user sees only their own starting lists', (await ltCount('package_presets')) === 3 && (await ltCount('variants')) === 3
+      && (await ltCount('package_presets', 'id = $1', [ltHeroBox])) === 0 && (await ltCount('variants', 'id = $1', [ltMyVariant])) === 0)
+    await raises('another user cannot save text for my figure', () => ltSave({ figure_id: hero, ebay_title: 'Not yours' }), /That figure no longer exists\./)
+    await raises('another user cannot save text for my release', () => ltSave({ release_id: rel, ebay_title: 'Not yours' }), /That release no longer exists\./)
+    await raises('another user cannot rename my storage place', () => ltRename(ltBag2, 'Not yours'), /That storage place no longer exists\./)
+    // My earlier names mean nothing to them: a sync of theirs that uses one is not refused, and makes a place of their own.
+    await ltSync({ file_name: 'theirs.xlsx', storage_locations: [{ name: 'Bag 02', sort_order: 1 }] })
+    ok('another user\'s sync is not held up by my earlier names', (await ltPlaces()) === 'Bag 02' && (await q('select owner_id from public.storage_locations'))[0].owner_id === U2, await ltPlaces())
+    await ltRemove((await q(`select id from public.storage_locations where name = 'Bag 02'`))[0].id)
+    await ltRemove(ltBag2)
+    await q(`update public.listing_texts set ebay_title = 'Not yours' where id = $1`, [ltHero])
+    await q(`delete from public.listing_texts where id = $1`, [ltSet])
+    await q(`update public.listing_text_prices set price_cents = 1 where listing_text_id = $1`, [ltHero])
+    await q(`delete from public.listing_text_prices where listing_text_id = $1`, [ltHero])
+    await q(`update public.listing_templates set ebay_description = 'Not yours' where id = $1`, [ltTpl])
+    await q(`delete from public.listing_templates where id = $1`, [ltTplSet])
+    await q(`update public.package_presets set name = 'Not yours' where id = $1`, [ltHeroBox])
+    await q(`delete from public.package_presets where id = $1`, [ltSetBox])
+    await q(`update public.variants set name = 'Not yours' where id = $1`, [ltMyVariant])
+    await q(`delete from public.variants where id = $1`, [ltMyVariant])
+    await q(`delete from public.storage_aliases where storage_location_id = $1`, [ltBag2])
+    for (const [ltTable, ltInsert] of [
+      ['package_presets', `insert into public.package_presets (owner_id, name, weight_oz, length_in, width_in, height_in) values ('${U1}', 'Planted', 1, 1, 1, 1)`],
+      ['variants', `insert into public.variants (owner_id, name) values ('${U1}', 'Planted')`],
+      ['listing_templates', `insert into public.listing_templates (owner_id, brand_id, kind) values ('${U1}', '${brand}', 'figure')`],
+      ['listing_texts', `insert into public.listing_texts (owner_id, figure_id) values ('${U1}', '${fig}')`],
+      ['listing_text_prices', `insert into public.listing_text_prices (owner_id, listing_text_id, platform_id, price_cents) values ('${U1}', '${ltSet}', '${vinted}', 1)`],
+      ['storage_aliases', `insert into public.storage_aliases (owner_id, storage_location_id, name) values ('${U1}', '${ltBag2}', 'Planted')`],
+    ]) {
+      await raises(`another user cannot add a row to ${ltTable} in my name`, () => q(ltInsert), /row-level security/)
+    }
+    // Their own figure works for them, but not with my preset or my selling site.
+    const ltTheirBrand = await one(`insert into public.brands (name) values ('Their brand') returning id`)
+    const ltTheirRel = await one(`insert into public.releases (brand_id, name) values ($1, 'Their release') returning id`, [ltTheirBrand])
+    const ltTheirFig = await one(`insert into public.figures (release_id, name, variant) values ($1, 'Their figure', 'Hero') returning id`, [ltTheirRel])
+    await raises('another user cannot use my package preset', () => ltSave({ figure_id: ltTheirFig, package_preset_id: ltHeroBox }), /That package preset no longer exists\./)
+    await raises('another user cannot use my selling site', () => ltSave({ figure_id: ltTheirFig, prices: [{ platform_id: ebay, price_cents: 1 }] }), /That selling site no longer exists\./)
+    const ltTheirs = await ltSave({ figure_id: ltTheirFig, ebay_title: 'Theirs', package_preset_id: ltTheirPreset, prices: [{ platform_id: ltTheirEbay, price_cents: 100 }] })
+    ok('their own saved text is theirs', (await ltText(ltTheirs)).owner_id === U2 && (await ltCount('listing_texts')) === 1 && (await ltCount('listing_text_prices', 'owner_id = $1', [U2])) === 1)
+    const ltTheirPlace = await one(`insert into public.storage_locations (name) values ('Top shelf') returning id`)
+    await ltRename(ltTheirPlace, 'Bag 02')
+    ok('their own storage place and earlier name are theirs, and may share a name, or an earlier name, with mine', (await ltPlace(ltTheirPlace)) === 'Bag 02' && (await ltEarlier(ltTheirPlace)) === 'Top shelf')
+    await raises('their own stale sync is refused in their own words', () => ltSync({ storage_locations: [{ name: 'Top shelf' }] }), ltStopped('Top shelf', 'Bag 02'))
+
+    // --- not signed in
+    await as('', 'anon')
+    for (const [name, call] of [
+      ['save_listing_text', `select public.save_listing_text('{}'::jsonb)`],
+      ['rename_storage_location', `select public.rename_storage_location('${ltBag2}', 'Anywhere')`],
+      ['delete_storage_location', `select public.delete_storage_location('${ltBag2}')`],
+      ['sync_file', `select public.sync_file('{}'::jsonb)`],
+      ['sync_batch', `select public.sync_batch('{}'::jsonb)`],
+      ['sync_batch_unchecked', `select public.sync_batch_unchecked('{}'::jsonb)`],
+      ['package_presets', 'select * from public.package_presets'],
+      ['variants', 'select * from public.variants'],
+      ['listing_templates', 'select * from public.listing_templates'],
+      ['listing_texts', 'select * from public.listing_texts'],
+      ['listing_text_prices', 'select * from public.listing_text_prices'],
+      ['storage_aliases', 'select * from public.storage_aliases'],
+      ['variants (adding)', `insert into public.variants (owner_id, name) values ('${U1}', 'Planted')`],
+      ['listing_texts (changing)', `update public.listing_texts set ebay_title = 'Planted'`],
+      ['storage_aliases (removing)', 'delete from public.storage_aliases'],
+    ]) {
+      await raises(`anon cannot use ${name}`, () => q(call), /permission denied/)
+    }
+    await as('', 'authenticated')
+    await raises('save_listing_text needs a signed-in user', () => ltSave({ figure_id: hero, ebay_title: 'x' }), /Not signed in/)
+    await raises('rename_storage_location needs a signed-in user', () => ltRename(ltBag2, 'Anywhere'), /Not signed in/)
+    await raises('delete_storage_location needs a signed-in user', () => ltRemove(ltBag2), /Not signed in/)
+    await raises('sync_file needs a signed-in user', () => ltSync({ storage_locations: [{ name: 'Bag 02' }] }), /Not signed in/)
+
+    // --- everything of mine is as I left it
+    await as(U1)
+    ltRow = await ltText(ltHero)
+    ok('my figure\'s saved text is as I left it', ltRow.ebay_title === 'PIX! Bellatrix Hero' && ltRow.vinted_description === 'Kept' && ltPackage(ltRow) === 'null|22|null|null|null' && (await ltPrices(ltHero)) === ltPricesBefore, JSON.stringify(ltRow))
+    ok('my set\'s saved text is as I left it', (await ltText(ltSet)).ebay_title === 'PIX! Bellatrix + Draco set' && (await ltPrices(ltSet)) === 'eBay:6000/null' && (await ltCount('listing_texts')) === 3)
+    ok('my templates are as I left them', (await ltCount('listing_templates')) === 2 && (await q(`select ebay_description from public.listing_templates where id = $1`, [ltTpl]))[0].ebay_description === '<p>{name}</p>\n<p>{license}</p>')
+    ok('my presets and variants are as I left them', (await q(`select name from public.package_presets order by sort_order`)).map((r) => r.name).join('; ') === 'Single Hero; Two-figure set'
+      && (await q(`select name from public.variants order by sort_order`)).map((r) => r.name).join('; ') === 'Hero; Chase; Rare Chase')
+    ok('my storage place and its earlier name are as I left them', (await ltPlace(ltBag2)) === 'Top shelf' && (await ltEarlier(ltBag2)) === 'Bag 02' && (await ltCount('storage_locations')) === 1 && (await ltCount('storage_aliases')) === 1)
+    ok('I do not see the other user\'s saved text', (await ltCount('listing_texts', 'id = $1', [ltTheirs])) === 0)
+
+    // --- removing a figure, a release or a selling site takes the saved text that hangs off it
+    const ltGoneFig = await one(`insert into public.figures (release_id, name, variant) values ($1, 'Short-lived', 'Rare Chase') returning id`, [rel])
+    const ltGoneText = await ltSave({ figure_id: ltGoneFig, ebay_title: 'Short-lived', prices: [{ platform_id: ebay, price_cents: 100 }, { platform_id: vinted, floor_cents: 50 }] })
+    ok('a text with two prices exists for the new figure', (await ltCount('listing_texts', 'id = $1', [ltGoneText])) === 1 && (await ltCount('listing_text_prices', 'listing_text_id = $1', [ltGoneText])) === 2)
+    await q(`delete from public.figures where id = $1`, [ltGoneFig])
+    ok('removing a figure removes its saved text and prices', (await ltCount('listing_texts', 'id = $1', [ltGoneText])) === 0 && (await ltCount('listing_text_prices', 'listing_text_id = $1', [ltGoneText])) === 0)
+    const ltGoneRel = await one(`insert into public.releases (brand_id, name) values ($1, 'Short-lived release') returning id`, [brand])
+    const ltGoneSet = await ltSave({ release_id: ltGoneRel, vinted_title: 'Short-lived set', prices: [{ platform_id: vinted, price_cents: 900 }] })
+    await q(`delete from public.releases where id = $1`, [ltGoneRel])
+    ok('removing a release removes its saved text and prices', (await ltCount('listing_texts', 'id = $1', [ltGoneSet])) === 0 && (await ltCount('listing_text_prices', 'listing_text_id = $1', [ltGoneSet])) === 0)
+    const ltSite = await one(`insert into public.platforms (name) values ('Mercari') returning id`)
+    await ltSave({ figure_id: hero, prices: [{ platform_id: ltSite, price_cents: 1500, floor_cents: 1000 }] })
+    ok('a price for a third site is saved', (await ltPrices(ltHero)) === `${ltPricesBefore.replace(' Vinted', ' Mercari:1500/1000 Vinted')}`, await ltPrices(ltHero))
+    await q(`delete from public.platforms where id = $1`, [ltSite])
+    ok('removing a selling site removes its saved prices and nothing else', (await ltPrices(ltHero)) === ltPricesBefore && (await ltCount('listing_texts')) === 3)
+
+    await db.exec('reset role')
+    const ltTables = ['package_presets', 'variants', 'listing_templates', 'listing_texts', 'listing_text_prices', 'storage_aliases']
+    const locks11 = await q(`select c.relname, c.relrowsecurity as rls, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies,
+      has_table_privilege('anon', c.oid, 'select') as anon_read, has_table_privilege('anon', c.oid, 'insert') or has_table_privilege('anon', c.oid, 'update') or has_table_privilege('anon', c.oid, 'delete') as anon_write,
+      has_table_privilege('authenticated', c.oid, 'truncate') as auth_truncate,
+      has_table_privilege('authenticated', c.oid, 'select') and has_table_privilege('authenticated', c.oid, 'insert') and has_table_privilege('authenticated', c.oid, 'update') and has_table_privilege('authenticated', c.oid, 'delete') as auth_everyday
+      from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relname = any($1::text[])`, [ltTables])
+    ok('listing text tables are locked', locks11.length === 6 && locks11.every((r) => r.rls === true && r.policies === 1 && r.anon_read === false && r.anon_write === false && r.auth_truncate === false && r.auth_everyday === true), JSON.stringify(locks11))
+    const policies11 = await q(`select tablename, cmd, roles::text as roles, qual, with_check from pg_policies where schemaname = 'public' and tablename = any($1::text[])`, [ltTables])
+    ok('each policy compares the row\'s owner to the signed-in user, for reading and for writing', policies11.length === 6 && policies11.every((r) => r.cmd === 'ALL' && r.roles === '{authenticated}'
+      && /auth\.uid\(\)/.test(r.qual) && /owner_id/.test(r.qual) && /auth\.uid\(\)/.test(r.with_check) && /owner_id/.test(r.with_check)), JSON.stringify(policies11))
+    const acl11 = await q(`select p.proname, has_function_privilege('anon', p.oid, 'execute') anon, has_function_privilege('authenticated', p.oid, 'execute') auth, p.prosecdef from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('save_listing_text','rename_storage_location','delete_storage_location','sync_file','sync_batch','sync_batch_unchecked')`)
+    ok('listing text function grants', acl11.length === 6 && acl11.every((r) => r.anon === false && r.auth === true && r.prosecdef === false), JSON.stringify(acl11))
+    ok('the listing text migration is recorded', (await q(`select count(*)::int n from public.schema_migrations where version = '0011_listing_text'`))[0].n === 1)
 
     expect(failures).toEqual([])
     await db.close()

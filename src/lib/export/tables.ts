@@ -2,6 +2,7 @@ import { BUCKET_LABEL, type Copy, type CopyStatus, type Db, type Figure, type Li
 import { figureLabel, type Catalogue, type CopyView } from '../catalogue/build'
 import { todayIso } from '../form-values'
 import { saleLines, type SaleLine } from '../ledger/ledger'
+import { targetName, type Target } from '../listing-text/targets'
 import { bpToPercentText, saleProfit, sumCents } from '../money'
 import { purchaseRows } from '../purchases/plan'
 import { netOf } from '../sales/summary'
@@ -354,6 +355,11 @@ export function exportEverything(db: Db, catalogue: Catalogue, today: string): E
     sitesFile(look),
     picturesFile(look),
     savedFiltersFile(look),
+    listingTextFile(look),
+    listingPricesFile(look),
+    listingTemplatesFile(look),
+    packagePresetsFile(look),
+    variantsFile(look),
   ]
   return [readMe(db, files, today), ...files]
 }
@@ -841,14 +847,17 @@ function storageFile(look: Lookup): ExportFile {
     db.copies.filter((copy) => OWNED.has(copy.status) && copy.storage_location_id !== null),
     (copy) => copy.storage_location_id,
   )
+  // The names a place used to have (a data file that still uses one is matched to the place).
+  const earlier = group(db.storageAliases, (alias) => alias.storage_location_id)
   const rows = [...db.storageLocations].sort((a, b) => a.sort_order - b.sort_order || byText(a.name, b.name))
   return csvFile(
     'storage-locations.csv',
-    ['Name', 'Order', 'Copies there now', 'For sale', 'Greg’s collection', 'Kaitlyn’s collection', 'Storage id'],
+    ['Name', 'Order', 'Copies there now', 'For sale', 'Greg’s collection', 'Kaitlyn’s collection', 'Earlier names', 'Storage id'],
     rows.map((place) => {
       const here = copies.get(place.id) ?? []
       const count = (bucket: Copy['bucket']) => here.filter((copy) => copy.bucket === bucket).length
-      return [place.name, place.sort_order, here.length, count('for_sale'), count('greg'), count('kaitlyn'), place.id]
+      const names = (earlier.get(place.id) ?? []).map((alias) => alias.name).sort(byText)
+      return [place.name, place.sort_order, here.length, count('for_sale'), count('greg'), count('kaitlyn'), list(names), place.id]
     }),
   )
 }
@@ -914,6 +923,156 @@ function savedFiltersFile(look: Lookup): ExportFile {
 }
 
 // ---------------------------------------------------------------------------------------
+// Saved listing text, templates, package presets and the variant list
+// ---------------------------------------------------------------------------------------
+
+const TEXT_KIND = { figure: 'One figure', set: 'A set' } as const
+
+/** A saved listing text with what it is for, worked out once for the two files that list them. */
+type SavedText = {
+  text: Db['listingTexts'][number]
+  kind: keyof typeof TEXT_KIND
+  /** "Draco Malfoy (Chase)", or "Bellatrix + Draco Malfoy (set)". */
+  name: string
+  figure: Figure | undefined
+  release: Release | undefined
+}
+
+/** Every saved listing text: single figures first, then sets, each by its code. */
+function savedTexts(look: Lookup): SavedText[] {
+  return look.db.listingTexts
+    .map((text): SavedText => {
+      const figure = look.figure(text.figure_id)
+      const release = look.release(text.figure_id === null ? text.release_id : figure?.release_id)
+      const target: Target = text.figure_id !== null ? { kind: 'figure', figureId: text.figure_id } : { kind: 'set', releaseId: text.release_id ?? '' }
+      return { text, kind: target.kind, name: targetName(look.db, target), figure, release }
+    })
+    .sort(
+      (a, b) =>
+        Number(a.kind === 'set') - Number(b.kind === 'set') ||
+        (a.kind === 'set'
+          ? byCode({ code: a.release?.code, id: a.text.release_id ?? '' }, { code: b.release?.code, id: b.text.release_id ?? '' })
+          : byCode({ code: a.figure?.code, id: a.text.figure_id ?? '' }, { code: b.figure?.code, id: b.text.figure_id ?? '' })) ||
+        byCode(a.text, b.text),
+    )
+}
+
+function listingTextFile(look: Lookup): ExportFile {
+  const presets = new Map(look.db.packagePresets.map((preset) => [preset.id, preset]))
+  return csvFile(
+    'listing-text.csv',
+    [
+      'For',
+      'Kind',
+      'Release',
+      'Brand',
+      'eBay title',
+      'eBay description',
+      'Vinted title',
+      'Vinted description',
+      'Package preset',
+      'Weight (oz)',
+      'Length (in)',
+      'Width (in)',
+      'Height (in)',
+      'Figure code',
+      'Release code',
+      'Listing text id',
+      'Figure id',
+      'Release id',
+    ],
+    savedTexts(look).map(({ text, kind, name, figure, release }) => {
+      // The package it ships in: the preset's weight and size when one is chosen, otherwise what was typed by hand.
+      const preset = text.package_preset_id === null ? undefined : presets.get(text.package_preset_id)
+      const pack = preset ?? text
+      return [
+        name,
+        TEXT_KIND[kind],
+        release?.name ?? '',
+        look.brand(release),
+        text.ebay_title ?? '',
+        text.ebay_description ?? '',
+        text.vinted_title ?? '',
+        text.vinted_description ?? '',
+        preset?.name ?? '',
+        pack.weight_oz,
+        pack.length_in,
+        pack.width_in,
+        pack.height_in,
+        figure?.code ?? '',
+        release?.code ?? '',
+        text.id,
+        text.figure_id ?? '',
+        text.release_id ?? '',
+      ]
+    }),
+  )
+}
+
+function listingPricesFile(look: Lookup): ExportFile {
+  const sites = new Map(look.db.platforms.map((site) => [site.id, site]))
+  const prices = group(look.db.listingTextPrices, (price) => price.listing_text_id)
+  const rows: Cell[][] = []
+  for (const { text, kind, name, figure, release } of savedTexts(look)) {
+    const mine = [...(prices.get(text.id) ?? [])].sort((a, b) => {
+      const one = sites.get(a.platform_id)
+      const two = sites.get(b.platform_id)
+      return (one?.sort_order ?? 0) - (two?.sort_order ?? 0) || byText(one?.name ?? '', two?.name ?? '') || byText(a.platform_id, b.platform_id)
+    })
+    for (const price of mine) {
+      rows.push([name, TEXT_KIND[kind], look.platform(price.platform_id), dollars(price.price_cents), dollars(price.floor_cents), figure?.code ?? '', release?.code ?? '', text.id, price.platform_id])
+    }
+  }
+  return csvFile('listing-prices.csv', ['For', 'Kind', 'Site', 'List price', 'Floor price', 'Figure code', 'Release code', 'Listing text id', 'Site id'], rows)
+}
+
+function listingTemplatesFile(look: Lookup): ExportFile {
+  const brands = new Map(look.db.brands.map((brand) => [brand.id, brand]))
+  const rows = [...look.db.listingTemplates].sort((a, b) => {
+    const one = brands.get(a.brand_id)
+    const two = brands.get(b.brand_id)
+    return (one?.sort_order ?? 0) - (two?.sort_order ?? 0) || byText(one?.name ?? '', two?.name ?? '') || Number(a.kind === 'set') - Number(b.kind === 'set') || byCode(a, b)
+  })
+  return csvFile(
+    'listing-templates.csv',
+    ['Brand', 'For', 'eBay title', 'eBay description', 'Vinted title', 'Vinted description', 'Template id', 'Brand id'],
+    rows.map((template) => [
+      brands.get(template.brand_id)?.name ?? '',
+      TEXT_KIND[template.kind],
+      template.ebay_title ?? '',
+      template.ebay_description ?? '',
+      template.vinted_title ?? '',
+      template.vinted_description ?? '',
+      template.id,
+      template.brand_id,
+    ]),
+  )
+}
+
+function packagePresetsFile(look: Lookup): ExportFile {
+  const used = group(
+    look.db.listingTexts.filter((text) => text.package_preset_id !== null),
+    (text) => text.package_preset_id,
+  )
+  const rows = [...look.db.packagePresets].sort((a, b) => a.sort_order - b.sort_order || byText(a.name, b.name))
+  return csvFile(
+    'package-presets.csv',
+    ['Name', 'Weight (oz)', 'Length (in)', 'Width (in)', 'Height (in)', 'Order', 'Saved listing texts using it', 'Preset id'],
+    rows.map((preset) => [preset.name, preset.weight_oz, preset.length_in, preset.width_in, preset.height_in, preset.sort_order, (used.get(preset.id) ?? []).length, preset.id]),
+  )
+}
+
+function variantsFile(look: Lookup): ExportFile {
+  const figures = group(look.db.figures, (figure) => figure.variant.trim().toLowerCase())
+  const rows = [...look.db.variants].sort((a, b) => a.sort_order - b.sort_order || byText(a.name, b.name))
+  return csvFile(
+    'variants.csv',
+    ['Name', 'Order', 'Figures with this variant', 'Variant id'],
+    rows.map((variant) => [variant.name, variant.sort_order, (figures.get(variant.name.trim().toLowerCase()) ?? []).length, variant.id]),
+  )
+}
+
+// ---------------------------------------------------------------------------------------
 // The READ-ME
 // ---------------------------------------------------------------------------------------
 
@@ -930,10 +1089,15 @@ const ABOUT: Record<string, [string, string]> = {
   'supplies.csv': ['Every supply expense: protectors, boxes, bubble wrap, tape.', 'Date, description, amount and note.'],
   'tags.csv': ['Your own tags, one row for each figure or copy a tag is on.', 'A tag that is on nothing yet has one row saying so.'],
   'tasks.csv': ['The "take this down" reminders, done and not done.', 'Which listing, which sale caused it, and how it ended.'],
-  'storage-locations.csv': ['Your bags, boxes and shelves, with how many copies are in each today.', 'In the order they are shown in the app.'],
+  'storage-locations.csv': ['Your bags, boxes and shelves, with how many copies are in each today.', 'In the order they are shown in the app. "Earlier names" are names a place had before you renamed it; a data file that still uses one is matched to that place.'],
   'selling-sites.csv': ['The selling sites and the fee set for each.', 'With how many live listings and sales each has.'],
   'pictures.csv': ['Which figures have pictures, one row per picture.', 'The picture files themselves are NOT in this export.'],
   'saved-filters.csv': ['The catalogue filters you saved.', 'The filter is written the way it appears in the address bar.'],
+  'listing-text.csv': ['The listing text you saved, one row per figure or set: eBay title and description, Vinted title and description.', 'Also the package it ships in: the preset\'s weight (in ounces) and size (in inches), or the ones typed by hand. An empty text means "not written": the app uses the brand\'s template.'],
+  'listing-prices.csv': ['The list price and the floor price you saved for each selling site, one row per saved text and site.', 'An empty price means "not set". It never means zero.'],
+  'listing-templates.csv': ['The starting text for every figure, or every set, of a brand.', 'Words in curly brackets such as {name} are filled in by the app for each figure.'],
+  'package-presets.csv': ['Your usual packages: weight in ounces, and length, width and height in inches.', 'With how many saved listing texts use each.'],
+  'variants.csv': ['The variant names offered when you add a figure.', 'A figure keeps its own variant, which is in figures.csv; this is only the list of choices.'],
 }
 
 function readMe(db: Db, files: ExportFile[], today: string): ExportFile {
