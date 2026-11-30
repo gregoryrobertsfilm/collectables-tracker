@@ -23,13 +23,18 @@
 --    old name as an earlier name, in one step. A name that is another place's earlier
 --    name is refused: a data file may still call that other place by it.
 --  * delete_storage_location(location): removes a storage place that holds no copies.
---  * sync_file(payload): what the app now calls to sync a data file. It is sync_batch
---    behind one check: a sync worked out on a device that had not yet heard of a renamed
---    storage place is refused, instead of quietly undoing the rename.
+--  * sync_file(payload): what the app now calls to sync a data file. It is the sync
+--    itself behind one check: a sync worked out on a device that had not yet heard of a
+--    renamed storage place is refused, instead of quietly undoing the rename.
+--  * sync_batch(payload): the name an OLDER copy of the app still calls. The function that
+--    had that name is renamed sync_batch_unchecked (its body is not changed), and
+--    sync_batch becomes a one-line door to sync_file, so no version of the app can sync
+--    around the check.
 --
--- Nothing existing is changed: no column is added to or removed from a table that already
--- holds data, and sync_batch is untouched. Every function runs with the rights of the
--- signed-in user (SECURITY INVOKER), so Row Level Security applies to everything it does.
+-- No table that already holds data is changed: no column is added or removed and no
+-- existing value is touched. One existing function is renamed (sync_batch, see above).
+-- Every function runs with the rights of the signed-in user (SECURITY INVOKER), so Row
+-- Level Security applies to everything it does.
 
 begin;
 
@@ -598,7 +603,8 @@ revoke all on function public.delete_storage_location(uuid) from public, anon;
 grant execute on function public.delete_storage_location(uuid) to authenticated;
 
 -- ---------------------------------------------------------------------------------------
--- sync_file: sync a data file. This is sync_batch (0007, unchanged) behind one check.
+-- sync_file: sync a data file. This is the sync from 0007 (body unchanged, now named
+-- sync_batch_unchecked) behind one check.
 --
 -- The app works a sync out from the data it holds, and that is where a file's old name
 -- for a storage place is turned into the place's name today. A device that has not yet
@@ -613,7 +619,12 @@ grant execute on function public.delete_storage_location(uuid) to authenticated;
 -- name is not a place either: once the bag has its new name the rename is spent, and its
 -- old name may by then be an earlier name of something else. A sync worked out from
 -- up-to-date data never uses such a name, so it is never refused.
+--
+-- The old name stays as a door to the same check (defined after sync_file below), so a
+-- copy of the app from before this change, still open on a device, is checked too.
 -- ---------------------------------------------------------------------------------------
+alter function public.sync_batch(jsonb) rename to sync_batch_unchecked;
+
 create or replace function public.sync_file(payload jsonb)
 returns jsonb
 language plpgsql
@@ -625,7 +636,7 @@ declare
   v_earlier text;
   v_now text;
 begin
-  -- (Not signed in, or not in the expected shape: sync_batch says so in its own words.)
+  -- (Not signed in, or not in the expected shape: the sync itself says so in its own words.)
   if uid is not null and jsonb_typeof(payload) = 'object' then
     -- A rename under way at this very moment finishes first, and one that starts now waits
     -- for this sync (rename_storage_location locks the place it renames).
@@ -662,12 +673,29 @@ begin
     end if;
   end if;
 
-  return public.sync_batch(payload);
+  return public.sync_batch_unchecked(payload);
 end;
 $$;
 
 revoke all on function public.sync_file(jsonb) from public, anon;
 grant execute on function public.sync_file(jsonb) to authenticated;
+
+-- The name older copies of the app call: the same check, then the same sync.
+create function public.sync_batch(payload jsonb)
+returns jsonb
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+begin
+  return public.sync_file(payload);
+end;
+$$;
+
+revoke all on function public.sync_batch(jsonb) from public, anon;
+grant execute on function public.sync_batch(jsonb) to authenticated;
+-- (sync_batch_unchecked keeps the rights it had under its old name: the signed-in user
+-- only, never a visitor. sync_file calls it with the signed-in user's own rights.)
 
 insert into public.schema_migrations (version) values ('0011_listing_text');
 

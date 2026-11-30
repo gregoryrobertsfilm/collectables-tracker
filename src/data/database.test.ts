@@ -953,13 +953,16 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     await raises('(the older function alone would have made the old place again)', async () => {
       await db.exec('begin')
       try {
-        await q('select public.sync_batch($1::jsonb)', [JSON.stringify({ storage_locations: [{ name: 'Bag 02', sort_order: 1 }] })])
+        await q('select public.sync_batch_unchecked($1::jsonb)', [JSON.stringify({ storage_locations: [{ name: 'Bag 02', sort_order: 1 }] })])
         if ((await ltCount('storage_locations', `name = 'Bag 02'`)) === 1) throw new Error('the old place came back')
       } finally {
         await db.exec('rollback')
       }
     }, /the old place came back/)
     ok('and that was only tried, then undone', (await ltPlaces()) === ltPlacesBefore)
+    // The name an older copy of the app still calls goes through the same check.
+    await raises('the old name is checked too', () => q('select public.sync_batch($1::jsonb)', [JSON.stringify({ storage_locations: [{ name: 'Bag 02', sort_order: 1 }] })]), /This sync was stopped/)
+    ok('and the refused old-name sync changed nothing', (await ltPlaces()) === ltPlacesBefore)
     // A sync worked out from up-to-date data uses today's names, and goes through to sync_batch as it always did.
     const ltCounts = await ltSync({ file_name: 'fresh.xlsx', storage_locations: [{ name: 'top SHELF', sort_order: 1 }, { name: 'Brand new place', sort_order: 9 }], storage_renames: [{ old_name: 'Hall closet', new_name: 'Garage' }] })
     ok('a sync that uses today\'s names goes through and gives the counts back', ltCounts.copies_added === 0 && ltCounts.listings_ended === 0 && (await ltCount('import_runs')) === ltRunsBefore + 1 && (await ltCount('import_runs', `file_name = 'fresh.xlsx'`)) === 1, JSON.stringify(ltCounts))
@@ -1089,6 +1092,8 @@ describe('the database changes, rehearsed on a throwaway database', () => {
       ['rename_storage_location', `select public.rename_storage_location('${ltBag2}', 'Anywhere')`],
       ['delete_storage_location', `select public.delete_storage_location('${ltBag2}')`],
       ['sync_file', `select public.sync_file('{}'::jsonb)`],
+      ['sync_batch', `select public.sync_batch('{}'::jsonb)`],
+      ['sync_batch_unchecked', `select public.sync_batch_unchecked('{}'::jsonb)`],
       ['package_presets', 'select * from public.package_presets'],
       ['variants', 'select * from public.variants'],
       ['listing_templates', 'select * from public.listing_templates'],
@@ -1145,8 +1150,8 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     const policies11 = await q(`select tablename, cmd, roles::text as roles, qual, with_check from pg_policies where schemaname = 'public' and tablename = any($1::text[])`, [ltTables])
     ok('each policy compares the row\'s owner to the signed-in user, for reading and for writing', policies11.length === 6 && policies11.every((r) => r.cmd === 'ALL' && r.roles === '{authenticated}'
       && /auth\.uid\(\)/.test(r.qual) && /owner_id/.test(r.qual) && /auth\.uid\(\)/.test(r.with_check) && /owner_id/.test(r.with_check)), JSON.stringify(policies11))
-    const acl11 = await q(`select p.proname, has_function_privilege('anon', p.oid, 'execute') anon, has_function_privilege('authenticated', p.oid, 'execute') auth, p.prosecdef from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('save_listing_text','rename_storage_location','delete_storage_location','sync_file')`)
-    ok('listing text function grants', acl11.length === 4 && acl11.every((r) => r.anon === false && r.auth === true && r.prosecdef === false), JSON.stringify(acl11))
+    const acl11 = await q(`select p.proname, has_function_privilege('anon', p.oid, 'execute') anon, has_function_privilege('authenticated', p.oid, 'execute') auth, p.prosecdef from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('save_listing_text','rename_storage_location','delete_storage_location','sync_file','sync_batch','sync_batch_unchecked')`)
+    ok('listing text function grants', acl11.length === 6 && acl11.every((r) => r.anon === false && r.auth === true && r.prosecdef === false), JSON.stringify(acl11))
     ok('the listing text migration is recorded', (await q(`select count(*)::int n from public.schema_migrations where version = '0011_listing_text'`))[0].n === 1)
 
     expect(failures).toEqual([])

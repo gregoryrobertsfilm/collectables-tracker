@@ -273,10 +273,12 @@ describe.skipIf(!present)("syncing Greg's two real files, rehearsed on a throwaw
     expect(blind.payload.copies.filter((copy) => copy.storage === 'Thrilljoy Selling Bag 02')).toHaveLength(inBagBefore)
     // The older function on its own would make the old place again and move every copy back into it (tried, then undone).
     await db.exec('begin')
-    await q('select public.sync_batch($1::jsonb)', [JSON.stringify(blind.payload)])
+    await q('select public.sync_batch_unchecked($1::jsonb)', [JSON.stringify(blind.payload)])
     expect(await places()).toContain('Thrilljoy Selling Bag 02')
     expect(await inBag()).toBe(0)
     await db.exec('rollback')
+    // The name an older copy of the app still calls is checked in the same way.
+    await expect(q('select public.sync_batch($1::jsonb)', [JSON.stringify(blind.payload)])).rejects.toThrow(/^This sync was stopped: the storage place Thrilljoy Selling Bag 02 is now called Blue tub/)
     // What the app calls refuses that sync in plain words, and nothing at all is changed.
     const runsBefore = await n('select count(*) n from public.import_runs')
     await expect(send(blind.payload)).rejects.toThrow(/^This sync was stopped: the storage place Thrilljoy Selling Bag 02 is now called Blue tub, and this device had not caught up yet\. Look at the list again, then sync\.$/)
@@ -345,6 +347,7 @@ describe.skipIf(!present)("syncing Greg's two real files, rehearsed on a throwaw
     await db.exec(`reset role; select set_config('request.jwt.claim.sub', '', false); set role anon;`)
     await expect(db.query(`select public.sync_batch('{}'::jsonb)`)).rejects.toThrow(/permission denied/)
     await expect(db.query(`select public.sync_file('{}'::jsonb)`)).rejects.toThrow(/permission denied/)
+    await expect(db.query(`select public.sync_batch_unchecked('{}'::jsonb)`)).rejects.toThrow(/permission denied/)
     await db.exec('reset role')
     await db.close()
     // The in-memory picture of the file agrees with what came out of the database.
