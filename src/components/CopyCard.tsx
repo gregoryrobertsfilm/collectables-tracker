@@ -5,6 +5,7 @@ import { BUCKET_LABEL, BUCKET_SHORT, BUCKETS, type Bucket, type CopyStatus, type
 import { figureLabel, type CopyView, type Entry } from '../lib/catalogue/build'
 import { conditionLine } from '../lib/catalogue/condition'
 import { resolveStorage } from '../lib/catalogue/copies'
+import { readSignature, sameSignature, SIGNATURE_NAME_MAX, signatureBoxes, signatureLine, type SignatureBoxes } from '../lib/copies/signature'
 import { changedFields, fromTri, moneyText, readMoney, toTri, type Tri } from '../lib/form-values'
 import { reserveFigure } from '../lib/inventory/stats'
 import { formatCents } from '../lib/money'
@@ -47,6 +48,11 @@ export function CopyChips({ view }: { view: CopyView }) {
       {copy.status === 'incoming' ? (
         <TagLink group="cond" value="incoming">
           On its way
+        </TagLink>
+      ) : null}
+      {view.signature ? (
+        <TagLink group="cond" value="signed">
+          Signed
         </TagLink>
       ) : null}
       {copy.flaw ? (
@@ -178,6 +184,7 @@ export function CopyCard({ entry, view, figures, nested = false }: { entry: Entr
       </div>
       <div className="mt-2.5 space-y-0.5 text-sm text-ink-2">
         <p>{conditionLine(view)}</p>
+        {view.signature ? <p>{signatureLine(view.signature)}</p> : null}
         {copy.condition_note ? <p>Note: {copy.condition_note}</p> : null}
         {copy.protector_note ? <p>Case: {copy.protector_note}</p> : null}
         {copy.check_note ? <p className="font-medium text-warn">To check: {copy.check_note}</p> : null}
@@ -263,6 +270,9 @@ export function CopyCard({ entry, view, figures, nested = false }: { entry: Entr
 /**
  * Edits one copy, or several identical copies at once. Only the fields that were actually
  * changed are saved, so a change made on another device to some other field is not undone.
+ *
+ * One copy at a time can also be marked as signed (who signed it, who authenticated it,
+ * how many were signed). That is kept in a record of its own, saved with the same Save.
  */
 export function CopyEditor({ views, figures, onDone }: { views: CopyView[]; figures: Figure[]; onDone: () => void }) {
   const { actions, db } = useData()
@@ -282,6 +292,10 @@ export function CopyEditor({ views, figures, onDone }: { views: CopyView[]; figu
   const [cost, setCost] = useState(moneyText(first.cost_cents))
   const [status, setStatus] = useState<CopyStatus>(first.status)
   const [which, setWhich] = useState(first.figure_id ?? SEALED)
+  // The "Signed" boxes, for one copy only. Unticking keeps what was typed, in case it was a slip.
+  const signature = views[0].signature
+  const [signed, setSigned] = useState<SignatureBoxes>(() => signatureBoxes(signature))
+  const setSignedBox = (box: 'signed_by' | 'authenticated_by' | 'signed_count') => (value: string) => setSigned((current) => ({ ...current, [box]: value }))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [confirmRemove, setConfirmRemove] = useState(false)
@@ -293,8 +307,16 @@ export function CopyEditor({ views, figures, onDone }: { views: CopyView[]; figu
       setError(money.message)
       return
     }
+    // Checked before anything is saved, so a slip in the "Signed" boxes never leaves half a save behind.
+    const autograph = many ? null : readSignature(signed)
+    if (autograph && !autograph.ok) {
+      setError(autograph.message)
+      return
+    }
     setBusy(true)
     setError(null)
+    // Said in front of the problem when one of the two saves worked and the other did not.
+    let lead = ''
     try {
       const after: CopyPatch = {
         bucket,
@@ -310,13 +332,29 @@ export function CopyEditor({ views, figures, onDone }: { views: CopyView[]; figu
         figure_id: which === SEALED ? null : which,
       }
       const patch = changedFields(first, after)
-      if (many) await actions.updateCopies(views.map((v) => v.copy.id), patch)
-      else await actions.updateCopy(first.id, patch)
+      const saveCopy = () => (many ? actions.updateCopies(views.map((v) => v.copy.id), patch) : actions.updateCopy(first.id, patch))
+      // The signature is saved only when it differs from the one the copy has now.
+      const newSignature = autograph && autograph.ok && !sameSignature(signature, autograph.fields) ? { fields: autograph.fields } : null
+      if (!newSignature) {
+        await saveCopy()
+      } else if (patch.figure_id !== undefined) {
+        // A copy moved to another figure leaves this page the moment it is saved, so its
+        // signature goes first, while a problem with it can still be shown here.
+        await actions.saveCopySignature(first.id, newSignature.fields)
+        lead = 'The signature was saved, but your other changes were not.'
+        await saveCopy()
+      } else {
+        // The copy's own changes first, then the signature.
+        await saveCopy()
+        lead = Object.keys(patch).length > 0 ? 'Your other changes were saved, but the signature was not.' : 'The signature was not saved.'
+        await actions.saveCopySignature(first.id, newSignature.fields)
+      }
       onDone()
       // If the copy was moved to another figure, follow it.
       if (!many && patch.figure_id !== undefined) navigate(patch.figure_id ? `/figure/${encodeURIComponent(patch.figure_id)}` : '/catalogue?f=cond%3Asealed')
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : 'That change could not be saved.')
+      const message = problem instanceof Error ? problem.message : 'That change could not be saved.'
+      setError(lead ? `${lead} ${message}` : message)
     } finally {
       setBusy(false)
     }
@@ -383,6 +421,42 @@ export function CopyEditor({ views, figures, onDone }: { views: CopyView[]; figu
             ['incoming', many ? 'On their way to me' : 'On its way to me'],
           ]}
         />
+      ) : null}
+      {!many ? (
+        <fieldset className="min-w-0 space-y-3">
+          <legend className="text-sm font-medium text-ink-2">Signed</legend>
+          <label className="flex min-h-11 items-center gap-3">
+            <input
+              type="checkbox"
+              className="size-5 shrink-0 accent-[var(--color-accent)]"
+              checked={signed.signed}
+              onChange={(e) => setSigned((current) => ({ ...current, signed: e.target.checked }))}
+            />
+            <span>This copy is signed</span>
+          </label>
+          {signed.signed ? (
+            <>
+              <TextBox label="Signed by" value={signed.signed_by} onChange={setSignedBox('signed_by')} maxLength={SIGNATURE_NAME_MAX} placeholder="For example Lin-Manuel Miranda" />
+              <TextBox
+                label="Authenticated by"
+                value={signed.authenticated_by}
+                onChange={setSignedBox('authenticated_by')}
+                maxLength={SIGNATURE_NAME_MAX}
+                placeholder="For example JSA. Leave blank if nobody did"
+              />
+              <TextBox
+                label="How many were signed"
+                value={signed.signed_count}
+                onChange={setSignedBox('signed_count')}
+                inputMode="numeric"
+                placeholder="Leave blank if not known"
+                hint="How many copies were signed in all, for example 250."
+              />
+            </>
+          ) : signature ? (
+            <p className="text-sm text-ink-3">Saving takes “{signatureLine(signature)}” off this copy.</p>
+          ) : null}
+        </fieldset>
       ) : null}
       {!many ? (
         <>
@@ -452,6 +526,7 @@ export function CopyGroup({ entry, views, figures }: { entry: Entry; views: Copy
       </div>
       <div className="mt-2.5 space-y-0.5 text-sm text-ink-2">
         <p>{conditionLine(first)}</p>
+        {first.signature ? <p>{signatureLine(first.signature)}</p> : null}
         {first.copy.condition_note ? <p>Note: {first.copy.condition_note}</p> : null}
         {first.copy.protector_note ? <p>Case: {first.copy.protector_note}</p> : null}
         {first.copy.check_note ? <p className="font-medium text-warn">To check: {first.copy.check_note}</p> : null}

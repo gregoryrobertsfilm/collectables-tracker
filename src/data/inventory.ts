@@ -1,8 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import type { Links } from '../lib/import/links'
 import type { Snapshot } from '../lib/inventory/stats'
+import { plainDate } from '../lib/ledger/ledger'
 import { DEFAULT_SETTINGS, type AppSettings, type Db, type ListingText, type PackagePreset } from './types'
 // Types only: nothing of the store is loaded here.
-import type { ListingTextPatch, ListingTextTarget } from './store'
+import type { FigurePatch, HuntFields, ListingTextPatch, ListingTextTarget, NewRelease, SignatureFields, StandaloneFigureFields } from './store'
 
 /**
  * Reading from and writing to the database. Screens never talk to Supabase directly;
@@ -36,6 +38,9 @@ export const LISTING_TEMPLATE_COLUMNS = 'id, brand_id, kind, ebay_title, ebay_de
 export const PACKAGE_PRESET_COLUMNS = 'id, name, weight_oz, length_in, width_in, height_in, sort_order'
 export const VARIANT_COLUMNS = 'id, name, sort_order'
 export const STORAGE_ALIAS_COLUMNS = 'id, storage_location_id, name'
+// The hunt list and signed copies (migration 0012).
+export const HUNT_COLUMNS = 'id, name, brand_id, figure_id, target_price_cents, max_price_cents, notes, found_on, created_at'
+export const COPY_SIGNATURE_COLUMNS = 'copy_id, signed_by, authenticated_by, signed_count'
 
 /** A weight or a size as a number. The database may hand a decimal over as text ("9.50"); null stays null (not set). */
 function numberOrNull(value: unknown): number | null {
@@ -76,6 +81,101 @@ export function listingTextPayload(target: ListingTextTarget, patch: ListingText
   return payload
 }
 
+// ---------------------------------------------------------------------------------------
+// What is checked and tidied before a figure, a signature or a hunt list item is saved.
+// Each throws a DataError in plain words; nothing is sent to the database when it does.
+// ---------------------------------------------------------------------------------------
+
+/** A name as it is stored: ends trimmed, runs of spaces made one. */
+const tidyName = (raw: string) => raw.trim().replace(/\s+/g, ' ')
+
+const STANDALONE_FIGURE_KEYS = ['label', 'box_number', 'pop_line', 'product_type', 'special_feature', 'stickers', 'sticker_info'] as const
+
+/**
+ * The fields only a figure on its own (a Pop) uses, tidied: ends trimmed, and nothing but
+ * spaces is "not written" (null), so a cleared label can never leave a figure with a blank
+ * name on screen. Only the fields given are looked at.
+ */
+export function standaloneFigureFields(input: Partial<StandaloneFigureFields>): Partial<StandaloneFigureFields> {
+  const out: Partial<StandaloneFigureFields> = {}
+  for (const key of STANDALONE_FIGURE_KEYS) {
+    const value = input[key]
+    if (value !== undefined) out[key] = value === null ? null : value.trim() || null
+  }
+  return out
+}
+
+/** A change to a figure as it is sent: only the fields given, a name or a variant never blank. */
+export function figureChange(patch: FigurePatch): FigurePatch {
+  const { name, variant, label, box_number, pop_line, product_type, special_feature, stickers, sticker_info, ...rest } = patch
+  const change: FigurePatch = { ...rest, ...standaloneFigureFields({ label, box_number, pop_line, product_type, special_feature, stickers, sticker_info }) }
+  if (name !== undefined) {
+    change.name = name.trim()
+    if (!change.name) throw new DataError('A figure needs a name.', null)
+  }
+  if (variant !== undefined) {
+    change.variant = variant.trim()
+    if (!change.variant) throw new DataError('A figure needs a variant, such as Hero, Chase or Standard.', null)
+  }
+  return change
+}
+
+/**
+ * The figures of a new release as they are saved (the release's id and each figure's ID are
+ * added by the store). A Hero and Chase release gives a name and a variant per figure, as
+ * before; a figure on its own (`standalone`) also carries its label, box number, Pop line
+ * and so on. A figure with no name or no variant is left out; a release must be left with
+ * at least one, and a figure on its own with exactly one.
+ */
+export function newFigureRows(input: Pick<NewRelease, 'standalone' | 'figures'>): Array<{ name: string; variant: string } & Partial<StandaloneFigureFields>> {
+  const figures = input.figures
+    .map(({ name, variant, ...more }) => ({ name: name.trim(), variant: variant.trim(), ...standaloneFigureFields(more) }))
+    .filter((figure) => figure.name && figure.variant)
+  if (figures.length === 0) throw new DataError(input.standalone ? 'The figure needs a name.' : 'Add at least one figure (a Hero or a Chase) to the release.', null)
+  // A figure on its own is exactly that: its release is only the container of the one figure.
+  if (input.standalone && figures.length > 1) throw new DataError('A figure on its own cannot hold a second figure. Add the other one as its own figure.', null)
+  // Rows saved together must name the same fields: one a figure leaves out is "not written" (null).
+  const extra = STANDALONE_FIGURE_KEYS.filter((key) => figures.some((figure) => key in figure))
+  return figures.map((figure) => ({ ...figure, ...Object.fromEntries(extra.map((key) => [key, figure[key] ?? null])) }))
+}
+
+/** What is recorded about a signed copy, checked and tidied. */
+export function signatureRow(fields: SignatureFields): SignatureFields {
+  const signedBy = tidyName(fields.signed_by)
+  if (!signedBy) throw new DataError('Type who signed it.', null)
+  const count = fields.signed_count
+  if (count !== null && (!Number.isInteger(count) || count < 1)) throw new DataError('How many were signed should be a whole number above 0, or left blank.', null)
+  return { signed_by: signedBy, authenticated_by: fields.authenticated_by === null ? null : tidyName(fields.authenticated_by) || null, signed_count: count }
+}
+
+/** A hunt list item as it is sent, checked and tidied. Only the fields given are looked at (and sent). */
+export function huntRow(input: Partial<HuntFields>): Partial<HuntFields> {
+  const out: Partial<HuntFields> = {}
+  if (input.name !== undefined) {
+    out.name = tidyName(input.name)
+    if (!out.name) throw new DataError('Type the name of the figure you are looking for.', null)
+  }
+  if (input.brand_id !== undefined) out.brand_id = input.brand_id || null
+  if (input.figure_id !== undefined) out.figure_id = input.figure_id || null
+  for (const [key, label] of [
+    ['target_price_cents', 'The target price'],
+    ['max_price_cents', 'The most you would pay'],
+  ] as const) {
+    const cents = input[key]
+    if (cents === undefined) continue
+    // A blank price is "not set" (null) and stays that way. An amount of 0 is allowed and is kept as 0.
+    if (cents !== null && (!Number.isInteger(cents) || cents < 0)) throw new DataError(`${label} must be an amount of zero or more, or left blank.`, null)
+    out[key] = cents
+  }
+  if (input.notes !== undefined) out.notes = input.notes?.trim() || null
+  if (input.found_on !== undefined) {
+    // null = still looking. Otherwise a real day, year 2000 or later (the database's rule too).
+    if (input.found_on !== null && plainDate(input.found_on) === null) throw new DataError('Check the date it was found.', null)
+    out.found_on = input.found_on
+  }
+  return out
+}
+
 /**
  * Sends a data-file sync to the database and gives back its counts.
  *
@@ -94,6 +194,66 @@ export async function sendSync(client: SupabaseClient, payload: unknown, reread:
     throw new DataError(friendlyDataError(result.error), result.error)
   }
   return (result.data ?? {}) as Record<string, number>
+}
+
+/** How many records a set of links names. None means the sync goes as a plain one. */
+export function countLinks(links: Partial<Links> | null | undefined): number {
+  return (links?.releases?.length ?? 0) + (links?.figures?.length ?? 0) + (links?.copies?.length ?? 0)
+}
+
+/** Said when links were chosen and the database function that applies them is not there yet. Never a silent plain sync: that would add the twins. */
+export const LINKING_NOT_READY = 'Linking needs a database update that has not been applied yet. Untick the links, or tell Claude.'
+
+/**
+ * Sends a data-file sync together with the records added by hand that are to take the file's
+ * IDs first (`sync_file_linked`: the IDs and the sync happen in one step, or neither does).
+ * With no links at all it is a plain `sendSync`, exactly as before.
+ *
+ *  - The function is not in the database yet (the app published before migration 0012): it
+ *    fails with LINKING_NOT_READY. It does NOT fall back to a plain sync, which would add
+ *    each linked record a second time.
+ *  - The database refuses on purpose: `reread` is run before the error is thrown, as
+ *    `sendSync` does, so the screen works everything out again from the latest data.
+ *  - It refuses because a record "is already linked to a data file": that is what a second
+ *    try says when the first one got through and only its answer was lost (the IDs and the
+ *    sync are one step, so both happened). After the re-read, `landed` is asked whether
+ *    every link is in place; if so the same sync is sent once more as a plain one, which
+ *    changes nothing it has already done and gives the counts back, instead of an error
+ *    for something that worked.
+ */
+export async function sendLinkedSync(
+  client: SupabaseClient,
+  links: Partial<Links> | null | undefined,
+  payload: unknown,
+  reread: () => Promise<unknown>,
+  landed: (links: Links) => boolean = () => false,
+): Promise<Record<string, number>> {
+  if (!links || countLinks(links) === 0) return sendSync(client, payload, reread)
+  const sent: Links = { releases: links.releases ?? [], figures: links.figures ?? [], copies: links.copies ?? [] }
+  const result = await client.rpc('sync_file_linked', { links: sent, payload })
+  if (result.error) {
+    if (result.error.code === 'PGRST202') throw new DataError(LINKING_NOT_READY, result.error)
+    if (result.error.code === 'P0001') {
+      const read = await reread().then(
+        () => true,
+        () => false,
+      )
+      if (read && /already linked to a data file/.test(result.error.message ?? '') && landed(sent)) return sendSync(client, payload, reread)
+    }
+    throw new DataError(friendlyDataError(result.error), result.error)
+  }
+  return (result.data ?? {}) as Record<string, number>
+}
+
+type Coded = { id: string; code: string | null }
+
+/** True when every record the links name carries the file's ID it was to take. */
+export function linksInPlace(db: { releases: Coded[]; figures: Coded[]; copies: Coded[] }, links: Links): boolean {
+  const inPlace = (rows: Coded[], list: Links['releases']) => {
+    const codeOf = new Map(rows.map((row) => [row.id.toLowerCase(), row.code]))
+    return list.every((link) => codeOf.get(link.id.toLowerCase()) === link.code)
+  }
+  return inPlace(db.releases, links.releases) && inPlace(db.figures, links.figures) && inPlace(db.copies, links.copies)
 }
 
 /**
@@ -197,6 +357,8 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     packagePresets,
     variants,
     storageAliases,
+    huntItems,
+    copySignatures,
   ] = await Promise.all([
     fetchAll<Db['brands'][number]>(client, 'brands', named, ['sort_order', 'id']),
     fetchAll<Db['storageLocations'][number]>(client, 'storage_locations', named, ['sort_order', 'id']),
@@ -254,6 +416,9 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     fetchAll<Db['packagePresets'][number]>(client, 'package_presets', PACKAGE_PRESET_COLUMNS, ['sort_order', 'id'], { optional: true }),
     fetchAll<Db['variants'][number]>(client, 'variants', VARIANT_COLUMNS, ['sort_order', 'id'], { optional: true }),
     fetchAll<Db['storageAliases'][number]>(client, 'storage_aliases', STORAGE_ALIAS_COLUMNS, ['id'], { optional: true }),
+    // Optional again: the tables of migration 0012.
+    fetchAll<Db['huntItems'][number]>(client, 'hunt_items', HUNT_COLUMNS, ['id'], { optional: true }),
+    fetchAll<Db['copySignatures'][number]>(client, 'copy_signatures', COPY_SIGNATURE_COLUMNS, ['copy_id'], { optional: true }),
   ])
   return {
     brands,
@@ -283,7 +448,20 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     packagePresets: packagePresets.map(packagePresetFromRow),
     variants,
     storageAliases,
+    huntItems: unlinkMissingFigures(huntItems, figures),
+    copySignatures,
   }
+}
+
+/**
+ * Hunt list items as memory holds them: an item that points at a figure which is not in
+ * memory (it was removed on the other device between the two reads) no longer points at
+ * it, exactly as the database leaves it when a figure is removed. Items that are fine are
+ * handed back as the same objects.
+ */
+export function unlinkMissingFigures(huntItems: Db['huntItems'], figures: Array<{ id: string }>): Db['huntItems'] {
+  const known = new Set(figures.map((figure) => figure.id))
+  return huntItems.map((item) => (item.figure_id !== null && !known.has(item.figure_id) ? { ...item, figure_id: null } : item))
 }
 
 /** The at-a-glance numbers work from a plain snapshot; this builds one from what is in memory. */

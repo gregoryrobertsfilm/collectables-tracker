@@ -300,6 +300,8 @@ export type ExportCounts = {
   purchases: number
   supplies: number
   pictures: number
+  /** Everything on the hunt list, found or not. */
+  hunt: number
 }
 
 /** How much there is to export, for the sentence on the Export screen. */
@@ -315,6 +317,7 @@ export function exportCounts(db: Db): ExportCounts {
     purchases: db.purchases.length,
     supplies: db.expenses.length,
     pictures: db.photos.length,
+    hunt: db.huntItems.length,
   }
 }
 
@@ -360,6 +363,7 @@ export function exportEverything(db: Db, catalogue: Catalogue, today: string): E
     listingTemplatesFile(look),
     packagePresetsFile(look),
     variantsFile(look),
+    huntListFile(look, catalogue),
   ]
   return [readMe(db, files, today), ...files]
 }
@@ -497,6 +501,8 @@ function copiesFile(look: Lookup, catalogue: Catalogue): ExportFile {
     const sale = saleById.get(row.sale_id)
     if (sale && sale.status !== 'refunded') soldIn.set(row.copy_id, sale)
   }
+  // Who signed a signed copy. A copy with no record here is simply not signed: three empty cells.
+  const signatureOf = new Map(db.copySignatures.map((signature) => [signature.copy_id, signature]))
   const listedText = { attached: 'yes (this exact copy)', assumed: 'yes', no: 'no', na: '' } as const
   return csvFile(
     'copies.csv',
@@ -517,6 +523,9 @@ function copiesFile(look: Lookup, catalogue: Catalogue): ExportFile {
       'Box condition',
       'Protector',
       'To check',
+      'Signed by',
+      'Authenticated by',
+      'Number signed',
       'Cost paid',
       'Purchase',
       'Bought on',
@@ -539,6 +548,7 @@ function copiesFile(look: Lookup, catalogue: Catalogue): ExportFile {
       const view = views.get(copy.id)
       const purchase = purchaseOf.get(copy.id)
       const sale = soldIn.get(copy.id)
+      const signature = signatureOf.get(copy.id)
       const owned = OWNED.has(copy.status)
       return [
         copy.code ?? '',
@@ -557,6 +567,9 @@ function copiesFile(look: Lookup, catalogue: Catalogue): ExportFile {
         copy.box_condition ?? '',
         copy.protector_note ?? '',
         copy.check_note ?? '',
+        signature?.signed_by ?? '',
+        signature?.authenticated_by ?? '',
+        signature?.signed_count ?? null,
         dollars(copy.cost_cents),
         purchase ? (purchase.code ?? purchase.id) : '',
         purchase?.bought_on ?? '',
@@ -1073,6 +1086,46 @@ function variantsFile(look: Lookup): ExportFile {
 }
 
 // ---------------------------------------------------------------------------------------
+// The hunt list
+// ---------------------------------------------------------------------------------------
+
+/**
+ * Every figure on the hunt list: the ones still wanted first, then the ones found, each in
+ * the order they were added. An item linked to a figure in the catalogue names it and says
+ * how many copies of it are owned today.
+ */
+function huntListFile(look: Lookup, catalogue: Catalogue): ExportFile {
+  const brands = new Map(look.db.brands.map((brand) => [brand.id, brand.name]))
+  const rows = [...look.db.huntItems].sort(
+    (a, b) => Number(a.found_on !== null) - Number(b.found_on !== null) || byDate(a.created_at, b.created_at) || byText(a.name, b.name) || byCode(a, b),
+  )
+  return csvFile(
+    'hunt-list.csv',
+    ['Name', 'Brand', 'Status', 'Target price', 'Most you would pay', 'Notes', 'Found on', 'Figure in the catalogue', 'Copies owned now', 'Added on', 'Figure code', 'Hunt id', 'Figure id', 'Brand id'],
+    rows.map((item) => {
+      const figure = look.figure(item.figure_id)
+      return [
+        item.name,
+        item.brand_id ? (brands.get(item.brand_id) ?? '') : '',
+        item.found_on === null ? 'Wanted' : 'Found',
+        dollars(item.target_price_cents),
+        dollars(item.max_price_cents),
+        item.notes ?? '',
+        item.found_on ?? '',
+        figure ? figureLabel(figure) : '',
+        // Only a linked figure can be counted; for a plain name the cell is empty, not 0.
+        figure ? (catalogue.byKey.get(figure.id)?.counts.owned ?? 0) : null,
+        dayOf(item.created_at),
+        figure?.code ?? '',
+        item.id,
+        item.figure_id ?? '',
+        item.brand_id ?? '',
+      ]
+    }),
+  )
+}
+
+// ---------------------------------------------------------------------------------------
 // The READ-ME
 // ---------------------------------------------------------------------------------------
 
@@ -1080,7 +1133,7 @@ function variantsFile(look: Lookup): ExportFile {
 const ABOUT: Record<string, [string, string]> = {
   'releases.csv': ['Every release (a Thrilljoy release with its Hero and Chase, or one Funko figure).', 'Name, brand, license, edition size, exclusive, barcode, link and notes.'],
   'figures.csv': ['Every figure, with how many copies you own in each group and how many are listed.', 'Also the estimated value, target and floor prices, tags and how many pictures it has.'],
-  'copies.csv': ['Every single copy, sold ones included: owner, where it is stored, condition, cost.', 'Also the purchase it came with, whether a live listing covers it, and the sale it went in. Which site a listing is on is in listings.csv; a copy names its site only when that exact copy was attached to the listing.'],
+  'copies.csv': ['Every single copy, sold ones included: owner, where it is stored, condition, cost.', 'Also the purchase it came with, whether a live listing covers it, and the sale it went in. Which site a listing is on is in listings.csv; a copy names its site only when that exact copy was attached to the listing. A signed copy says who signed it, who authenticated it and how many were signed; those three cells are empty for a copy that is not signed.'],
   'listings.csv': ['Every listing on every site: drafts, live, ended and sold.', 'What it offers, quantity, price, floor price, item number, link, dates and notes.'],
   'sales.csv': ['Every sale, one row per sale: the amounts, the net, the buyer and the order number.', 'A refunded sale is listed and marked; it counts for nothing in any total.'],
   'sale-copies.csv': ['Every sale again, one row per sold copy, with that copy\'s share of the price and of the net.', 'Add up the shares, not the "(whole sale)" columns. Profit only where a cost was entered.'],
@@ -1098,6 +1151,7 @@ const ABOUT: Record<string, [string, string]> = {
   'listing-templates.csv': ['The starting text for every figure, or every set, of a brand.', 'Words in curly brackets such as {name} are filled in by the app for each figure.'],
   'package-presets.csv': ['Your usual packages: weight in ounces, and length, width and height in inches.', 'With how many saved listing texts use each.'],
   'variants.csv': ['The variant names offered when you add a figure.', 'A figure keeps its own variant, which is in figures.csv; this is only the list of choices.'],
+  'hunt-list.csv': ['The figures you are looking for, and the ones you have found: the price you hope to pay and the most you would pay.', 'An empty price means "not set". It never means zero. "Found on" is empty while you are still looking.'],
 }
 
 function readMe(db: Db, files: ExportFile[], today: string): ExportFile {

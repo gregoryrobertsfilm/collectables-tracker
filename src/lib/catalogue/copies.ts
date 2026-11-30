@@ -1,6 +1,7 @@
 import type { Actions } from '../../data/store'
 import type { StorageChoice } from '../../components/forms'
 import type { CopyView } from './build'
+import { signatureKey } from '../copies/signature'
 
 /** Creates the new storage location if one was typed, and returns the id to store on the copy. */
 export async function resolveStorage(choice: StorageChoice, actions: Actions): Promise<string | null> {
@@ -9,10 +10,14 @@ export async function resolveStorage(choice: StorageChoice, actions: Actions): P
   return (await actions.addStorageLocation(choice.newName)).id
 }
 
-/** A key that is the same for copies with nothing to tell them apart. */
+/**
+ * A key that is the same for copies with nothing to tell them apart. The signature is part
+ * of it: a signed copy never groups with an unsigned one, and two signed copies group only
+ * when who signed, who authenticated and how many were signed are all the same.
+ */
 function sameness(view: CopyView): string {
   const c = view.copy
-  return JSON.stringify([c.bucket, c.storage_location_id, c.boxed, c.has_sleeve, c.has_coa, c.in_protector, c.flaw, c.condition_note, c.cost_cents, c.status, c.box_condition, c.protector_note, c.check_note, view.tags, view.attachedTo.map((l) => l.listing.id)])
+  return JSON.stringify([c.bucket, c.storage_location_id, c.boxed, c.has_sleeve, c.has_coa, c.in_protector, c.flaw, c.condition_note, c.cost_cents, c.status, c.box_condition, c.protector_note, c.check_note, view.tags, view.attachedTo.map((l) => l.listing.id), signatureKey(view.signature)])
 }
 
 /** Groups identical copies together, keeping the original order. */

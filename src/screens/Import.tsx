@@ -1,8 +1,10 @@
 import { useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { Button, Card, Notice, PageHeader } from '../components/ui'
 import { useData } from '../data/store'
+import type { Db } from '../data/types'
 import { todayIso } from '../lib/form-values'
 import { compareWithApp, readFileChecks, type FileCheck } from '../lib/import/file-checks'
+import { applyLinks, linksFor, suggestLinks, type LinkSuggestion } from '../lib/import/links'
 import type { ImportData, ImportProblem } from '../lib/import/model'
 import { parseWorkbook } from '../lib/import/parse'
 import { readSpreadsheetFile, ReaderUnavailableError, ReadTimeoutError } from '../lib/import/read-xlsx'
@@ -13,6 +15,135 @@ type Loaded = { fileName: string; data: ImportData; notes: string[]; checks: Fil
 
 /** The two data files in the project folder. Offered only when the app runs on this Mac (never in the published app). */
 const LOCAL_FILES = ['Thrilljoy Starting Data for Claude Code - Greg.xlsx', 'Funko Starting Data for Claude Code - Greg.xlsx']
+
+/** One suggestion's name on this screen: which file figure goes with which figure added by hand. */
+// oxlint-disable-next-line react/only-export-components -- part of the screen's working-out, exported with it so it can be tested
+export const linkKey = (suggestion: LinkSuggestion) => `${suggestion.fileFigureCode}\n${suggestion.appFigureId}`
+
+/**
+ * Everything the screen shows for a chosen file, worked out in one go: what looks the same
+ * as something added by hand (`found`), the IDs to change for the suggestions still ticked
+ * (`links`), the app's data as it will be once those are changed (`linkedDb`), and the
+ * sync worked out against THAT (`plan`), so the numbers on screen are the numbers the sync
+ * will give. With nothing ticked (or nothing suggested) this is the plain sync.
+ */
+// oxlint-disable-next-line react/only-export-components -- the screen's own working-out, exported so it can be tested
+export function linkedSync(data: ImportData, db: Db, unticked: ReadonlySet<string>, today: string) {
+  const found = suggestLinks(data, db)
+  const links = linksFor(found.suggestions.filter((suggestion) => !unticked.has(linkKey(suggestion))))
+  const linkedDb = applyLinks(db, links)
+  return { found, links, linkedDb, plan: buildSync(data, linkedDb, today) }
+}
+
+/** "2026-11-28T15:04:05Z" -> "28 Nov 2026", in this device's own time. null when it is not a date. */
+function dayOf(timestamp: string): string | null {
+  const when = new Date(timestamp)
+  return Number.isNaN(when.getTime()) ? null : when.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+}
+
+const copiesText = (count: number) => `${count} ${count === 1 ? 'copy' : 'copies'}`
+
+/** What a sync will do with one suggestion, in plain words: ticked (linked) or not. */
+function linkOutcome(suggestion: LinkSuggestion, ticked: boolean): string {
+  if (!ticked) return `Not linked. The sync adds the file’s ${suggestion.fileLabel} as a second figure, and the one you added by hand stays as it is.`
+  const matched = suggestion.copies.length
+  const parts: string[] = []
+  if (matched > 0) parts.push(`${copiesText(matched)} you added by hand ${matched === 1 ? 'is' : 'are'} matched to the file`)
+  if (suggestion.fileCopiesToAdd > 0) parts.push(`${matched > 0 ? `${suggestion.fileCopiesToAdd} more ${suggestion.fileCopiesToAdd === 1 ? 'copy' : 'copies'}` : copiesText(suggestion.fileCopiesToAdd)} in the file will be added`)
+  if (suggestion.appCopiesLeft > 0) {
+    const one = suggestion.appCopiesLeft === 1
+    parts.push(`${copiesText(suggestion.appCopiesLeft)} you added by hand ${one ? 'is' : 'are'} not in the file and ${one ? 'stays as it is' : 'stay as they are'}`)
+  }
+  const first = 'It takes the file’s ID, so it is updated instead of added twice.'
+  if (parts.length === 0) return first
+  const rest = parts.join('; ')
+  return `${first} ${rest[0].toUpperCase()}${rest.slice(1)}.`
+}
+
+/**
+ * "Looks the same as something you added by hand": one row per figure in the file that
+ * matches a figure added in the app, ticked to start. A ticked row is linked by the sync
+ * (the hand-made record takes the file's ID); an unticked one is added as a second figure.
+ * Under it, the file figures that could not be matched to just one, which are not linked.
+ */
+export function LinksCard({
+  suggestions,
+  ambiguous,
+  contested,
+  unticked,
+  addedOn,
+  disabled,
+  onToggle,
+}: {
+  suggestions: LinkSuggestion[]
+  /** File figures that more than one hand-made figure looks like. */
+  ambiguous: string[]
+  /** File figures that look like a hand-made figure another file figure looks like just as much. */
+  contested: string[]
+  /** The rows he has unticked (by `linkKey`). */
+  unticked: ReadonlySet<string>
+  /** When the first copy of each hand-made figure was added (by figure id), as the database recorded it. */
+  addedOn: ReadonlyMap<string, string>
+  disabled: boolean
+  onToggle: (key: string) => void
+}) {
+  if (suggestions.length === 0 && ambiguous.length === 0 && contested.length === 0) return null
+  const ticked = suggestions.filter((suggestion) => !unticked.has(linkKey(suggestion))).length
+  return (
+    <>
+      {suggestions.length > 0 ? (
+        <Card className="space-y-2">
+          <h2 className="text-headline">Looks the same as something you added by hand</h2>
+          <p className="text-sm text-ink-2">
+            A sync matches by ID, and what you add in the app has an ID of its own, so the file would add {suggestions.length === 1 ? 'this figure' : 'these figures'} a second time. Leave a
+            row ticked if it is the same figure. Untick it if they really are two different ones.
+          </p>
+          <ul className="space-y-2">
+            {suggestions.map((suggestion) => {
+              const key = linkKey(suggestion)
+              const on = !unticked.has(key)
+              const date = addedOn.has(suggestion.appFigureId) ? dayOf(addedOn.get(suggestion.appFigureId) as string) : null
+              return (
+                <li key={key}>
+                  <label className="flex min-h-11 items-start gap-3 rounded-xl bg-surface-2 p-3">
+                    <input type="checkbox" className="mt-0.5 size-5 shrink-0 accent-[var(--color-accent)]" checked={on} disabled={disabled} onChange={() => onToggle(key)} />
+                    <span className="min-w-0">
+                      <span className="block break-words font-medium">
+                        {suggestion.fileLabel} (in the file) is the same as {suggestion.appLabel} that you added {date ? `on ${date}` : 'by hand'}
+                      </span>
+                      <span className="mt-0.5 block text-sm text-ink-2">{linkOutcome(suggestion, on)}</span>
+                    </span>
+                  </label>
+                </li>
+              )
+            })}
+          </ul>
+          <p className="text-sm text-ink-2">
+            {ticked === 0
+              ? 'Nothing is ticked, so nothing will be linked.'
+              : `${ticked} of ${suggestions.length} ticked. The numbers below already count ${ticked === 1 ? 'it' : 'them'} as already here.`}
+          </p>
+        </Card>
+      ) : null}
+      {ambiguous.length + contested.length > 0 ? (
+        <Card className="space-y-2">
+          <h2 className="text-headline">Not linked, because it is not clear which is which</h2>
+          <ul className="list-disc space-y-1 pl-5 text-sm text-ink-2">
+            {ambiguous.map((label) => (
+              <li key={`a:${label}`}>The file has {label}; you added more than one figure that looks like it, so nothing was linked. Sync adds it as a new figure.</li>
+            ))}
+            {contested.map((label) => (
+              <li key={`c:${label}`}>
+                The file has {label}; another figure in the file looks just as much like the one you added by hand, so nothing was linked. Sync adds it as a new figure.
+              </li>
+            ))}
+          </ul>
+          <p className="text-sm text-ink-2">If one of these is a figure you added by hand, tell Claude before syncing, or the app will hold it twice.</p>
+        </Card>
+      ) : null}
+    </>
+  )
+}
 
 /**
  * Sync from a data file (brief, sections 4 and 10).
@@ -31,9 +162,30 @@ export function Import() {
   // Why a sync was not saved. Shown right above the Sync button, so it is in view where he tapped.
   const [syncError, setSyncError] = useState<string | null>(null)
   const [done, setDone] = useState<Record<string, number> | null>(null)
+  // The suggested links he has unticked. Everything else that is suggested is linked by the sync.
+  const [unticked, setUnticked] = useState<ReadonlySet<string>>(() => new Set())
+  // How many figures added by hand the sync that just ran linked to the file.
+  const [linkedCount, setLinkedCount] = useState(0)
 
-  const plan = useMemo(() => (file && status === 'ready' ? buildSync(file.data, db, todayIso()) : null), [file, db, status])
-  const results = useMemo(() => (file && status === 'ready' ? compareWithApp(file.checks, db, file.data) : []), [file, db, status])
+  // Worked out afresh whenever the data is read again or a tick changes, so a suggestion that no longer applies
+  // (linked already, or changed on his other device) drops out, and every number below is the number the sync will give.
+  const worked = useMemo(() => (file && status === 'ready' ? linkedSync(file.data, db, unticked, todayIso()) : null), [file, db, status, unticked])
+  const found = worked?.found ?? null
+  const links = worked?.links ?? null
+  const plan = worked?.plan ?? null
+  const results = useMemo(() => (file && worked ? compareWithApp(file.checks, worked.linkedDb, file.data) : []), [file, worked])
+  // When the first copy of each suggested figure was added, to help him recognise it ("that you added on 28 Nov 2026").
+  const addedOn = useMemo(() => {
+    const first = new Map<string, string>()
+    if (!found || found.suggestions.length === 0) return first
+    const wanted = new Set(found.suggestions.map((suggestion) => suggestion.appFigureId))
+    for (const copy of db.copies) {
+      if (copy.figure_id === null || !wanted.has(copy.figure_id) || !copy.created_at) continue
+      const earliest = first.get(copy.figure_id)
+      if (earliest === undefined || copy.created_at < earliest) first.set(copy.figure_id, copy.created_at)
+    }
+    return first
+  }, [found, db.copies])
   const wrong = results.filter((row) => !row.ok)
 
   async function open(picked: File) {
@@ -43,6 +195,8 @@ export function Import() {
     setProblems(null)
     setFile(null)
     setDone(null)
+    setUnticked(new Set())
+    setLinkedCount(0)
     try {
       const sheets = await readSpreadsheetFile(picked)
       const result = parseWorkbook(sheets, { fileName: picked.name })
@@ -59,6 +213,18 @@ export function Import() {
     } finally {
       setBusy(null)
     }
+  }
+
+  // True when at least one suggested link is ticked: the sync then links as well as syncs.
+  const linking = links !== null && links.releases.length + links.figures.length + links.copies.length > 0
+
+  function toggleLink(key: string) {
+    setSyncError(null)
+    setUnticked((current) => {
+      const next = new Set(current)
+      if (!next.delete(key)) next.add(key)
+      return next
+    })
   }
 
   function chooseFile(event: ChangeEvent<HTMLInputElement>) {
@@ -84,11 +250,16 @@ export function Import() {
     setBusy('sync')
     setError(null)
     setSyncError(null)
+    // The links go with the payload in one step: both are saved, or neither. With nothing ticked this is the plain sync.
+    const sending = linking ? links : null
     try {
-      setDone(await actions.syncFromFile(plan.payload))
+      const counts = sending ? await actions.syncFromFile(plan.payload, sending) : await actions.syncFromFile(plan.payload)
+      setLinkedCount(sending ? sending.figures.length : 0)
+      setDone(counts)
     } catch (problem) {
-      // (When the database stopped the sync because a storage place was renamed on his other device, the data has
-      // been read again by now: the list above is worked out afresh and the next tap sends the right thing.)
+      // (When the database stopped the sync because a storage place was renamed on his other device, or because
+      // something chosen to be linked had changed, the data has been read again by now: the lists above are worked
+      // out afresh and the next tap sends the right thing.)
       setSyncError(problem instanceof Error ? problem.message : 'The sync could not be saved. Nothing was changed.')
     } finally {
       setBusy(null)
@@ -139,6 +310,17 @@ export function Import() {
 
       {file && plan ? (
         <>
+          {!done && found ? (
+            <LinksCard
+              suggestions={found.suggestions}
+              ambiguous={found.ambiguous}
+              contested={found.contested}
+              unticked={unticked}
+              addedOn={addedOn}
+              disabled={busy !== null}
+              onToggle={toggleLink}
+            />
+          ) : null}
           <Card className="space-y-2">
             <h2 className="text-headline">{done ? 'Synced' : 'What this file changes'}</h2>
             <p className="text-sm text-ink-2">{file.fileName}</p>
@@ -147,6 +329,9 @@ export function Import() {
                 Done. {done.copies_added ?? 0} copies added, {done.copies_updated ?? 0} brought up to date, {done.copies_retired ?? 0} taken out of stock.{' '}
                 {done.listings_added ?? 0} listings added, {done.listings_updated ?? 0} brought up to date, {done.listings_ended ?? 0} ended
                 {done.listings_left_as_edited ? `, ${done.listings_left_as_edited} left as you changed ${done.listings_left_as_edited === 1 ? 'it' : 'them'} in the app` : ''}.
+                {linkedCount > 0
+                  ? ` ${linkedCount} ${linkedCount === 1 ? 'figure you added by hand was' : 'figures you added by hand were'} linked to the file instead of being added twice.`
+                  : ''}
               </Notice>
             ) : (
               <ul className="space-y-1 text-sm">
@@ -228,7 +413,7 @@ export function Import() {
             {!done && syncError ? <Notice tone="bad">{syncError}</Notice> : null}
             {done ? null : (
               <Button busy={busy === 'sync'} disabled={busy !== null} onClick={sync} className="w-full">
-                {plan.summary.nothingNew ? 'Sync anyway (bring details up to date)' : 'Sync now'}
+                {plan.summary.nothingNew && !linking ? 'Sync anyway (bring details up to date)' : 'Sync now'}
               </Button>
             )}
           </Card>

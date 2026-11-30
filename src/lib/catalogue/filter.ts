@@ -12,6 +12,9 @@ import { searchScore } from './search'
  * Some groups describe a physical copy (owner, storage, condition, listed or not, and a
  * tag put on one copy). Those are checked against the SAME copy: "For sale + Bag 02" means a for-sale copy that is in Bag 02,
  * not a figure with one for-sale copy somewhere and another copy in Bag 02.
+ *
+ * "Signed" is one of the automatic condition values (`f=cond:signed`): a copy carries it
+ * when it has a signature recorded, so it too is checked against the same copy.
  */
 
 export const GROUPS = ['bucket', 'variant', 'license', 'brand', 'exclusive', 'storage', 'listed', 'platform', 'cond', 'photo', 'tag'] as const
@@ -67,6 +70,7 @@ export const FIXED_VALUES: Partial<Record<Group, Array<[string, string]>>> = {
     ['sealed', 'Sealed blind box'],
     ['incoming', 'On its way'],
     ['no_cost', 'Cost unknown'],
+    ['signed', 'Signed'],
   ],
   storage: [['none', 'No storage set']],
   photo: [
@@ -177,7 +181,8 @@ function copyMatches(entry: Entry, view: CopyView, filter: Filter): boolean {
       (value === 'loose' && view.copy.boxed === false) ||
       (value === 'sealed' && entry.kind === 'sealed') ||
       (value === 'incoming' && view.copy.status === 'incoming') ||
-      (value === 'no_cost' && view.copy.cost_cents === null)
+      (value === 'no_cost' && view.copy.cost_cents === null) ||
+      (value === 'signed' && view.signature !== null)
     if (!cond.some(has)) return false
   }
   return true

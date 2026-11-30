@@ -1,24 +1,39 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { describe, expect, it } from 'vitest'
+import { buildStandalone, emptyStandaloneForm } from '../lib/figures/standalone'
 import {
+  COPY_SIGNATURE_COLUMNS,
+  countLinks,
   DataError,
   earlierNameOf,
   earlierNameTaken,
+  figureChange,
   forgetStorageAlias,
   friendlyDataError,
+  HUNT_COLUMNS,
+  huntRow,
   isNamed,
+  LINKING_NOT_READY,
+  linksInPlace,
   LISTING_TEMPLATE_COLUMNS,
   LISTING_TEXT_COLUMNS,
   LISTING_TEXT_PRICE_COLUMNS,
   listingTextFromRow,
   loadAll,
+  newFigureRows,
   PACKAGE_PRESET_COLUMNS,
   packagePresetFromRow,
+  sendLinkedSync,
   sendSync,
+  signatureRow,
+  standaloneFigureFields,
   STORAGE_ALIAS_COLUMNS,
+  unlinkMissingFigures,
   VARIANT_COLUMNS,
 } from './inventory'
-import type { ListingText, PackagePreset } from './types'
+// Types only: nothing of the store is loaded here.
+import type { NewRelease } from './store'
+import type { HuntItem, ListingText, PackagePreset } from './types'
 
 describe('friendlyDataError: database errors in plain language', () => {
   it('explains a repeat import', () => {
@@ -155,6 +170,221 @@ describe('loadAll: saved listing text, templates, package presets, variants and 
   })
 })
 
+// ---------------------------------------------------------------------------------------
+// Loading: the tables of migration 0012 (the hunt list, signed copies)
+// ---------------------------------------------------------------------------------------
+
+describe('loadAll: the hunt list and signed copies', () => {
+  const hunt = (id: string, more: Partial<HuntItem> = {}): HuntItem => ({
+    id,
+    name: 'Lin-Manuel Miranda as Hamilton',
+    brand_id: null,
+    figure_id: null,
+    target_price_cents: null,
+    max_price_cents: null,
+    notes: null,
+    found_on: null,
+    created_at: '2026-11-30T12:00:00Z',
+    ...more,
+  })
+
+  it('reads both tables with their own columns, in a fixed order', async () => {
+    const { client, asked } = fakeClient({})
+    await loadAll(client)
+    const read = (table: string) => asked.find((item) => item.table === table)
+    expect(read('hunt_items')).toMatchObject({ columns: HUNT_COLUMNS, order: ['id'] })
+    expect(read('copy_signatures')).toMatchObject({ columns: COPY_SIGNATURE_COLUMNS, order: ['copy_id'] })
+  })
+
+  it('names exactly the columns the app holds', () => {
+    expect(HUNT_COLUMNS).toBe('id, name, brand_id, figure_id, target_price_cents, max_price_cents, notes, found_on, created_at')
+    expect(COPY_SIGNATURE_COLUMNS).toBe('copy_id, signed_by, authenticated_by, signed_count')
+  })
+
+  it('puts the rows in memory as they are: a blank price stays blank, never 0', async () => {
+    const wanted = hunt('h-1', { brand_id: 'b-1', figure_id: 'f-1', target_price_cents: 2000, notes: 'Any condition' })
+    const signature = { copy_id: 'c-1', signed_by: 'David Howard Thornton', authenticated_by: 'JSA', signed_count: 70 }
+    const { client } = fakeClient({ figures: { data: [{ id: 'f-1' }] }, hunt_items: { data: [wanted] }, copy_signatures: { data: [signature, { ...signature, copy_id: 'c-2', authenticated_by: null, signed_count: null }] } })
+    const db = await loadAll(client)
+    expect(db.huntItems).toEqual([wanted])
+    expect(db.huntItems[0].max_price_cents).toBeNull()
+    expect(db.copySignatures).toEqual([signature, { copy_id: 'c-2', signed_by: 'David Howard Thornton', authenticated_by: null, signed_count: null }])
+  })
+
+  it('still opens when the app is published a moment before those tables exist', async () => {
+    for (const missing of [
+      { code: 'PGRST205', message: "Could not find the table 'public.hunt_items' in the schema cache" },
+      { code: '42P01', message: 'relation "public.copy_signatures" does not exist' },
+    ]) {
+      const { client } = fakeClient({ hunt_items: { error: missing }, copy_signatures: { error: missing } })
+      const db = await loadAll(client)
+      expect([db.huntItems, db.copySignatures]).toEqual([[], []])
+    }
+  })
+
+  it('does not hide any other problem reading them', async () => {
+    for (const table of ['hunt_items', 'copy_signatures']) {
+      const { client } = fakeClient({ [table]: { error: { code: '42501', message: `permission denied for table ${table}` } } })
+      await expect(loadAll(client)).rejects.toBeInstanceOf(DataError)
+    }
+  })
+
+  it('an item whose figure is not in memory no longer points at it (the database does the same when a figure is removed)', async () => {
+    const kept = hunt('h-1', { figure_id: 'f-1' })
+    const dangling = hunt('h-2', { figure_id: 'f-gone', name: 'Batman', target_price_cents: 1500 })
+    const plain = hunt('h-3')
+    const { client } = fakeClient({ figures: { data: [{ id: 'f-1' }] }, hunt_items: { data: [kept, dangling, plain] } })
+    const db = await loadAll(client)
+    expect(db.huntItems).toEqual([kept, { ...dangling, figure_id: null }, plain])
+    // Nothing else about the item changes, and items that are fine are not copied.
+    const out = unlinkMissingFigures([kept, dangling, plain], [{ id: 'f-1' }])
+    expect(out[0]).toBe(kept)
+    expect(out[2]).toBe(plain)
+    expect(dangling.figure_id).toBe('f-gone')
+    expect(unlinkMissingFigures([], [])).toEqual([])
+  })
+})
+
+// ---------------------------------------------------------------------------------------
+// What is checked and tidied before a figure, a signature or a hunt list item is saved
+// ---------------------------------------------------------------------------------------
+
+/** The plain-language message a save is refused with. */
+function refusal(run: () => unknown): string {
+  try {
+    run()
+  } catch (problem) {
+    expect(problem).toBeInstanceOf(DataError)
+    return (problem as DataError).message
+  }
+  throw new Error('it was not refused')
+}
+
+describe('changing a figure: only what is given, a name or a variant never blank', () => {
+  it('sends only the fields given, tidied', () => {
+    expect(figureChange({ notes: 'Mine' })).toEqual({ notes: 'Mine' })
+    expect(figureChange({ name: '  Sirius Black ', variant: ' Chase ' })).toEqual({ name: 'Sirius Black', variant: 'Chase' })
+    expect(figureChange({ est_value_cents: null, target_price_cents: 0 })).toEqual({ est_value_cents: null, target_price_cents: 0 })
+    expect(figureChange({})).toEqual({})
+  })
+
+  it('refuses a blank name and a blank variant, in plain words', () => {
+    expect(refusal(() => figureChange({ name: '   ' }))).toBe('A figure needs a name.')
+    expect(refusal(() => figureChange({ name: '' }))).toBe('A figure needs a name.')
+    expect(refusal(() => figureChange({ variant: ' ' }))).toBe('A figure needs a variant, such as Hero, Chase or Standard.')
+  })
+
+  it('a cleared label, box number or sticker field is "not written", never an empty text', () => {
+    expect(figureChange({ label: '  ', box_number: '', pop_line: ' Pop! Broadway ', stickers: null })).toEqual({ label: null, box_number: null, pop_line: 'Pop! Broadway', stickers: null })
+    expect(standaloneFigureFields({ sticker_info: ' Stated in recording\n' })).toEqual({ sticker_info: 'Stated in recording' })
+    // A field that was not given is not sent at all.
+    expect(Object.keys(figureChange({ label: 'Aaron Burr #02' }))).toEqual(['label'])
+  })
+})
+
+describe('the figures of a new release, as they are saved', () => {
+  it('a Hero and Chase release: a name and a variant per figure, nothing more (as before)', () => {
+    expect(
+      newFigureRows({
+        figures: [
+          { name: ' Draco Malfoy ', variant: 'Hero' },
+          { name: 'Draco Malfoy', variant: ' Chase ' },
+        ],
+      }),
+    ).toEqual([
+      { name: 'Draco Malfoy', variant: 'Hero' },
+      { name: 'Draco Malfoy', variant: 'Chase' },
+    ])
+    // A figure left without a name is simply not made.
+    expect(newFigureRows({ figures: [{ name: 'Wakko', variant: 'Hero' }, { name: '  ', variant: 'Chase' }] })).toEqual([{ name: 'Wakko', variant: 'Hero' }])
+    expect(refusal(() => newFigureRows({ figures: [{ name: '', variant: 'Hero' }, { name: '', variant: 'Chase' }] }))).toBe('Add at least one figure (a Hero or a Chase) to the release.')
+    expect(refusal(() => newFigureRows({ standalone: false, figures: [] }))).toBe('Add at least one figure (a Hero or a Chase) to the release.')
+  })
+
+  it('a figure on its own: the one figure with its label, box number and the rest, a blank one as null', () => {
+    const pop = { name: ' Aaron Burr', variant: 'Standard', label: 'Aaron Burr #02', box_number: '02', pop_line: 'Pop! Broadway', product_type: null, special_feature: '  ', stickers: null, sticker_info: 'Greg said no stickers' }
+    expect(newFigureRows({ standalone: true, figures: [pop] })).toEqual([
+      { name: 'Aaron Burr', variant: 'Standard', label: 'Aaron Burr #02', box_number: '02', pop_line: 'Pop! Broadway', product_type: null, special_feature: null, stickers: null, sticker_info: 'Greg said no stickers' },
+    ])
+    expect(refusal(() => newFigureRows({ standalone: true, figures: [{ ...pop, name: ' ' }] }))).toBe('The figure needs a name.')
+    expect(refusal(() => newFigureRows({ standalone: true, figures: [pop, { name: 'Alexander Hamilton', variant: 'Standard' }] }))).toBe('A figure on its own cannot hold a second figure. Add the other one as its own figure.')
+  })
+
+  it('takes what the "figure on its own" form builds, as it is', () => {
+    const built = buildStandalone({ ...emptyStandaloneForm('b-fk'), name: ' Sirius Black ', box_number: '#222', pop_line: 'Pop! Harry Potter', chase: true, edition_size: '5,000' })
+    if (!built.ok) throw new Error(built.message)
+    // The form's result is exactly what the store's addRelease accepts.
+    const input: NewRelease = built.input
+    expect(input).toMatchObject({ brand_id: 'b-fk', name: 'Sirius Black #222', box_number: '222', edition_size: 5000, standalone: true })
+    expect(newFigureRows(input)).toEqual([
+      { name: 'Sirius Black', variant: 'Chase', label: 'Sirius Black #222', box_number: '222', pop_line: 'Pop! Harry Potter', product_type: null, special_feature: null, stickers: null, sticker_info: null },
+    ])
+  })
+
+  it('rows saved together always name the same fields', () => {
+    const rows = newFigureRows({
+      figures: [
+        { name: 'Bloo', variant: 'Hero', box_number: '7' },
+        { name: 'Bloo', variant: 'Chase', label: 'Bloo (glow)' },
+      ],
+    })
+    expect(rows).toEqual([
+      { name: 'Bloo', variant: 'Hero', label: null, box_number: '7' },
+      { name: 'Bloo', variant: 'Chase', label: 'Bloo (glow)', box_number: null },
+    ])
+    expect(Object.keys(rows[0]).sort()).toEqual(Object.keys(rows[1]).sort())
+  })
+})
+
+describe('a signed copy, as it is saved', () => {
+  it('tidies the names and keeps a blank as "not recorded", never 0', () => {
+    expect(signatureRow({ signed_by: '  Lin-Manuel   Miranda ', authenticated_by: ' JSA ', signed_count: 250 })).toEqual({ signed_by: 'Lin-Manuel Miranda', authenticated_by: 'JSA', signed_count: 250 })
+    expect(signatureRow({ signed_by: 'Gary Oldman', authenticated_by: '  ', signed_count: null })).toEqual({ signed_by: 'Gary Oldman', authenticated_by: null, signed_count: null })
+    expect(signatureRow({ signed_by: 'Gary Oldman', authenticated_by: null, signed_count: 1 })).toEqual({ signed_by: 'Gary Oldman', authenticated_by: null, signed_count: 1 })
+  })
+
+  it('needs who signed it, and a whole number above 0 for how many were signed', () => {
+    expect(refusal(() => signatureRow({ signed_by: '  ', authenticated_by: 'JSA', signed_count: null }))).toBe('Type who signed it.')
+    for (const count of [0, -1, 2.5, Number.NaN]) {
+      expect(refusal(() => signatureRow({ signed_by: 'Gary Oldman', authenticated_by: null, signed_count: count }))).toBe('How many were signed should be a whole number above 0, or left blank.')
+    }
+  })
+})
+
+describe('a hunt list item, as it is saved', () => {
+  it('sends only the fields given: "Got it" sends the day and nothing else', () => {
+    expect(huntRow({ found_on: '2026-11-30' })).toEqual({ found_on: '2026-11-30' })
+    // Put back on the list.
+    expect(huntRow({ found_on: null })).toEqual({ found_on: null })
+    expect(huntRow({})).toEqual({})
+  })
+
+  it('tidies the name and the notes, and keeps a blank price blank (0 stays 0)', () => {
+    expect(huntRow({ name: '  Sirius   Black #222 ', brand_id: '', figure_id: null, target_price_cents: null, max_price_cents: 0, notes: '  ', found_on: null })).toEqual({
+      name: 'Sirius Black #222',
+      brand_id: null,
+      figure_id: null,
+      target_price_cents: null,
+      max_price_cents: 0,
+      notes: null,
+      found_on: null,
+    })
+    expect(huntRow({ notes: ' Any condition\nboxed ', target_price_cents: 2000, brand_id: 'b-1', figure_id: 'f-1' })).toEqual({ notes: 'Any condition\nboxed', target_price_cents: 2000, brand_id: 'b-1', figure_id: 'f-1' })
+    // A maximum below the target is his call: it is saved as typed.
+    expect(huntRow({ target_price_cents: 3500, max_price_cents: 2000 })).toEqual({ target_price_cents: 3500, max_price_cents: 2000 })
+  })
+
+  it('refuses a blank name, a price that is not an amount, and a day that is not a real date', () => {
+    expect(refusal(() => huntRow({ name: '   ' }))).toBe('Type the name of the figure you are looking for.')
+    expect(refusal(() => huntRow({ target_price_cents: -1 }))).toBe('The target price must be an amount of zero or more, or left blank.')
+    expect(refusal(() => huntRow({ max_price_cents: 19.99 }))).toBe('The most you would pay must be an amount of zero or more, or left blank.')
+    // A two-digit year typed on a computer becomes the year 0026; the database refuses it too.
+    for (const day of ['0026-11-30', '11/30/2026', '', '20261-01-01']) {
+      expect(refusal(() => huntRow({ found_on: day }))).toBe('Check the date it was found.')
+    }
+  })
+})
+
 describe('weights and sizes read from the database', () => {
   const text: ListingText = { id: 'tx-1', figure_id: 'f-1', release_id: null, ebay_title: null, ebay_description: null, vinted_title: null, vinted_description: null, package_preset_id: null, weight_oz: null, length_in: null, width_in: null, height_in: null }
 
@@ -254,6 +484,146 @@ describe('sendSync: a data-file sync goes through the check for a renamed storag
   it('gives empty counts, not nothing, when the database sends none', async () => {
     const { client } = fakeFunctions({ sync_file: {} })
     expect(await sendSync(client, payload, async () => {})).toEqual({})
+  })
+})
+
+describe('sendLinkedSync: a sync that first gives records added by hand the file’s IDs', () => {
+  const payload = { file_name: 'Funko.xlsx', figures: [{ code: 'FK-002' }] }
+  const F1 = 'aaaaaaaa-0000-4000-8000-000000000001'
+  const C1 = 'aaaaaaaa-0000-4000-8000-000000000002'
+  const R1 = 'aaaaaaaa-0000-4000-8000-000000000003'
+  const links = { releases: [{ id: R1, code: 'FK-002' }], figures: [{ id: F1, code: 'FK-002' }], copies: [{ id: C1, code: 'FKC-0002' }] }
+  const none = { releases: [], figures: [], copies: [] }
+  const ALREADY = 'The record with the ID FK-002 is already linked to a data file.'
+  const never = () => {
+    throw new Error('should not be asked')
+  }
+
+  it('counts the links', () => {
+    expect(countLinks(links)).toBe(3)
+    expect(countLinks(none)).toBe(0)
+    expect(countLinks({ copies: [{ id: C1, code: 'FKC-0002' }] })).toBe(1)
+    expect(countLinks(null)).toBe(0)
+    expect(countLinks(undefined)).toBe(0)
+  })
+
+  it('with no links it is the plain sync, exactly as before', async () => {
+    for (const nothing of [undefined, null, none, {}]) {
+      const { client, called } = fakeFunctions({ sync_file: { data: { copies_added: 3 } } })
+      expect(await sendLinkedSync(client, nothing, payload, async () => {}, never)).toEqual({ copies_added: 3 })
+      expect(called).toEqual([{ name: 'sync_file', args: { payload } }])
+    }
+  })
+
+  it('with links it calls sync_file_linked once, with the links and the payload, and gives its counts back', async () => {
+    const { client, called } = fakeFunctions({ sync_file_linked: { data: { figures_added: 0, copies_added: 1 } } })
+    let reread = 0
+    expect(await sendLinkedSync(client, links, payload, async () => void reread++, never)).toEqual({ figures_added: 0, copies_added: 1 })
+    expect(called).toEqual([{ name: 'sync_file_linked', args: { links, payload } }])
+    expect(reread).toBe(0)
+  })
+
+  it('always sends all three lists, an empty one for a kind with nothing to link', async () => {
+    const { client, called } = fakeFunctions({ sync_file_linked: { data: {} } })
+    expect(await sendLinkedSync(client, { figures: links.figures }, payload, async () => {})).toEqual({})
+    expect(called).toEqual([{ name: 'sync_file_linked', args: { links: { releases: [], figures: links.figures, copies: [] }, payload } }])
+  })
+
+  it('when the database cannot link yet it says so, and never syncs without the links', async () => {
+    const missing = { code: 'PGRST202', message: 'Could not find the function public.sync_file_linked(links, payload) in the schema cache' }
+    const { client, called } = fakeFunctions({ sync_file_linked: { error: missing }, sync_file: { data: { figures_added: 1 } }, sync_batch: { data: { figures_added: 1 } } })
+    let reread = 0
+    const problem = await sendLinkedSync(client, links, payload, async () => void reread++, never).catch((error: unknown) => error)
+    expect(problem).toBeInstanceOf(DataError)
+    expect((problem as DataError).message).toBe('Linking needs a database update that has not been applied yet. Untick the links, or tell Claude.')
+    expect((problem as DataError).message).toBe(LINKING_NOT_READY)
+    // A plain sync here would add every linked record a second time.
+    expect(called.map((call) => call.name)).toEqual(['sync_file_linked'])
+    expect(reread).toBe(0)
+  })
+
+  it('when the database refuses, reads the latest data first and then says why, in its own words', async () => {
+    for (const message of [
+      'A record chosen to be linked no longer exists. Look at the list again, then sync.',
+      'The ID FK-002 is already used by another record.',
+      'This sync was stopped: the storage place Thrilljoy Selling Bag 02 is now called Blue tub, and this device had not caught up yet. Look at the list again, then sync.',
+    ]) {
+      const { client, called } = fakeFunctions({ sync_file_linked: { error: { code: 'P0001', message } } })
+      const order: string[] = []
+      const problem = await sendLinkedSync(client, links, payload, async () => void order.push('read again'), never).catch((error: unknown) => {
+        order.push('refused')
+        return error
+      })
+      expect(order).toEqual(['read again', 'refused'])
+      expect(problem).toBeInstanceOf(DataError)
+      expect((problem as DataError).message).toBe(`${message} Nothing was changed.`)
+      // Not sent a second time, and never as a plain sync.
+      expect(called.map((call) => call.name)).toEqual(['sync_file_linked'])
+    }
+  })
+
+  it('still says why when the latest data could not be read', async () => {
+    const { client, called } = fakeFunctions({ sync_file_linked: { error: { code: 'P0001', message: ALREADY } } })
+    await expect(sendLinkedSync(client, links, payload, () => Promise.reject(new Error('offline')), never)).rejects.toThrow(`${ALREADY} Nothing was changed.`)
+    expect(called.map((call) => call.name)).toEqual(['sync_file_linked'])
+  })
+
+  it('a second try after a lost answer: the links are already in place, so the same sync is sent as a plain one', async () => {
+    const { client, called } = fakeFunctions({ sync_file_linked: { error: { code: 'P0001', message: ALREADY } }, sync_file: { data: { figures_added: 0, copies_added: 0 } } })
+    const order: string[] = []
+    const counts = await sendLinkedSync(
+      client,
+      links,
+      payload,
+      async () => void order.push('read again'),
+      (sent) => {
+        order.push('looked')
+        expect(sent).toEqual(links)
+        return true
+      },
+    )
+    expect(counts).toEqual({ figures_added: 0, copies_added: 0 })
+    // The data is read again BEFORE it is asked whether the links are in place.
+    expect(order).toEqual(['read again', 'looked'])
+    expect(called).toEqual([
+      { name: 'sync_file_linked', args: { links, payload } },
+      { name: 'sync_file', args: { payload } },
+    ])
+  })
+
+  it('"already linked" when the links are NOT all in place stays a refusal (the record was linked to something else)', async () => {
+    const { client, called } = fakeFunctions({ sync_file_linked: { error: { code: 'P0001', message: ALREADY } }, sync_file: { data: {} } })
+    await expect(sendLinkedSync(client, links, payload, async () => {}, () => false)).rejects.toThrow(`${ALREADY} Nothing was changed.`)
+    expect(called.map((call) => call.name)).toEqual(['sync_file_linked'])
+    // And with nobody to ask, it is never assumed.
+    const again = fakeFunctions({ sync_file_linked: { error: { code: 'P0001', message: ALREADY } }, sync_file: { data: {} } })
+    await expect(sendLinkedSync(again.client, links, payload, async () => {})).rejects.toBeInstanceOf(DataError)
+    expect(again.called.map((call) => call.name)).toEqual(['sync_file_linked'])
+  })
+
+  it('does not fall back, or read again, for any other problem', async () => {
+    for (const error of [{ code: '42501', message: 'permission denied for function sync_file_linked' }, { message: 'TypeError: Failed to fetch' }]) {
+      const { client, called } = fakeFunctions({ sync_file_linked: { error } })
+      let reread = 0
+      await expect(sendLinkedSync(client, links, payload, async () => void reread++, never)).rejects.toBeInstanceOf(DataError)
+      expect(called.map((call) => call.name)).toEqual(['sync_file_linked'])
+      expect(reread).toBe(0)
+    }
+  })
+
+  it('knows when every link is in place: each record carries the ID it was to take', () => {
+    const row = (id: string, code: string | null) => ({ id, code })
+    const before = { releases: [row(R1, 'AR-001')], figures: [row(F1, 'AF-001'), row('other', 'F-001')], copies: [row(C1, null)] }
+    const after = { releases: [row(R1, 'FK-002')], figures: [row(F1, 'FK-002'), row('other', 'F-001')], copies: [row(C1, 'FKC-0002')] }
+    expect(linksInPlace(before, links)).toBe(false)
+    expect(linksInPlace(after, links)).toBe(true)
+    // One still to do, one linked to a different ID, one that is gone: not in place.
+    expect(linksInPlace({ ...after, copies: [row(C1, 'AC-0001')] }, links)).toBe(false)
+    expect(linksInPlace({ ...after, figures: [row(F1, 'FK-003')] }, links)).toBe(false)
+    expect(linksInPlace({ ...after, releases: [] }, links)).toBe(false)
+    // The database compares ids ignoring capitals, and so does this.
+    expect(linksInPlace(after, { ...links, figures: [{ id: F1.toUpperCase(), code: 'FK-002' }] })).toBe(true)
+    expect(linksInPlace(before, none)).toBe(true)
   })
 })
 

@@ -24,6 +24,7 @@ function countsSentence(counts: ExportCounts): string {
     counts.sales > 0 ? plural(counts.sales, 'sale', 'sales') : null,
     counts.purchases > 0 ? plural(counts.purchases, 'purchase', 'purchases') : null,
     counts.supplies > 0 ? plural(counts.supplies, 'supply expense', 'supply expenses') : null,
+    counts.hunt > 0 ? plural(counts.hunt, 'figure on your hunt list', 'figures on your hunt list') : null,
   ].filter((part): part is string => part !== null)
   if (parts.length === 0) return 'There is nothing in the app yet, so the files would hold headings only.'
   if (parts.length === 1) return `Right now: ${parts[0]}.`
