@@ -1,11 +1,12 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
-import { IconChart, IconChevronRight, IconDownload, IconGear, IconHeart, IconReceipt, IconSearch, IconSold, IconSync, IconTag } from '../components/icons'
+import { IconChart, IconChevronRight, IconDownload, IconGear, IconHeart, IconImage, IconReceipt, IconSearch, IconSold, IconSync, IconTag } from '../components/icons'
 import { Card, PageHeader } from '../components/ui'
 import { useData } from '../data/store'
 import { todayIso } from '../lib/form-values'
 import { wantedCount } from '../lib/hunt/hunt'
 import { formatCents } from '../lib/money'
+import { unsortedPhotos } from '../lib/photos/mine'
 import { monthFigures, monthName } from '../lib/sales/summary'
 
 type Row = { to: string; title: string; detail: string; icon: ReactNode }
@@ -29,6 +30,15 @@ export function More() {
   // How many figures he is still looking for.
   const wanted = ready ? wantedCount(db) : 0
   const hunting = wanted > 0 ? `${wanted} still wanted` : 'Figures you are looking for, and what you would pay'
+  // His own photos: how many are still waiting to be put on a figure.
+  const unsorted = ready ? unsortedPhotos(db).length : 0
+  const photoCount = ready ? db.myPhotos.length : 0
+  const photos =
+    unsorted > 0
+      ? `${unsorted} unsorted ${unsorted === 1 ? 'photo' : 'photos'} to put on a figure`
+      : photoCount > 0
+        ? `${photoCount} ${photoCount === 1 ? 'photo' : 'photos'} · none unsorted`
+        : 'Your own photos of your items, for listings'
   const groups: Array<{ label: string; rows: Row[] }> = [
     {
       label: 'Selling',
@@ -49,6 +59,7 @@ export function More() {
       rows: [
         { to: '/collections/greg', title: 'Collections', detail: ready ? `Greg’s ${stats.gregs} · Kaitlyn’s ${stats.kaitlyns}` : 'Greg’s and Kaitlyn’s', icon: <IconHeart size={22} /> },
         { to: '/hunt', title: 'Hunt list', detail: hunting, icon: <IconSearch size={22} /> },
+        { to: '/photos', title: 'Your photos', detail: photos, icon: <IconImage size={22} /> },
       ],
     },
     {

@@ -250,6 +250,17 @@ const db: Db = {
     // Only the signer is known. The copy has since been sold: the record stays with it.
     { copy_id: 'C-0002', signed_by: '@tomfelton', authenticated_by: null, signed_count: null },
   ],
+  myPhotos: [
+    // Not on a figure yet, and added first: it still comes last.
+    { id: 'mp-4', figure_id: null, copy_id: null, path: 'u-1/mine/mp-4.jpg', thumb_path: 'u-1/mine/mp-4_t.jpg', width: 1200, height: 1600, bytes: 310000, is_main: false, sort_order: 1, created_at: '2026-11-28T12:00:00Z' },
+    // The Hero's three. The main one is shown first, whatever its number; the second is of one particular copy.
+    { id: 'mp-2', figure_id: 'F-001', copy_id: 'C-0001', path: 'u-1/mine/mp-2.jpg', thumb_path: 'u-1/mine/mp-2_t.jpg', width: 1600, height: 1200, bytes: 402117, is_main: false, sort_order: 1, created_at: '2026-11-30T12:00:00Z' },
+    { id: 'mp-1', figure_id: 'F-001', copy_id: null, path: 'u-1/mine/mp-1.jpg', thumb_path: 'u-1/mine/mp-1_t.jpg', width: 1600, height: 1067, bytes: 388250, is_main: true, sort_order: 2, created_at: '2026-11-30T12:00:00Z' },
+    // Its pixel size was never recorded: empty cells, not 0.
+    { id: 'mp-3', figure_id: 'F-001', copy_id: null, path: 'u-1/mine/mp-3.jpg', thumb_path: 'u-1/mine/mp-3_t.jpg', width: null, height: null, bytes: 250001, is_main: false, sort_order: 3, created_at: '2026-11-30T12:00:00Z' },
+    // The Pop's one photo, of its one copy.
+    { id: 'mp-5', figure_id: 'FK-001', copy_id: 'FKC-001', path: 'u-1/mine/mp-5.jpg', thumb_path: 'u-1/mine/mp-5_t.jpg', width: 1600, height: 1600, bytes: 512000, is_main: true, sort_order: 1, created_at: '2026-11-29T12:00:00Z' },
+  ],
 }
 const catalogue = buildCatalogue(db)
 
@@ -301,6 +312,7 @@ describe('the full export', () => {
       'storage-locations.csv',
       'selling-sites.csv',
       'pictures.csv',
+      'my-photos.csv',
       'saved-filters.csv',
       'listing-text.csv',
       'listing-prices.csv',
@@ -332,6 +344,7 @@ describe('the full export', () => {
       'storage-locations.csv': 2,
       'selling-sites.csv': 2,
       'pictures.csv': 1,
+      'my-photos.csv': 5,
       'saved-filters.csv': 1,
       'listing-text.csv': 3,
       'listing-prices.csv': 3,
@@ -351,6 +364,14 @@ describe('the full export', () => {
     expect(text).toContain('buyer usernames and order numbers')
     expect(text).toContain('7.5%')
     expect(text).toContain('after 30 days')
+    // The photo files are not in the export, and it says how to get them.
+    const notHere = text.slice(text.indexOf('NOT IN THIS EXPORT'))
+    expect(notHere).toContain('- The picture files (pictures.csv only says which figures have them).')
+    expect(notHere).toContain('- Your own photo files (my-photos.csv only lists them).')
+    expect(notHere).toContain('choose Download all')
+    // It does not promise an original on the phone for a photo that was taken inside the app.
+    expect(notHere.replace(/\r\n\s*/g, ' ')).toContain("Photos you chose from your phone's library still have their originals there; a photo taken inside the app is normally only in the app.")
+    expect(text).not.toContain('The photos on your phone are the originals')
     for (const file of files.slice(1)) {
       const at = text.indexOf(`\r\n${file.name} `)
       expect(at, file.name).toBeGreaterThan(-1)
@@ -561,6 +582,86 @@ describe('the full export', () => {
     expect(read('saved-filters.csv').rows[0]).toMatchObject({ Name: 'Chases for sale', Filter: 'f=variant:Chase&f=owner:for_sale' })
   })
 
+  it('lists his own photos: each figure’s together in the order shown, the unsorted ones last', () => {
+    const photos = read('my-photos.csv')
+    expect(photos.headers).toEqual(['Figure', 'Release', 'Brand', 'Copy', 'Main photo', 'Order', 'Size (bytes)', 'Width', 'Height', 'File', 'Added on', 'Figure code', 'Photo id', 'Figure id', 'Copy id'])
+    expect(photos.rows.map((row) => [row.Figure, row.Copy, row['Main photo'], row.Order, row['Photo id']])).toEqual([
+      ['Draco Malfoy (Hero)', '', 'yes', '1', 'mp-1'],
+      ['Draco Malfoy (Hero)', 'C-0001', 'no', '2', 'mp-2'],
+      ['Draco Malfoy (Hero)', '', 'no', '3', 'mp-3'],
+      ['Aaron Burr #02', 'FKC-001', 'yes', '1', 'mp-5'],
+      ['Unsorted', '', 'no', '1', 'mp-4'],
+    ])
+    expect(rowWhere(photos, 'Photo id', 'mp-2')).toEqual({
+      Figure: 'Draco Malfoy (Hero)',
+      Release: 'PIX! Harry Potter, vol. 1',
+      Brand: 'Thrilljoy',
+      Copy: 'C-0001',
+      'Main photo': 'no',
+      Order: '2',
+      'Size (bytes)': '402117',
+      Width: '1600',
+      Height: '1200',
+      File: 'u-1/mine/mp-2.jpg',
+      'Added on': '2026-11-30',
+      'Figure code': 'F-001',
+      'Photo id': 'mp-2',
+      'Figure id': 'F-001',
+      'Copy id': 'C-0001',
+    })
+    // A pixel size that was never recorded is an empty cell, not 0.
+    expect(rowWhere(photos, 'Photo id', 'mp-3')).toMatchObject({ Width: '', Height: '', 'Size (bytes)': '250001' })
+    // A photo not on a figure yet says so, and names no release, brand, copy or figure.
+    expect(rowWhere(photos, 'Photo id', 'mp-4')).toEqual({
+      Figure: 'Unsorted',
+      Release: '',
+      Brand: '',
+      Copy: '',
+      'Main photo': 'no',
+      Order: '1',
+      'Size (bytes)': '310000',
+      Width: '1200',
+      Height: '1600',
+      File: 'u-1/mine/mp-4.jpg',
+      'Added on': '2026-11-28',
+      'Figure code': '',
+      'Photo id': 'mp-4',
+      'Figure id': '',
+      'Copy id': '',
+    })
+    // The sizes add up to what the "storage used" line counts.
+    expect(photos.rows.reduce((sum, row) => sum + Number(row['Size (bytes)']), 0)).toBe(310000 + 402117 + 388250 + 250001 + 512000)
+    // Only the full picture's file is named; the thumbnail is not a second row or column.
+    expect(named(files, 'my-photos.csv').text).not.toContain('_t.jpg')
+    // The reference pictures keep their own file, unchanged by his photos.
+    expect(read('pictures.csv').rows).toHaveLength(1)
+  })
+
+  it('still lists a photo whose figure or copy is no longer there, and a figure with no main photo', () => {
+    const [unsorted, second, main] = db.myPhotos
+    const orphaned: Db = {
+      ...db,
+      myPhotos: [
+        unsorted,
+        { ...main, id: 'mp-gone-figure', figure_id: 'F-999', copy_id: 'C-9999', path: 'u-1/mine/gone.jpg' },
+        // The Hero is left with one photo that is not its main one: it is still number 1.
+        { ...second, copy_id: 'C-9999' },
+      ],
+    }
+    const made = exportEverything(orphaned, buildCatalogue(orphaned), '2026-11-30')
+    expect(table(named(made, 'my-photos.csv')).rows.map((row) => [row.Figure, row.Copy, row['Main photo'], row.Order, row['Figure code'], row['Photo id'], row['Figure id'], row['Copy id']])).toEqual([
+      ['Draco Malfoy (Hero)', '', 'no', '1', 'F-001', 'mp-2', 'F-001', 'C-9999'],
+      ['', '', 'yes', '1', '', 'mp-gone-figure', 'F-999', 'C-9999'],
+      ['Unsorted', '', 'no', '1', '', 'mp-4', '', ''],
+    ])
+  })
+
+  it('guards a file path that looks like a formula, like any other text', () => {
+    const odd: Db = { ...db, myPhotos: [{ ...db.myPhotos[0], path: '=HYPERLINK("http://example.invalid")' }] }
+    const made = exportEverything(odd, buildCatalogue(odd), '2026-11-30')
+    expect(table(named(made, 'my-photos.csv')).rows[0].File).toBe('\'=HYPERLINK("http://example.invalid")')
+  })
+
   it('lists the saved listing text: one row per figure or set, with its package', () => {
     const texts = read('listing-text.csv')
     // Single figures first, by code, then sets.
@@ -731,7 +832,7 @@ describe('the full export', () => {
 
   it('still makes every file, headings only, when the app is empty', () => {
     const empty = exportEverything(EMPTY_DB, buildCatalogue(EMPTY_DB), '2026-11-30')
-    expect(empty).toHaveLength(22)
+    expect(empty).toHaveLength(23)
     for (const file of empty.slice(1)) {
       expect(file.rows).toBe(0)
       expect(parseCsv(file.text)).toHaveLength(1)
@@ -752,7 +853,7 @@ describe('the full export', () => {
   })
 
   it('counts what there is to export', () => {
-    expect(exportCounts(db)).toEqual({ releases: 3, figures: 3, copiesOwned: 4, copiesSold: 3, listings: 2, sales: 4, purchases: 1, supplies: 1, pictures: 1, hunt: 3 })
+    expect(exportCounts(db)).toEqual({ releases: 3, figures: 3, copiesOwned: 4, copiesSold: 3, listings: 2, sales: 4, purchases: 1, supplies: 1, pictures: 1, myPhotos: 5, hunt: 3 })
   })
 })
 

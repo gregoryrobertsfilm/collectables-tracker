@@ -1,7 +1,8 @@
 import { groupBy } from '../../data/inventory'
-import type { Bucket, Copy, CopySignature, Db, Figure, Listing, Photo, Release, Sale } from '../../data/types'
+import type { Bucket, Copy, CopySignature, Db, Figure, Listing, MyPhoto, Photo, Release, Sale } from '../../data/types'
 import { reserveFigure } from '../inventory/stats'
 import { saleNet, type Cents } from '../money'
+import { byPhotoOrder } from '../photos/mine'
 
 /**
  * Turns the raw tables into what the screens show: one entry per figure (plus one per
@@ -16,6 +17,12 @@ export type CopyView = {
   tags: string[]
   /** Who signed this copy, who authenticated it and how many were signed. null = not a signed copy. */
   signature: CopySignature | null
+  /**
+   * His own photos that he has said are of this exact copy, in order. Only photos on the copy's
+   * own figure: if the copy has since been moved to another figure, its photos stay behind on
+   * the figure they were put on (where the large view says the copy is no longer there).
+   */
+  myPhotos: MyPhoto[]
   /** Live listings this exact copy has been attached to. */
   attachedTo: ListingView[]
   /**
@@ -49,6 +56,14 @@ export type SaleView = {
 
 export type Partner = { figure: Figure; owned: number; byBucket: Record<Bucket, number> }
 
+/**
+ * The picture a tile shows. A tile draws it from the two file paths and `cover` alone,
+ * without knowing which kind of picture it is: a reference picture is fitted inside the
+ * tile and blended into it (`cover` false, as always); one of his own photos fills the
+ * tile edge to edge (`cover` true), because a real photo has no white background to blend.
+ */
+export type TilePicture = { path: string; thumb_path: string; cover: boolean }
+
 export type Entry = {
   /** The figure's id, or "sealed:<release id>" for a release's sealed blind boxes. */
   key: string
@@ -77,8 +92,12 @@ export type Entry = {
   sales: SaleView[]
   /** Custom tags on the figure itself. */
   tags: string[]
-  /** The figure's pictures, the main one first. Empty for a sealed blind box and for a figure with no picture yet. */
+  /** The figure's reference pictures, the main one first. Empty for a sealed blind box and for a figure with no picture yet. */
   photos: Photo[]
+  /** His own photos of this figure (for listings), the main one first, then in his order. Empty for a sealed blind box. */
+  myPhotos: MyPhoto[]
+  /** The picture its tile shows: the main reference picture, or else his own main photo. null = none (the tile shows initials). */
+  picture: TilePicture | null
 }
 
 export type Catalogue = {
@@ -165,6 +184,18 @@ export function buildCatalogue(db: Db): Catalogue {
     salesByFigure.set(figureId, perSale)
   }
 
+  // His own photos, in order (main first), by figure and by the copy each is said to show.
+  // Unsorted photos (no figure yet) belong to no entry.
+  const myPhotosByFigure = new Map<string, MyPhoto[]>()
+  const myPhotosByCopy = new Map<string, MyPhoto[]>()
+  for (const photo of [...db.myPhotos].sort(byPhotoOrder)) {
+    if (photo.figure_id === null) continue
+    push(myPhotosByFigure, photo.figure_id, photo)
+    if (photo.copy_id !== null) push(myPhotosByCopy, photo.copy_id, photo)
+  }
+
+  const NO_PHOTOS: MyPhoto[] = []
+
   // Signed copies: one row per signed copy.
   const signatureOfCopy = new Map(db.copySignatures.map((row) => [row.copy_id, row]))
 
@@ -173,6 +204,7 @@ export function buildCatalogue(db: Db): Catalogue {
     storage: copy.storage_location_id === null ? null : (storageName.get(copy.storage_location_id) ?? null),
     tags: (copyTags.get(copy.id) ?? []).filter(Boolean).sort(byText),
     signature: signatureOfCopy.get(copy.id) ?? null,
+    myPhotos: (myPhotosByCopy.get(copy.id) ?? NO_PHOTOS).filter((photo) => photo.figure_id === copy.figure_id),
     attachedTo: liveByCopy.get(copy.id) ?? [],
     listed: copy.bucket === 'for_sale' && OWNED.has(copy.status) ? 'no' : 'na',
   })
@@ -262,6 +294,8 @@ export function buildCatalogue(db: Db): Catalogue {
       sales,
       tags: (figureTags.get(figure.id) ?? []).filter(Boolean).sort(byText),
       photos: photosByFigure.get(figure.id) ?? [],
+      myPhotos: myPhotosByFigure.get(figure.id) ?? [],
+      picture: tilePicture(photosByFigure.get(figure.id) ?? [], myPhotosByFigure.get(figure.id) ?? []),
     })
   }
 
@@ -294,11 +328,26 @@ export function buildCatalogue(db: Db): Catalogue {
       sales: [],
       tags: [],
       photos: [],
+      myPhotos: [],
+      picture: null,
     })
   }
 
   entries.sort(byEntryName)
   return { entries, byKey: new Map(entries.map((e) => [e.key, e])), listings: allListings, facets: buildFacets(entries) }
+}
+
+/**
+ * The picture a figure's tile shows, given its reference pictures and his own photos (each
+ * already in order, the main one first): the main reference picture when the figure has
+ * one, otherwise his own main photo, otherwise nothing.
+ */
+export function tilePicture(reference: Photo[], mine: MyPhoto[]): TilePicture | null {
+  const picture = reference[0]
+  if (picture) return { path: picture.path, thumb_path: picture.thumb_path, cover: false }
+  const photo = mine[0]
+  if (photo) return { path: photo.path, thumb_path: photo.thumb_path, cover: true }
+  return null
 }
 
 /**

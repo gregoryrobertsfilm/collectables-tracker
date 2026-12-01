@@ -190,8 +190,9 @@ function copyMatches(entry: Entry, view: CopyView, filter: Filter): boolean {
 
 function entryMatches(entry: Entry, filter: Filter): boolean {
   const { variant, license, brand, exclusive, platform, photo } = filter.chosen
-  // Sealed blind boxes have no picture of their own, so they are in neither group.
-  if (photo.length > 0 && (entry.kind !== 'figure' || !photo.includes(entry.photos.length > 0 ? 'yes' : 'no'))) return false
+  // "Has a picture" means its tile shows one: a reference picture, or else his own main photo
+  // (the same rule the tile follows). Sealed blind boxes have no picture of their own, so they are in neither group.
+  if (photo.length > 0 && (entry.kind !== 'figure' || !photo.includes(entry.picture !== null ? 'yes' : 'no'))) return false
   if (variant.length > 0 && !variant.includes(entry.kind === 'sealed' ? 'Sealed' : (entry.variant ?? ''))) return false
   if (license.length > 0 && !license.includes(entry.release.license ?? '')) return false
   if (brand.length > 0 && !brand.includes(entry.brand)) return false

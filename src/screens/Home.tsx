@@ -531,10 +531,10 @@ function ListNext() {
 
 /* ---------- 6. Collections ---------- */
 
-/** Up to four figures with a copy in this collection, ones that have a picture first. */
+/** Up to four figures with a copy in this collection, ones whose tile shows a picture (a reference picture, or else his own main photo) first. */
 function mosaicFor(entries: Entry[], who: 'greg' | 'kaitlyn'): Entry[] {
   const mine = entries.filter((entry) => entry.counts[who] > 0)
-  return [...mine.filter((entry) => entry.photos.length > 0), ...mine.filter((entry) => entry.photos.length === 0)].slice(0, 4)
+  return [...mine.filter((entry) => entry.picture !== null), ...mine.filter((entry) => entry.picture === null)].slice(0, 4)
 }
 
 function CollectionCards() {

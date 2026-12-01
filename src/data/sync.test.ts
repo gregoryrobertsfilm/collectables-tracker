@@ -21,6 +21,7 @@ import {
   LISTING_TEMPLATE_COLUMNS,
   LISTING_TEXT_COLUMNS,
   LISTING_TEXT_PRICE_COLUMNS,
+  MY_PHOTO_COLUMNS,
   PACKAGE_PRESET_COLUMNS,
   packagePresetFromRow,
   PLATFORM_COLUMNS,
@@ -53,7 +54,7 @@ const path = (name: string) => fileURLToPath(new URL(`../../${name}`, import.met
 const THRILLJOY = path('Thrilljoy Starting Data for Claude Code - Greg.xlsx')
 const FUNKO = path('Funko Starting Data for Claude Code - Greg.xlsx')
 const MIGRATIONS = path('supabase/migrations/')
-const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql', '0008_photos.sql', '0009_purchases_and_expenses.sql', '0010_sale_split.sql', '0011_listing_text.sql', '0012_hunt_signed_links.sql', '0013_sync_refunded_copies.sql']
+const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql', '0008_photos.sql', '0009_purchases_and_expenses.sql', '0010_sale_split.sql', '0011_listing_text.sql', '0012_hunt_signed_links.sql', '0013_sync_refunded_copies.sql', '0014_my_photos.sql']
 const present = existsSync(THRILLJOY) && existsSync(FUNKO)
 const U1 = '11111111-1111-1111-1111-111111111111'
 
@@ -178,7 +179,7 @@ describe.skipIf(!present)("syncing Greg's two real files, rehearsed on a throwaw
     const { db, q, n, read, send, mismatches } = await rehearsalDatabase(asOfNov26(thrilljoy.data))
     expect(await n(`select count(*) n from public.copies where status = 'in_hand'`)).toBe(226)
 
-    // The app's reads of the newest tables (migrations 0011 and 0012) name columns that really exist, and a
+    // The app's reads of the newest tables (migrations 0011, 0012 and 0014) name columns that really exist, and a
     // size that the database hands over as text ("9.00") is a number once the app holds it.
     for (const [table, columns] of [
       ['listing_texts', LISTING_TEXT_COLUMNS],
@@ -188,6 +189,7 @@ describe.skipIf(!present)("syncing Greg's two real files, rehearsed on a throwaw
       ['storage_aliases', STORAGE_ALIAS_COLUMNS],
       ['hunt_items', HUNT_COLUMNS],
       ['copy_signatures', COPY_SIGNATURE_COLUMNS],
+      ['my_photos', MY_PHOTO_COLUMNS],
     ]) {
       await q(`select ${columns} from public.${table}`)
     }

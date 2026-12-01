@@ -1557,7 +1557,8 @@ describe.skipIf(!present)('linking against Greg’s real files', () => {
         { add: 0, existing: inStock.length + sealed },
       ])
       expect(after.retiring).toEqual([])
-    })
+      // Reads and matches a whole real file: allow for a busy computer (the default five seconds has been missed in a full run).
+    }, 60_000)
   }
 
   it('a file synced the ordinary way suggests nothing', async () => {

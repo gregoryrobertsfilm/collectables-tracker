@@ -9,7 +9,7 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
   X-Robots-Tag: noindex, nofollow
-  Permissions-Policy: geolocation=(), microphone=(), payment=(), usb=()
+  Permissions-Policy: camera=(self), geolocation=(), microphone=(), payment=(), usb=()
   Strict-Transport-Security: max-age=31536000
 
 # The page itself is always re-checked by the browser (the host's default), so updates show up straight away.

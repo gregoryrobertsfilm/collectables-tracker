@@ -8,6 +8,7 @@ import { SelectBox, TagEditor, TextBox } from '../components/forms'
 import { bringIntoView } from '../components/into-view'
 import { IconChevronLeft, IconChevronRight, IconExternal, IconPlus } from '../components/icons'
 import { ListingTextCard } from '../components/ListingTextCard'
+import { MyPhotosCard } from '../components/MyPhotosCard'
 import { FigurePhoto } from '../components/Photo'
 import { PhotosCard } from '../components/PhotosCard'
 import { moneyText, readMoney, todayIso } from '../lib/form-values'
@@ -58,7 +59,7 @@ export function FigurePage() {
       <div className="space-y-1">
         <Link to={back} className="-ml-1.5 inline-flex min-h-11 items-center gap-0.5 pr-2 text-sm font-semibold text-accent active:opacity-70">
           <IconChevronLeft size={20} />
-          {back.startsWith('/collections') ? 'Collections' : back.startsWith('/not-listed') ? 'Not listed' : back.startsWith('/listing') ? 'Listings' : back.startsWith('/hunt') ? 'Hunt list' : 'Catalogue'}
+          {back.startsWith('/collections') ? 'Collections' : back.startsWith('/not-listed') ? 'Not listed' : back.startsWith('/listing') ? 'Listings' : back.startsWith('/hunt') ? 'Hunt list' : back.startsWith('/scan') ? 'Scan' : back.startsWith('/photos') ? 'Your photos' : 'Catalogue'}
         </Link>
 
         {/* The picture, the name, and the numbers at a glance. From 640px the picture sits on the left. */}
@@ -196,6 +197,9 @@ export function FigurePage() {
       {entry.kind === 'figure' ? <ListingTextCard entry={entry} /> : null}
 
       {entry.kind === 'figure' ? <PhotosCard entry={entry} /> : null}
+
+      {/* His own photos of the actual item, for listings: a card of their own, after the reference pictures. */}
+      {entry.kind === 'figure' ? <MyPhotosCard entry={entry} /> : null}
 
       <DetailsCard release={release} figure={figure} />
 

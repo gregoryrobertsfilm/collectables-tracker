@@ -4,6 +4,8 @@ import { buildStandalone, emptyStandaloneForm } from '../lib/figures/standalone'
 import {
   COPY_SIGNATURE_COLUMNS,
   countLinks,
+  BARCODE_CHANGED_ELSEWHERE,
+  BARCODE_NOT_SAVED,
   DataError,
   earlierNameOf,
   earlierNameTaken,
@@ -25,6 +27,7 @@ import {
   PACKAGE_PRESET_COLUMNS,
   packagePresetFromRow,
   saveNewRelease,
+  saveReleaseBarcode,
   saveSignature,
   sendLinkedSync,
   sendSync,
@@ -756,7 +759,7 @@ function fakeDatabase(start: Record<string, Stored[]> = {}) {
   let offline = false
   let made = 0
 
-  function run(table: string, op: 'insert' | 'update' | 'delete', values: unknown, where: [string, unknown] | null): { rows: Stored[]; error: { code: string; message: string } | null } {
+  function run(table: string, op: 'insert' | 'update' | 'delete', values: unknown, where: Array<[string, unknown]>): { rows: Stored[]; error: { code: string; message: string } | null } {
     const call = `${op} ${table}`
     sent.push(values === undefined ? { call } : { call, values })
     if (offline) return { rows: [], error: LOST }
@@ -774,7 +777,8 @@ function fakeDatabase(start: Record<string, Stored[]> = {}) {
       rows.push(...adding)
       out = adding
     } else {
-      const matching = rows.filter((row) => where !== null && row[where[0]] === where[1])
+      // Every condition must hold; a null compares as "is null" (a column never written counts as null).
+      const matching = rows.filter((row) => where.length > 0 && where.every(([column, value]) => (row[column] ?? null) === value))
       if (op === 'update') for (const row of matching) Object.assign(row, values)
       else {
         if (table === 'releases' && matching.some((release) => (tables.figures ?? []).some((figure) => figure.release_id === release.id))) {
@@ -793,11 +797,15 @@ function fakeDatabase(start: Record<string, Stored[]> = {}) {
   }
 
   function request(table: string, op: 'insert' | 'update' | 'delete', values?: unknown) {
-    let where: [string, unknown] | null = null
+    const where: Array<[string, unknown]> = []
     let shape: 'many' | 'single' | 'maybe' = 'many'
     const query = {
       eq(column: string, value: unknown) {
-        where = [column, value]
+        where.push([column, value])
+        return query
+      },
+      is(column: string, value: null) {
+        where.push([column, value])
         return query
       },
       select: () => query,
@@ -1138,5 +1146,119 @@ describe('saveSignature: only the boxes he changed are written to a signature th
     const on = reader()
     await expect(saveSignature(database.client, COPY, { signed_by: 'Gary Oldman', authenticated_by: null, signed_count: null }, { known: false, reread: on.reread })).rejects.toThrow(GONE)
     expect(on.reads()).toBe(1)
+  })
+})
+
+describe('saveReleaseBarcode: the Scan screen never replaces a barcode it was not shown', () => {
+  const RELEASE = 'r-lucky'
+  const SCANNED = '036000291452'
+  const ON_MAC = '111111111117'
+  const release = (barcode: string | null) => ({ id: RELEASE, code: 'R-090', name: 'PIX! Lucky Cat', barcode })
+  /** The phone: what it remembers, its "read again", and the app's rule for "holds this code" (spaces and dashes aside). */
+  function phone(database: ReturnType<typeof fakeDatabase>, remembered: Array<{ id: string; barcode: string | null }>) {
+    let memory = { releases: remembered as unknown as Release[] }
+    let reads = 0
+    let canRead = true
+    return {
+      memory: () => memory,
+      reread: async () => {
+        if (!canRead) throw new Error('offline')
+        reads += 1
+        memory = { releases: structuredClone(database.tables.releases ?? []) as unknown as Release[] }
+      },
+      hasCode: (item: Release, code: string) => (item.barcode ?? '').replace(/[\s-]/g, '') === code,
+      reads: () => reads,
+      setCanRead: (value: boolean) => void (canRead = value),
+    }
+  }
+  const said = async (attempt: Promise<unknown>): Promise<string> => attempt.then(() => 'saved', (problem: unknown) => (problem instanceof DataError ? problem.message : `not a DataError: ${String(problem)}`))
+  const stored = (database: ReturnType<typeof fakeDatabase>) => database.tables.releases.find((row) => row.id === RELEASE)?.barcode
+
+  it('a release with no barcode takes it: the barcode alone is sent, and nothing is read again', async () => {
+    const database = fakeDatabase({ releases: [release(null), { id: 'r-other', code: 'R-001', name: 'Other', barcode: null }] })
+    const on = phone(database, [release(null)])
+    const saved = await saveReleaseBarcode(database.client, RELEASE, SCANNED, null, on)
+    expect(saved).toMatchObject({ id: RELEASE, barcode: SCANNED })
+    expect(database.sent).toEqual([{ call: 'update releases', values: { barcode: SCANNED } }])
+    // Only that release, although the other one has no barcode either.
+    expect(database.tables.releases.find((row) => row.id === 'r-other')?.barcode).toBeNull()
+    expect(on.reads()).toBe(0)
+  })
+
+  it('"Replace it" replaces the barcode he was shown, matched letter for letter as stored', async () => {
+    const database = fakeDatabase({ releases: [release(' 1 11111 11111 7 ')] })
+    const on = phone(database, [release(' 1 11111 11111 7 ')])
+    expect(await saveReleaseBarcode(database.client, RELEASE, SCANNED, ' 1 11111 11111 7 ', on)).toMatchObject({ barcode: SCANNED })
+    expect(stored(database)).toBe(SCANNED)
+    expect(on.reads()).toBe(0)
+  })
+
+  it('a phone that has not caught up replaces nothing: the barcode typed on the Mac stays, the app reads again and says so', async () => {
+    // The Mac has just typed a barcode on the release. The phone still remembers it with none, so it asked nothing.
+    const database = fakeDatabase({ releases: [release(ON_MAC)] })
+    const on = phone(database, [release(null)])
+    expect(await said(saveReleaseBarcode(database.client, RELEASE, SCANNED, null, on))).toBe(BARCODE_CHANGED_ELSEWHERE)
+    expect(stored(database)).toBe(ON_MAC)
+    expect(on.reads()).toBe(1)
+    // The phone now knows what is really there, so the picker shows it and the next tap asks.
+    expect(on.memory().releases[0].barcode).toBe(ON_MAC)
+    // His answer "Replace it" names the barcode he was shown, and that is saved.
+    expect(await saveReleaseBarcode(database.client, RELEASE, SCANNED, ON_MAC, on)).toMatchObject({ barcode: SCANNED })
+    expect(stored(database)).toBe(SCANNED)
+  })
+
+  it('"Replace it" on a question about a barcode that has changed since replaces nothing either', async () => {
+    const database = fakeDatabase({ releases: [release(ON_MAC)] })
+    const on = phone(database, [release('222222222224')])
+    expect(await said(saveReleaseBarcode(database.client, RELEASE, SCANNED, '222222222224', on))).toBe(BARCODE_CHANGED_ELSEWHERE)
+    expect(stored(database)).toBe(ON_MAC)
+    // Nor when the Mac took the barcode off altogether.
+    const cleared = fakeDatabase({ releases: [release(null)] })
+    const other = phone(cleared, [release(ON_MAC)])
+    expect(await said(saveReleaseBarcode(cleared.client, RELEASE, SCANNED, ON_MAC, other))).toBe(BARCODE_CHANGED_ELSEWHERE)
+    expect(stored(cleared)).toBeNull()
+  })
+
+  it('the save landed but its answer was lost: tapping again counts as saved and writes nothing more', async () => {
+    const database = fakeDatabase({ releases: [release(null)] })
+    const on = phone(database, [release(null)])
+    database.lose.push('update releases')
+    expect(await said(saveReleaseBarcode(database.client, RELEASE, SCANNED, null, on))).toBe('Can’t reach the database. Check your internet connection and try again.')
+    expect(stored(database)).toBe(SCANNED)
+    // The phone still remembers no barcode there, and sends the same thing again.
+    const again = await saveReleaseBarcode(database.client, RELEASE, SCANNED, null, on)
+    expect(again).toMatchObject({ id: RELEASE, barcode: SCANNED })
+    expect(stored(database)).toBe(SCANNED)
+    expect(on.reads()).toBe(1)
+  })
+
+  it('the same barcode saved on the other device meanwhile, written with spaces, also counts as saved', async () => {
+    const database = fakeDatabase({ releases: [release('0 36000 29145 2')] })
+    const on = phone(database, [release(null)])
+    expect(await saveReleaseBarcode(database.client, RELEASE, SCANNED, null, on)).toMatchObject({ barcode: '0 36000 29145 2' })
+    expect(stored(database)).toBe('0 36000 29145 2')
+  })
+
+  it('a release removed on the other device: the app reads again and says it has gone', async () => {
+    const database = fakeDatabase({ releases: [] })
+    const on = phone(database, [release(null)])
+    expect(await said(saveReleaseBarcode(database.client, RELEASE, SCANNED, null, on))).toBe(GONE)
+    expect(on.reads()).toBe(1)
+  })
+
+  it('when the app cannot read again it does not guess why: it only says the barcode was not saved', async () => {
+    const database = fakeDatabase({ releases: [release(ON_MAC)] })
+    const on = phone(database, [release(null)])
+    on.setCanRead(false)
+    expect(await said(saveReleaseBarcode(database.client, RELEASE, SCANNED, null, on))).toBe(BARCODE_NOT_SAVED)
+    expect(stored(database)).toBe(ON_MAC)
+  })
+
+  it('out of reach, or refused by the database: its plain words, and nothing is written', async () => {
+    const database = fakeDatabase({ releases: [release(null)] })
+    const on = phone(database, [release(null)])
+    database.setOffline(true)
+    expect(await said(saveReleaseBarcode(database.client, RELEASE, SCANNED, null, on))).toBe('Can’t reach the database. Check your internet connection and try again.')
+    expect(stored(database)).toBeNull()
   })
 })

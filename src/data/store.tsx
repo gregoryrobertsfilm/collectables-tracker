@@ -1,18 +1,23 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { releaseHasBarcode } from '../lib/barcode/codes'
 import { buildCatalogue, type Catalogue } from '../lib/catalogue/build'
 import { nextCodes } from '../lib/codes'
 import type { Links } from '../lib/import/links'
 import type { SyncPayload } from '../lib/import/sync'
 import { computeStats, type Stats } from '../lib/inventory/stats'
+import { LISTING_SIZE, mainAfterRemoving } from '../lib/photos/mine'
 import { preparePicture } from '../lib/photos/resize'
 import { PHOTO_BUCKET, rememberLocalPicture } from '../lib/photos/urls'
 import type { SaleShare } from '../lib/sales/split'
 import { supabase } from '../lib/supabase'
 import {
+  applyMyPhotoChange,
+  checkMyPhotoPlace,
   COPY_COLUMNS,
   countLinks,
   DataError,
+  downloadMyPhoto,
   earlierNameOf,
   earlierNameTaken,
   EXPENSE_COLUMNS,
@@ -32,6 +37,7 @@ import {
   listingTextFromRow,
   listingTextPayload,
   loadAll,
+  myPhotosWithoutCopy,
   PACKAGE_PRESET_COLUMNS,
   packagePresetFromRow,
   PHOTO_COLUMNS,
@@ -39,12 +45,17 @@ import {
   RELEASE_COLUMNS,
   SALE_COLUMNS,
   SALE_COPY_COLUMNS,
+  saveMyPhoto,
   saveNewRelease,
+  saveReleaseBarcode,
   saveSignature,
   sendLinkedSync,
+  sendMyPhotoChange,
   snapshotFromDb,
   STORAGE_ALIAS_COLUMNS,
   VARIANT_COLUMNS,
+  withMyPhoto,
+  type MyPhotoChange,
 } from './inventory'
 import { renameInSavedQuery, repairSavedQuery, rewriteSavedFilters, type RenamableGroup } from './saved-filters'
 import {
@@ -66,6 +77,7 @@ import {
   type ListingText,
   type ListingTextKind,
   type ListingTextPrice,
+  type MyPhoto,
   type PackagePreset,
   type Photo,
   type Platform,
@@ -298,6 +310,37 @@ export type Actions = {
   /** Makes one picture the main one for its figure (the one shown in lists). */
   setMainPhoto: (id: string) => Promise<void>
   /**
+   * Adds one of his OWN photos (for listings): shrinks it to listing quality, stores it privately and records it.
+   * It goes on the figure given (and, if he said, one of that figure's copies), or with neither into Unsorted;
+   * the first photo of his own on a figure becomes its main photo. `new_id` is made up once per photo, before
+   * the first try, so trying again on a weak signal can never add the photo twice.
+   */
+  addMyPhoto: (file: Blob, input: { new_id: string; figureId?: string | null; copyId?: string | null }) => Promise<MyPhoto>
+  /**
+   * Puts photos on a figure, in the order given (and, when `copyId` is given, says which of that figure's copies
+   * they show), or sends them back to Unsorted (`figureId` null, and then `copyId` null too). For photos already
+   * on that figure only the copy changes. This MOVES photos: "Which copy is this?" for a photo that stays where
+   * it is goes through `setMyPhotoCopy`.
+   */
+  assignMyPhotos: (ids: string[], figureId: string | null, copyId: string | null) => Promise<void>
+  /**
+   * Makes one of his photos the main one for its figure. `figureId` is the figure the screen showed the photo on:
+   * if the photo has been moved since (on the other device) nothing is changed, the app reads again and says so.
+   */
+  setMainMyPhoto: (id: string, figureId: string) => Promise<void>
+  /**
+   * "Which copy is this?": says which copy of its figure a photo shows (`copyId` null = not said). Only the copy
+   * changes. `figureId` is the figure the screen showed the photo on: if the photo has been moved since (on the
+   * other device) it is not moved back; nothing is changed, the app reads again and says so.
+   */
+  setMyPhotoCopy: (id: string, figureId: string, copyId: string | null) => Promise<void>
+  /** Puts the photos of one figure (or the Unsorted ones) in the order given, first to last. */
+  orderMyPhotos: (ids: string[]) => Promise<void>
+  /** Removes one of his photos: its record, then its two files. If it was the main photo, the next one takes its place. */
+  removeMyPhoto: (id: string) => Promise<void>
+  /** The full-size picture's bytes, for saving or zipping. */
+  fetchMyPhoto: (photo: MyPhoto) => Promise<Uint8Array<ArrayBuffer>>
+  /**
    * Makes the app match a data file, by ID, in one all-or-nothing step. Returns what the database changed.
    * Refused, with the data read again, when the sync was worked out before this device heard of a renamed storage place.
    *
@@ -355,6 +398,14 @@ export type Actions = {
    */
   updateFigure: (id: string, patch: FigurePatch) => Promise<Figure | null>
   updateRelease: (id: string, patch: ReleasePatch) => Promise<void>
+  /**
+   * Saves a barcode on a release from the Scan screen, only where the release still holds
+   * `expected`: the barcode this device saw there, exactly as stored (null for none). If the
+   * other device has put a different one there since, nothing is written, the data is read
+   * again, and it fails in plain words, so the screen can ask before replacing. A release
+   * that already holds this very code counts as saved, so trying again is safe.
+   */
+  setReleaseBarcode: (id: string, code: string, expected: string | null) => Promise<void>
   /**
    * Adds a release with its figures: a Hero and Chase release, or (with `standalone`) one figure on its own, such as a Pop.
    * With `new_id` on the release and on each figure (made up once by the form), saving twice adds them only once.
@@ -802,6 +853,23 @@ export function DataProvider({ children }: { children: ReactNode }) {
       throw new DataError('The figure or brand this was linked to is no longer in the app. The app has refreshed; please look again.', problem)
     }
 
+    /**
+     * Makes a change to his own photos in the database (one step there), then the same change
+     * in memory. If the change names a photo this device does not hold (added on the other
+     * one a moment ago), everything is read again instead; a failed read is not a failed save.
+     * A change whose answer was lost, but which the read that follows shows was made, counts
+     * as saved (the change in memory is then the same thing again, which changes nothing).
+     */
+    async function changeMyPhotos(change: MyPhotoChange, ids: string[]) {
+      if (!(await sendMyPhotoChange(client(), change, refresh, () => latest.current))) return
+      const known = new Set(latest.current.myPhotos.map((photo) => photo.id))
+      setDb((current) => ({ ...current, myPhotos: applyMyPhotoChange(current.myPhotos, change) }))
+      if (ids.some((id) => !known.has(id))) {
+        loadedAt.current = 1
+        await refresh().catch(() => setBehind(true))
+      }
+    }
+
     return {
       async createPurchase(input) {
         checkPurchase(input.total_cents, input.copies, input.new_copies)
@@ -972,6 +1040,78 @@ export function DataProvider({ children }: { children: ReactNode }) {
           ...current,
           photos: current.photos.map((item) => (item.figure_id === photo.figure_id ? { ...item, is_main: item.id === id } : item)),
         }))
+      },
+
+      async addMyPhoto(file, input) {
+        const figureId = input.figureId ?? null
+        const copyId = input.copyId ?? null
+        // Said before any work is done: a photo can be of a copy only while it is on that copy's figure.
+        checkMyPhotoPlace(latest.current, figureId, copyId)
+        // An earlier try of this very photo was saved (only its answer was lost): nothing more to do.
+        const already = latest.current.myPhotos.find((photo) => photo.id === input.new_id)
+        if (already) return already
+        // Shrink first: if the file is not a picture, nothing is uploaded.
+        const picture = await preparePicture(file, { fullSize: LISTING_SIZE })
+        const { data: auth } = await client().auth.getSession()
+        const userId = auth.session?.user.id
+        if (!userId) throw new DataError('Your sign-in has expired. Sign in again, then add the photo.', null)
+        const saved = await saveMyPhoto(client(), PHOTO_BUCKET, userId, picture, { new_id: input.new_id, figureId, copyId }, () => latest.current, refresh)
+        // Show it straight away from the files just made, without waiting for a signed link.
+        rememberLocalPicture(saved.path, picture.full)
+        rememberLocalPicture(saved.thumb_path, picture.thumb)
+        setDb((current) => ({ ...current, myPhotos: withMyPhoto(current.myPhotos, saved) }))
+        return saved
+      },
+
+      async assignMyPhotos(ids, figureId, copyId) {
+        checkMyPhotoPlace(latest.current, figureId, copyId)
+        await changeMyPhotos({ kind: 'assign', ids, figureId, copyId }, ids)
+      },
+
+      async setMainMyPhoto(id, figureId) {
+        await changeMyPhotos({ kind: 'main', id, figureId }, [id])
+      },
+
+      async setMyPhotoCopy(id, figureId, copyId) {
+        checkMyPhotoPlace(latest.current, figureId, copyId)
+        await changeMyPhotos({ kind: 'copy', id, figureId, copyId }, [id])
+      },
+
+      async orderMyPhotos(ids) {
+        await changeMyPhotos({ kind: 'order', ids }, ids)
+      },
+
+      async removeMyPhoto(id) {
+        const photo = latest.current.myPhotos.find((item) => item.id === id)
+        if (!photo) return
+        // Worked out now, while the photo is still in memory: the one that takes over as the main photo.
+        const next = mainAfterRemoving(latest.current, id)
+        const { error: problem } = await client().from('my_photos').delete().eq('id', id)
+        if (problem) {
+          if (problem.code) fail(problem)
+          // No answer at all (the connection dropped): it may have been removed all the same. Look before saying it failed.
+          const read = await refresh().then(
+            () => true,
+            () => false,
+          )
+          if (!read || latest.current.myPhotos.some((item) => item.id === id)) fail(problem)
+        }
+        // The record is gone, so the photo no longer shows anywhere: memory says so at once. The
+        // files go next; if that fails they are only unused files in the private bucket.
+        setDb((current) => ({ ...current, myPhotos: current.myPhotos.filter((item) => item.id !== id) }))
+        await client().storage.from(PHOTO_BUCKET).remove([photo.path, photo.thumb_path]).catch(() => {})
+        // If the main photo was removed, the next one takes its place (unless the figure has one already).
+        const figureId = photo.figure_id
+        const stillThere = next !== null && latest.current.myPhotos.some((item) => item.id === next.id && item.figure_id === figureId)
+        const hasMain = latest.current.myPhotos.some((item) => item.figure_id === figureId && item.is_main)
+        if (next && stillThere && !hasMain) {
+          // The photo itself is removed whatever happens here; a figure left without a main photo shows its first one.
+          await changeMyPhotos({ kind: 'main', id: next.id, figureId }, [next.id]).catch(() => {})
+        }
+      },
+
+      async fetchMyPhoto(photo) {
+        return downloadMyPhoto(client(), PHOTO_BUCKET, photo.path)
       },
 
       async readAgain() {
@@ -1186,6 +1326,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
           purchaseCopies: current.purchaseCopies.filter((row) => row.copy_id !== id),
           // Its signature record goes with it, as it does in the database.
           copySignatures: current.copySignatures.filter((row) => row.copy_id !== id),
+          // His photos of it stay on the figure, of no particular copy, as they do in the database.
+          myPhotos: myPhotosWithoutCopy(current.myPhotos, id),
         }))
       },
 
@@ -1248,6 +1390,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
           throw new DataError(GONE, null)
         }
         const saved = data as Release
+        setDb((current) => ({ ...current, releases: current.releases.map((release) => (release.id === id ? saved : release)) }))
+      },
+
+      async setReleaseBarcode(id, code, expected) {
+        const saved = await saveReleaseBarcode(client(), id, code, expected, { memory: () => latest.current, reread: refresh, hasCode: releaseHasBarcode })
         setDb((current) => ({ ...current, releases: current.releases.map((release) => (release.id === id ? saved : release)) }))
       },
 

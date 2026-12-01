@@ -27,11 +27,13 @@ import { Money } from './screens/Money'
 import { More } from './screens/More'
 import { NotListed } from './screens/NotListed'
 import { PackagePresets } from './screens/PackagePresets'
+import { Photos } from './screens/Photos'
 import { PurchaseForm } from './screens/PurchaseForm'
 import { Purchases } from './screens/Purchases'
 import { Quick } from './screens/Quick'
 import { SaleForm } from './screens/SaleForm'
 import { Sales } from './screens/Sales'
+import { Scan } from './screens/Scan'
 import { SellingSites } from './screens/SellingSites'
 import { Login } from './screens/Login'
 import { NotConnected } from './screens/NotConnected'
@@ -99,6 +101,8 @@ function AuthGate() {
               <Route path="hunt" element={<Loaded><Hunt /></Loaded>} />
               <Route path="hunt/new" element={<Loaded><HuntForm /></Loaded>} />
               <Route path="hunt/:id" element={<Loaded><HuntForm /></Loaded>} />
+              <Route path="scan" element={<Loaded><Scan /></Loaded>} />
+              <Route path="photos" element={<Loaded><Photos /></Loaded>} />
               <Route path="money" element={<Loaded><Money /></Loaded>} />
               <Route path="export" element={<Loaded><ExportData /></Loaded>} />
               <Route path="settings" element={<Settings />} />

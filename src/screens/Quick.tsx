@@ -1,5 +1,5 @@
 import { Link } from 'react-router'
-import { IconChevronRight, IconPlusCircle, IconReceipt, IconSold, IconTag } from '../components/icons'
+import { IconCamera, IconChevronRight, IconImage, IconPlusCircle, IconReceipt, IconSold, IconTag } from '../components/icons'
 import { PageHeader } from '../components/ui'
 
 /** The quick buttons (brief, section 11): the things done most often, one tap from anywhere. */
@@ -9,6 +9,8 @@ export function Quick() {
     ['/listing/new', 'Create listing', 'Put a figure up on eBay, Vinted or another site', IconTag],
     ['/add', 'Add copies', 'New copies, a missing figure, or a whole new release', IconPlusCircle],
     ['/purchase/new', 'Log purchase', 'What you paid: one receipt, one or many copies', IconReceipt],
+    ['/scan', 'Scan a barcode', 'Point the camera at a box to see what you have of it', IconCamera],
+    ['/photos', 'Add photos', 'Your own photos, for your listings', IconImage],
   ]
   return (
     <div className="space-y-4">
