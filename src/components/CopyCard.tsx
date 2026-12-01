@@ -5,6 +5,8 @@ import { BUCKET_LABEL, BUCKET_SHORT, BUCKETS, type Bucket, type CopyStatus, type
 import { figureLabel, type CopyView, type Entry } from '../lib/catalogue/build'
 import { conditionLine } from '../lib/catalogue/condition'
 import { resolveStorage } from '../lib/catalogue/copies'
+import { boxConditionChange, boxConditionChoices, boxConditionHint, boxConditionStart } from '../lib/copies/box-condition'
+import { isFileCode } from '../lib/import/links'
 import { readSignature, SIGNATURE_NAME_MAX, signatureBoxes, signatureLine, type SignatureBoxes } from '../lib/copies/signature'
 import { changedFields, fromTri, moneyText, readMoney, toTri, type Tri } from '../lib/form-values'
 import { reserveFigure } from '../lib/inventory/stats'
@@ -323,6 +325,10 @@ export function CopyEditor({ views, figures, onDone, onProblem }: { views: CopyV
   const [coa, setCoa] = useState<Tri>(toTri(first.has_coa))
   const [protector, setProtector] = useState<Tri>(toTri(first.in_protector))
   const [flaw, setFlaw] = useState(first.flaw ? 'yes' : 'no')
+  // The box's grade as it was when the editor opened. A Save sends it only when he changed the box, measured
+  // against this and not against memory as it is by then (see boxConditionChange).
+  const [openedBox] = useState(() => first.box_condition)
+  const [boxCondition, setBoxCondition] = useState(() => boxConditionStart(first.box_condition))
   const [note, setNote] = useState(first.condition_note ?? '')
   const [cost, setCost] = useState(moneyText(first.cost_cents))
   const [status, setStatus] = useState<CopyStatus>(first.status)
@@ -376,7 +382,7 @@ export function CopyEditor({ views, figures, onDone, onProblem }: { views: CopyV
         status,
         figure_id: which === SEALED ? null : which,
       }
-      const patch = changedFields(first, after)
+      const patch: CopyPatch = { ...changedFields(first, after), ...boxConditionChange(openedBox, boxCondition) }
       // The signature is saved only when he changed it here, and only the boxes he changed (the store writes just those).
       const newSignature = autograph && autograph.ok ? signatureSave(openedSignature, signature, autograph.fields) : null
       const savedSomething = await saveCopyAndSignature({
@@ -430,6 +436,13 @@ export function CopyEditor({ views, figures, onDone, onProblem }: { views: CopyV
         <TriBox label="Certificate card" value={coa} onChange={setCoa} />
         <TriBox label="In a protector" value={protector} onChange={setProtector} />
       </div>
+      <SelectBox
+        label="Box condition"
+        value={boxCondition}
+        onChange={setBoxCondition}
+        options={boxConditionChoices(openedBox)}
+        hint={boxConditionHint(views.some((view) => view.copy.code !== null && isFileCode(view.copy.code)))}
+      />
       <SelectBox
         label="Flaw"
         value={flaw}

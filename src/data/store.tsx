@@ -105,7 +105,7 @@ import {
  */
 
 export type CopyPatch = Partial<
-  Pick<Copy, 'figure_id' | 'bucket' | 'storage_location_id' | 'boxed' | 'has_sleeve' | 'has_coa' | 'in_protector' | 'flaw' | 'condition_note' | 'cost_cents' | 'status'>
+  Pick<Copy, 'figure_id' | 'bucket' | 'storage_location_id' | 'boxed' | 'has_sleeve' | 'has_coa' | 'in_protector' | 'flaw' | 'condition_note' | 'cost_cents' | 'status' | 'box_condition'>
 >
 
 /** The fields of a figure that only a figure on its own (a Pop) uses. */
@@ -136,6 +136,8 @@ export type NewCopies = {
   condition_note: string | null
   cost_cents: number | null
   status: CopyStatus
+  /** The grade of the box ("Mint", "Very good" ...). Left out or null = not recorded. */
+  box_condition?: string | null
 }
 
 export type NewRelease = {
@@ -1888,6 +1890,19 @@ export function DataProvider({ children }: { children: ReactNode }) {
     }),
     [status, error, refreshing, behind, db, catalogue, stats, reload, actions],
   )
+
+  // On this Mac only (`npm run dev`), never in the published app: the same actions the screens use, and the
+  // data in memory, within reach of the side panel. It is how Claude enters a long list of COPIES, FIGURES and
+  // STORAGE MOVES from one of Greg's recordings without tapping through a form a hundred times.
+  // The actions make their own checks, but the checks that live in the forms do NOT run here, so whoever uses
+  // this must run them by hand: `buildStandalone` and `popAlreadyHere` before a new Pop, and a made-up `new_id`
+  // kept between tries. Listings and sales are never entered this way: the double-listing check and the date
+  // check are in their screens (see "Entering a long list from a recording" in CLAUDE.md).
+  useEffect(() => {
+    if (!import.meta.env.DEV) return
+    const bridge = { actions, db: () => latest.current }
+    ;(window as unknown as { __tracker?: typeof bridge }).__tracker = bridge
+  }, [actions])
 
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>
 }

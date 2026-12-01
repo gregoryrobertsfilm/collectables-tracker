@@ -5,6 +5,7 @@ import { IconChevronLeft, IconChevronRight } from '../components/icons'
 import { FigurePhoto } from '../components/Photo'
 import { resolveStorage } from '../lib/catalogue/copies'
 import { Labeled, SelectBox, StoragePicker, TextBox, TriBox, type StorageChoice } from '../components/forms'
+import { boxConditionChoices, NO_GRADE, readBoxCondition, startingSleeve } from '../lib/copies/box-condition'
 import { fromTri, readMoney, type Tri } from '../lib/form-values'
 import { Button, Card, inputClass, LinkButton, Notice, PageHeader, Segmented, StickyBar } from '../components/ui'
 import { useData } from '../data/store'
@@ -113,7 +114,9 @@ function CopyForm({ release, start, onPickAnother }: { release: Release; start: 
   const [storage, setStorage] = useState<StorageChoice>({ id: null, newName: null })
   const [status, setStatus] = useState<CopyStatus>('in_hand')
   const [boxed, setBoxed] = useState<Tri>('yes')
-  const [sleeve, setSleeve] = useState<Tri>('yes')
+  // A Thrilljoy figure comes in a sleeve; a figure on its own (a Pop) does not, so nothing is claimed for it.
+  const [sleeve, setSleeve] = useState<Tri>(startingSleeve(alone))
+  const [boxCondition, setBoxCondition] = useState(NO_GRADE)
   const [coa, setCoa] = useState<Tri>('unknown')
   const [protector, setProtector] = useState<Tri>('unknown')
   const [flaw, setFlaw] = useState('no')
@@ -169,6 +172,7 @@ function CopyForm({ release, start, onPickAnother }: { release: Release; start: 
         condition_note: note.trim() === '' ? null : note.trim(),
         cost_cents: money.cents,
         status,
+        box_condition: readBoxCondition(boxCondition),
       })
       setAdded({ count, key: figureId ?? sealedKey(release.id), label, ids: saved.map((copy) => copy.id) })
       window.scrollTo(0, 0)
@@ -200,6 +204,8 @@ function CopyForm({ release, start, onPickAnother }: { release: Release; start: 
               setAdded(null)
               setQuantity('1')
               setNote('')
+              // A box's grade is as particular to one copy as its note.
+              setBoxCondition(NO_GRADE)
             }}
           >
             Add more of this release
@@ -264,6 +270,7 @@ function CopyForm({ release, start, onPickAnother }: { release: Release; start: 
           <TriBox label="Certificate card" value={coa} onChange={setCoa} />
           <TriBox label="In a protector" value={protector} onChange={setProtector} />
         </div>
+        <SelectBox label="Box condition" value={boxCondition} onChange={setBoxCondition} options={boxConditionChoices(null)} />
         <SelectBox
           label="Flaw"
           value={flaw}
