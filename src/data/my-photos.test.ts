@@ -15,11 +15,13 @@ import {
   MY_PHOTO_COPY_NEEDS_FIGURE,
   MY_PHOTO_COPY_OF_ANOTHER,
   MY_PHOTO_FILE_MISSING,
+  MY_PHOTO_MOVED,
   MY_PHOTO_NOT_FETCHED,
   MY_PHOTO_NOT_STORED,
   MY_PHOTO_PLACE_GONE,
   MY_PHOTO_TOO_LARGE,
   myPhotoCall,
+  myPhotoChangeDone,
   myPhotoFromRow,
   myPhotosWithoutCopy,
   myPhotosWithoutFigure,
@@ -222,7 +224,11 @@ describe('a change to stored photos, as it is sent', () => {
     expect(myPhotoCall({ kind: 'assign', ids: ['a', 'b'], figureId: 'f-1', copyId: 'c-1' })).toEqual({ fn: 'assign_my_photos', args: { photo_ids: ['a', 'b'], figure: 'f-1', copy: 'c-1' } })
     // Back to Unsorted: the figure and the copy are sent as null, not left out.
     expect(myPhotoCall({ kind: 'assign', ids: ['a'], figureId: null, copyId: null })).toEqual({ fn: 'assign_my_photos', args: { photo_ids: ['a'], figure: null, copy: null } })
-    expect(myPhotoCall({ kind: 'main', id: 'a' })).toEqual({ fn: 'set_main_my_photo', args: { photo: 'a' } })
+    // "Make main" and "Which copy is this?" say where this device believes the photo is, so the database can refuse a moved one.
+    expect(myPhotoCall({ kind: 'main', id: 'a', figureId: 'f-1' })).toEqual({ fn: 'set_main_my_photo', args: { photo: 'a', figure: 'f-1' } })
+    expect(myPhotoCall({ kind: 'copy', id: 'a', figureId: 'f-1', copyId: 'c-1' })).toEqual({ fn: 'set_my_photo_copy', args: { photo: 'a', figure: 'f-1', copy: 'c-1' } })
+    // "None": the copy is sent as null, not left out, and it is never sent as a move.
+    expect(myPhotoCall({ kind: 'copy', id: 'a', figureId: 'f-1', copyId: null })).toEqual({ fn: 'set_my_photo_copy', args: { photo: 'a', figure: 'f-1', copy: null } })
     expect(myPhotoCall({ kind: 'order', ids: ['b', 'a', 'c'] })).toEqual({ fn: 'order_my_photos', args: { photo_ids: ['b', 'a', 'c'] } })
   })
 
@@ -258,12 +264,91 @@ describe('a change to stored photos, as it is sent', () => {
   it('with no answer at all it reads again too (the change may have been made), and still fails so he can try again', async () => {
     const { client, called } = fakeFunctions({ set_main_my_photo: { error: { message: 'TypeError: Load failed' } } })
     let reread = 0
-    await expect(sendMyPhotoChange(client, { kind: 'main', id: 'a' }, async () => void reread++)).rejects.toThrow(/Can’t reach the database/)
+    await expect(sendMyPhotoChange(client, { kind: 'main', id: 'a', figureId: 'f-1' }, async () => void reread++)).rejects.toThrow(/Can’t reach the database/)
     expect(reread).toBe(1)
     // Not sent a second time on its own.
     expect(called).toHaveLength(1)
     // A failed read does not hide the reason.
-    await expect(sendMyPhotoChange(client, { kind: 'main', id: 'a' }, () => Promise.reject(new Error('offline')))).rejects.toThrow(/Can’t reach the database/)
+    await expect(sendMyPhotoChange(client, { kind: 'main', id: 'a', figureId: 'f-1' }, () => Promise.reject(new Error('offline')))).rejects.toThrow(/Can’t reach the database/)
+  })
+
+  it('no answer, but the read that follows shows the photos where he asked: it was saved, and nothing says "try again"', async () => {
+    const lost = { error: { message: 'TypeError: Load failed' } }
+    // "Send back to Unsorted" reached the database; only its answer was lost.
+    const { client, called } = fakeFunctions({ assign_my_photos: lost })
+    let held = [photo('a', { figure_id: 'f-1', is_main: true }), photo('b', { figure_id: 'f-1', sort_order: 2 })]
+    const arrives = async () => {
+      held = [photo('a'), photo('b', { figure_id: 'f-1', is_main: true, sort_order: 2 })]
+    }
+    expect(await sendMyPhotoChange(client, { kind: 'assign', ids: ['a'], figureId: null, copyId: null }, arrives, () => ({ myPhotos: held }))).toBe(true)
+    // Sent once: finding it done is not a second try.
+    expect(called).toHaveLength(1)
+
+    // "Put 2 photos on F", on a copy: the same.
+    held = [photo('a'), photo('b', { sort_order: 2 })]
+    const filed = async () => {
+      held = [photo('a', { figure_id: 'f-1', copy_id: 'c-1', is_main: true }), photo('b', { figure_id: 'f-1', copy_id: 'c-1', sort_order: 2 })]
+    }
+    expect(await sendMyPhotoChange(client, { kind: 'assign', ids: ['a', 'b'], figureId: 'f-1', copyId: 'c-1' }, filed, () => ({ myPhotos: held }))).toBe(true)
+  })
+
+  it('no answer, and the read that follows shows it was not made (or only partly): it fails, so he can try again', async () => {
+    const { client } = fakeFunctions({ assign_my_photos: { error: { message: 'TypeError: Load failed' } } })
+    const still = [photo('a', { figure_id: 'f-1', is_main: true }), photo('b', { figure_id: 'f-1', sort_order: 2 })]
+    let reread = 0
+    await expect(sendMyPhotoChange(client, { kind: 'assign', ids: ['a'], figureId: null, copyId: null }, async () => void reread++, () => ({ myPhotos: still }))).rejects.toThrow(/Can’t reach the database/)
+    expect(reread).toBe(1)
+    // One of two is where he asked, the other is not (moved on the other device): not "saved".
+    const partly = [photo('a', { figure_id: 'f-2', is_main: true }), photo('b', { figure_id: 'f-1', is_main: true })]
+    await expect(sendMyPhotoChange(client, { kind: 'assign', ids: ['a', 'b'], figureId: 'f-2', copyId: null }, async () => {}, () => ({ myPhotos: partly }))).rejects.toThrow(/Can’t reach the database/)
+  })
+
+  it('no answer, and the app could not read again either: what it holds proves nothing, so it fails', async () => {
+    const { client } = fakeFunctions({ assign_my_photos: { error: { message: 'TypeError: Load failed' } } })
+    // Memory already shows the photo in Unsorted, but it was not read just now.
+    const held = [photo('a')]
+    await expect(sendMyPhotoChange(client, { kind: 'assign', ids: ['a'], figureId: null, copyId: null }, () => Promise.reject(new Error('offline')), () => ({ myPhotos: held }))).rejects.toThrow(/Can’t reach the database/)
+  })
+
+  it('a deliberate "no" is never turned into "saved", whatever the read that follows shows', async () => {
+    const { client } = fakeFunctions({ assign_my_photos: { error: { code: 'P0001', message: 'That photo has been moved to another place.' } } })
+    const held = [photo('a')]
+    await expect(sendMyPhotoChange(client, { kind: 'assign', ids: ['a'], figureId: null, copyId: null }, async () => {}, () => ({ myPhotos: held }))).rejects.toThrow(/moved to another place/)
+  })
+
+  it('knows when what a change asks for is already so, for each kind of change', () => {
+    const photos = [
+      photo('a', { figure_id: 'f-1', copy_id: 'c-1', is_main: true, sort_order: 1 }),
+      photo('b', { figure_id: 'f-1', sort_order: 2 }),
+      photo('c', { figure_id: 'f-1', sort_order: 3 }),
+      photo('u', { sort_order: 1 }),
+    ]
+    // Put on a figure: every photo named is on it, of exactly the copy asked for ("None" means of no copy).
+    expect(myPhotoChangeDone(photos, { kind: 'assign', ids: ['b', 'c'], figureId: 'f-1', copyId: null })).toBe(true)
+    expect(myPhotoChangeDone(photos, { kind: 'assign', ids: ['a', 'b'], figureId: 'f-1', copyId: null })).toBe(false)
+    expect(myPhotoChangeDone(photos, { kind: 'assign', ids: ['a'], figureId: 'f-1', copyId: 'c-1' })).toBe(true)
+    expect(myPhotoChangeDone(photos, { kind: 'assign', ids: ['b'], figureId: 'f-2', copyId: null })).toBe(false)
+    // Back to Unsorted.
+    expect(myPhotoChangeDone(photos, { kind: 'assign', ids: ['u', 'u'], figureId: null, copyId: null })).toBe(true)
+    expect(myPhotoChangeDone(photos, { kind: 'assign', ids: ['u', 'b'], figureId: null, copyId: null })).toBe(false)
+    // A photo this device does not hold, or no photo at all, is never "done".
+    expect(myPhotoChangeDone(photos, { kind: 'assign', ids: ['x'], figureId: null, copyId: null })).toBe(false)
+    expect(myPhotoChangeDone(photos, { kind: 'assign', ids: [], figureId: null, copyId: null })).toBe(false)
+    // Make main: main, on the figure the change names.
+    expect(myPhotoChangeDone(photos, { kind: 'main', id: 'a', figureId: 'f-1' })).toBe(true)
+    expect(myPhotoChangeDone(photos, { kind: 'main', id: 'b', figureId: 'f-1' })).toBe(false)
+    expect(myPhotoChangeDone(photos, { kind: 'main', id: 'a', figureId: 'f-2' })).toBe(false)
+    expect(myPhotoChangeDone(photos, { kind: 'main', id: 'u', figureId: null })).toBe(false)
+    // Which copy: that copy (or none), on the figure the change names.
+    expect(myPhotoChangeDone(photos, { kind: 'copy', id: 'a', figureId: 'f-1', copyId: 'c-1' })).toBe(true)
+    expect(myPhotoChangeDone(photos, { kind: 'copy', id: 'a', figureId: 'f-1', copyId: null })).toBe(false)
+    expect(myPhotoChangeDone(photos, { kind: 'copy', id: 'b', figureId: 'f-1', copyId: null })).toBe(true)
+    expect(myPhotoChangeDone(photos, { kind: 'copy', id: 'b', figureId: 'f-2', copyId: null })).toBe(false)
+    // A new order: numbered 1, 2, 3 as given, all in one place.
+    expect(myPhotoChangeDone(photos, { kind: 'order', ids: ['a', 'b', 'c'] })).toBe(true)
+    expect(myPhotoChangeDone(photos, { kind: 'order', ids: ['b', 'a', 'c'] })).toBe(false)
+    expect(myPhotoChangeDone(photos, { kind: 'order', ids: ['u', 'b'] })).toBe(false)
+    expect(myPhotoChangeDone(photos, { kind: 'order', ids: ['a', 'x'] })).toBe(false)
   })
 
   it('does not read again for any other problem, and says when the database is not ready for photos', async () => {
@@ -285,6 +370,7 @@ describe('a change to stored photos, as it is sent', () => {
     // The same words the database uses.
     expect(MY_PHOTO_COPY_NEEDS_FIGURE).toBe('Choose the figure before saying which copy a photo shows.')
     expect(MY_PHOTO_COPY_OF_ANOTHER).toBe('That copy is not a copy of this figure.')
+    expect(MY_PHOTO_MOVED).toBe('That photo has been moved to another place.')
   })
 })
 
@@ -333,7 +419,25 @@ describe('memory after a change to stored photos', () => {
     })
   })
 
-  it('"Which copy is this?": a photo already on the figure keeps its place and stays main; only the copy changes', () => {
+  it('"Which copy is this?": the photo keeps its place and stays main; only its copy changes', () => {
+    expect(after({ kind: 'copy', id: 'a', figureId: 'f-1', copyId: 'c-2' })).toEqual({ ...places(start), a: ['f-1', 'c-2', 'main', 1] })
+    expect(after({ kind: 'copy', id: 'b', figureId: 'f-1', copyId: null })).toEqual({ ...places(start), b: ['f-1', null, '', 2] })
+    // Nothing to change, a photo this device does not hold, an Unsorted photo: the very same list comes back.
+    expect(applyMyPhotoChange(start, { kind: 'copy', id: 'b', figureId: 'f-1', copyId: 'c-1' })).toBe(start)
+    expect(applyMyPhotoChange(start, { kind: 'copy', id: 'nope', figureId: 'f-1', copyId: 'c-1' })).toBe(start)
+    expect(applyMyPhotoChange(start, { kind: 'copy', id: 'u1', figureId: null, copyId: null })).toBe(start)
+  })
+
+  it('"Which copy is this?" and "Make main" never touch a photo that is not on the figure the change names', () => {
+    // Memory holds photo a on f-1. A change that says it is on f-2 is one the database refuses, so memory stays as it is:
+    // the photo is not moved, f-2's main photo is not replaced, and a is not marked as showing a copy of another figure.
+    expect(applyMyPhotoChange(start, { kind: 'copy', id: 'a', figureId: 'f-2', copyId: 'c-9' })).toBe(start)
+    expect(applyMyPhotoChange(start, { kind: 'copy', id: 'a', figureId: null, copyId: null })).toBe(start)
+    expect(applyMyPhotoChange(start, { kind: 'main', id: 'c', figureId: 'f-2' })).toBe(start)
+    expect(applyMyPhotoChange(start, { kind: 'main', id: 'c', figureId: null })).toBe(start)
+  })
+
+  it('several photos put on a figure and a copy at once: one already there keeps its place and stays main; only its copy changes', () => {
     expect(after({ kind: 'assign', ids: ['a', 'b'], figureId: 'f-1', copyId: 'c-2' })).toMatchObject({ a: ['f-1', 'c-2', 'main', 1], b: ['f-1', 'c-2', '', 2], c: ['f-1', null, '', 3] })
     expect(after({ kind: 'assign', ids: ['b'], figureId: 'f-1', copyId: null })).toMatchObject({ b: ['f-1', null, '', 2] })
     // Nothing to change: the very same objects come back.
@@ -342,12 +446,12 @@ describe('memory after a change to stored photos', () => {
   })
 
   it('a new main photo: the figure’s other photos stop being main, other figures are left alone', () => {
-    const out = applyMyPhotoChange(start, { kind: 'main', id: 'c' })
+    const out = applyMyPhotoChange(start, { kind: 'main', id: 'c', figureId: 'f-1' })
     expect(places(out)).toMatchObject({ a: ['f-1', null, '', 1], c: ['f-1', null, 'main', 3], d: ['f-2', null, 'main', 1] })
     expect(out[3]).toBe(start[3])
     // An Unsorted photo cannot be a main photo, and a photo this device does not hold changes nothing.
-    expect(applyMyPhotoChange(start, { kind: 'main', id: 'u1' })).toBe(start)
-    expect(applyMyPhotoChange(start, { kind: 'main', id: 'nope' })).toBe(start)
+    expect(applyMyPhotoChange(start, { kind: 'main', id: 'u1', figureId: null })).toBe(start)
+    expect(applyMyPhotoChange(start, { kind: 'main', id: 'nope', figureId: 'f-1' })).toBe(start)
   })
 
   it('a new order: 1, 2, 3 as given; a photo not named (added on the other device) follows, never lands in the middle', () => {
@@ -362,7 +466,8 @@ describe('memory after a change to stored photos', () => {
     const before = structuredClone(start)
     applyMyPhotoChange(start, { kind: 'assign', ids: ['a', 'u1'], figureId: 'f-2', copyId: null })
     applyMyPhotoChange(start, { kind: 'order', ids: ['c', 'b', 'a'] })
-    applyMyPhotoChange(start, { kind: 'main', id: 'b' })
+    applyMyPhotoChange(start, { kind: 'main', id: 'b', figureId: 'f-1' })
+    applyMyPhotoChange(start, { kind: 'copy', id: 'b', figureId: 'f-1', copyId: 'c-2' })
     expect(start).toEqual(before)
   })
 })
@@ -481,7 +586,9 @@ describe('memory and the database functions of migration 0014 follow the same ru
 
     let worked = 0
     let refused = 0
-    const kinds = { assign: 0, main: 0, order: 0 }
+    const kinds = { assign: 0, main: 0, copy: 0, order: 0 }
+    // Where this device holds a photo: what its screen shows, and so what "Make main" and "Which copy is this?" send.
+    const heldOn = (id: string) => memory.find((item) => item.id === id)?.figure_id ?? null
     for (let step = 0; step < 260; step += 1) {
       if (step % 13 === 12) {
         // Two devices adding at once can leave photos with the same number (and a plain record starts at 0).
@@ -497,8 +604,15 @@ describe('memory and the database functions of migration 0014 follow the same ru
         const figureId = next() < 0.25 ? null : pick(figures)
         const copyId = figureId !== null && next() < 0.4 ? pick(copiesOf.get(next() < 0.9 ? figureId : pick(figures))!) : null
         change = { kind: 'assign', ids: some(ids, 4), figureId, copyId }
-      } else if (roll < 0.75) {
-        change = { kind: 'main', id: pick(ids) }
+      } else if (roll < 0.68) {
+        const id = pick(ids)
+        change = { kind: 'main', id, figureId: heldOn(id) }
+      } else if (roll < 0.8) {
+        // "Which copy is this?": mostly a copy of the photo's own figure or "none", sometimes a copy of another figure.
+        const id = pick(ids)
+        const figureId = heldOn(id)
+        const copyId = next() < 0.3 ? null : pick(copiesOf.get(figureId !== null && next() < 0.85 ? figureId : pick(figures))!)
+        change = { kind: 'copy', id, figureId, copyId }
       } else {
         // Mostly the photos of one place in a shuffled order, sometimes with one left out, sometimes a mix that must be refused.
         const place = next() < 0.25 ? null : pick(figures)
@@ -520,7 +634,7 @@ describe('memory and the database functions of migration 0014 follow the same ru
         }
       } else {
         refused += 1
-        expect(why, `step ${step}`).toMatch(/That copy is not a copy of this figure\.|Put this photo on a figure first\.|Those photos are not all on the same figure\./)
+        expect(why, `step ${step}`).toMatch(/That copy is not a copy of this figure\.|Put this photo on a figure first\.|Those photos are not all on the same figure\.|Choose the figure before saying which copy a photo shows\./)
       }
       const held = await readPhotos(pg)
       expect(places(memory), `step ${step}: ${JSON.stringify(change)}`).toEqual(places(held))
@@ -530,9 +644,10 @@ describe('memory and the database functions of migration 0014 follow the same ru
       for (const figure of figures) expect(held.filter((item) => item.figure_id === figure && item.is_main).length).toBeLessThanOrEqual(1)
       expect(held.some((item) => item.figure_id === null && (item.is_main || item.copy_id !== null))).toBe(false)
     }
-    // The walk really did exercise all three functions, and their refusals.
+    // The walk really did exercise all four functions, and their refusals.
     expect(kinds.assign).toBeGreaterThan(60)
-    expect(kinds.main).toBeGreaterThan(15)
+    expect(kinds.main).toBeGreaterThan(10)
+    expect(kinds.copy).toBeGreaterThan(10)
     expect(kinds.order).toBeGreaterThan(25)
     expect(refused).toBeGreaterThan(10)
     expect(worked + refused).toBeGreaterThan(200)
@@ -553,6 +668,80 @@ describe('memory and the database functions of migration 0014 follow the same ru
     expect(places(memory)).toEqual(places(held))
     // And a fresh read settles to the very same thing.
     expect(settleMyPhotos(held, figures.filter((figure) => figure !== busiest.figure).map((id) => ({ id })), [])).toEqual(held.map((item) => ({ ...item, copy_id: null })))
+    await pg.close()
+  }, 60_000)
+
+  it('a device with old data cannot move a photo back or change another figure’s main photo: it is refused, nothing changes, and it reads again', async () => {
+    const pg = await throwawayDatabase()
+    const one = async (sql: string, params?: unknown[]) => ((await pg.query(sql, params)).rows as Row[])[0].id as string
+    const brand = await one(`insert into public.brands (name) values ('Thrilljoy') returning id`)
+    const release = await one(`insert into public.releases (brand_id, name) values ($1, 'PIX! Batman') returning id`, [brand])
+    const figureF = await one(`insert into public.figures (release_id, name, variant) values ($1, 'The Flash', 'Hero') returning id`, [release])
+    const figureG = await one(`insert into public.figures (release_id, name, variant) values ($1, 'The Flash', 'Chase') returning id`, [release])
+    const copyOfF = await one(`insert into public.copies (release_id, figure_id, bucket, status) values ($1, $2, 'for_sale', 'in_hand') returning id`, [release, figureF])
+    const copyOfG = await one(`insert into public.copies (release_id, figure_id, bucket, status) values ($1, $2, 'for_sale', 'in_hand') returning id`, [release, figureG])
+    // X is the main photo of F and Y and W are its other photos; Z is the main photo of G.
+    const [X, Y, W, Z] = [uuid(1), uuid(2), uuid(3), uuid(4)]
+    for (const [id, figure, main, sort] of [[X, figureF, true, 1], [Y, figureF, false, 2], [W, figureF, false, 3], [Z, figureG, true, 1]] as const) {
+      const paths = myPhotoPaths(U1, id)
+      await pg.query(`insert into public.my_photos (id, figure_id, path, thumb_path, bytes, is_main, sort_order) values ($1, $2, $3, $4, 400000, $5, $6)`, [id, figure, paths.path, paths.thumb_path, main, sort])
+    }
+
+    // The phone reads everything, and is then left open on F's page.
+    let phone = await readPhotos(pg)
+    // On the Mac he moves X and W to G (X showing G's copy). F's main photo is now Y.
+    expect(await sendToDatabase(pg, { kind: 'assign', ids: [X, W], figureId: figureG, copyId: copyOfG })).toBeNull()
+    const onTheMac = places(await readPhotos(pg))
+    expect(onTheMac).toMatchObject({ [X]: [figureG, copyOfG, '', 2], [W]: [figureG, copyOfG, '', 3], [Y]: [figureF, null, 'main', 2], [Z]: [figureG, null, 'main', 1] })
+
+    // The phone's way to the database: the real functions, answering the way the app's connection does.
+    let reads = 0
+    const client = {
+      rpc: async (name: string, args: Record<string, unknown>) => {
+        expect(myPhotoCall(change)).toEqual({ fn: name, args })
+        const why = await sendToDatabase(pg, change)
+        return why === null ? { data: null, error: null } : { data: null, error: { code: 'P0001', message: why } }
+      },
+    } as unknown as SupabaseClient
+    let change: MyPhotoChange
+    const fromThePhone = async (sent: MyPhotoChange) => {
+      change = sent
+      // As the app does it: send; when it worked, the same change in memory; a refusal reads everything again first.
+      await sendMyPhotoChange(client, sent, async () => {
+        reads += 1
+        phone = await readPhotos(pg)
+      })
+      phone = applyMyPhotoChange(phone, sent)
+    }
+
+    // What the phone's screen still shows: X, W and Y on F.
+    const tries: MyPhotoChange[] = [
+      // "Which copy is this?" on X, as F's page offers it: one of F's copies, and "None".
+      { kind: 'copy', id: X, figureId: figureF, copyId: copyOfF },
+      { kind: 'copy', id: X, figureId: figureF, copyId: null },
+      // "Make main" on W, which the phone holds as an ordinary photo of F.
+      { kind: 'main', id: W, figureId: figureF },
+    ]
+    for (const [index, sent] of tries.entries()) {
+      // Each try starts from the old memory again (the phone had not caught up).
+      phone = phone.map((item) => (item.id === X ? { ...item, figure_id: figureF, copy_id: null, is_main: true, sort_order: 1 } : item.id === W ? { ...item, figure_id: figureF, copy_id: null, sort_order: 3 } : item.id === Y ? { ...item, is_main: false } : item))
+      const problem = await fromThePhone(sent).catch((thrown: unknown) => thrown)
+      expect(problem, JSON.stringify(sent)).toBeInstanceOf(DataError)
+      expect((problem as DataError).message).toBe(`${MY_PHOTO_MOVED} Nothing was changed.`)
+      // Nothing the Mac did was undone: X is not back on F, its copy is still on it, and G's main photo is still Z.
+      expect(places(await readPhotos(pg)), JSON.stringify(sent)).toEqual(onTheMac)
+      // And the phone has read again, so it now shows what is true.
+      expect(reads).toBe(index + 1)
+      expect(places(phone)).toEqual(onTheMac)
+    }
+
+    // Once it has caught up, the same taps on G's page work, and memory follows the database.
+    await fromThePhone({ kind: 'main', id: W, figureId: figureG })
+    await fromThePhone({ kind: 'copy', id: X, figureId: figureG, copyId: null })
+    const held = places(await readPhotos(pg))
+    expect(held).toMatchObject({ [X]: [figureG, null, '', 2], [W]: [figureG, copyOfG, 'main', 3], [Z]: [figureG, null, '', 1], [Y]: [figureF, null, 'main', 2] })
+    expect(places(phone)).toEqual(held)
+    expect(reads).toBe(tries.length)
     await pg.close()
   }, 60_000)
 

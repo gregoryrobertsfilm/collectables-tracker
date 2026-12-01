@@ -10,6 +10,7 @@ import {
   cameraWords,
   codeFromAddress,
   differentBarcode,
+  GETTING_READER,
   initialCamera,
   LOOKING,
   mustAsk,
@@ -18,7 +19,10 @@ import {
   pickerRows,
   readTyped,
   scanOutcome,
+  scanStage,
   sendBarcode,
+  stageLine,
+  STARTING,
   type CameraState,
 } from './scan-state'
 
@@ -64,6 +68,17 @@ describe('how the screen opens', () => {
 describe('what the browser says about permission', () => {
   it('starts the camera by itself only when it is already allowed', () => {
     expect(cameraStep(CHECKING, { type: 'permission', permission: 'granted' })).toEqual(ON)
+  })
+
+  it('never starts the camera by itself in a page that is not in view, even when it is already allowed', () => {
+    // A tab opened in the background: nothing would ever tell the scanner to switch the camera off again.
+    expect(cameraStep(CHECKING, { type: 'permission', permission: 'granted', hidden: true })).toEqual(ASK)
+    expect(cameraRunning(cameraStep(CHECKING, { type: 'permission', permission: 'granted', hidden: true }), null)).toBe(false)
+    // In view, it starts as before.
+    expect(cameraStep(CHECKING, { type: 'permission', permission: 'granted', hidden: false })).toEqual(ON)
+    // Being out of view changes nothing about the other answers.
+    expect(cameraStep(CHECKING, { type: 'permission', permission: 'ask', hidden: true })).toEqual(ASK)
+    expect(cameraStep(CHECKING, { type: 'permission', permission: 'refused', hidden: true })).toEqual(REFUSED)
   })
 
   it('waits for "Start the camera" when the phone has still to ask', () => {
@@ -194,6 +209,31 @@ describe('the words for each camera state', () => {
   })
 })
 
+describe('what a running scan says it is doing', () => {
+  it('says "Looking for a barcode" only once the scanner is really looking, not as soon as the camera shows a picture', () => {
+    // The camera is being started: no picture yet.
+    expect(scanStage(false, false)).toBe('starting')
+    // The picture is showing, but on a weak signal the barcode reader is still being fetched: nothing is being read.
+    expect(scanStage(true, false)).toBe('getting-reader')
+    // The scanner has said it is about to look.
+    expect(scanStage(true, true)).toBe('looking')
+    // (Should the scanner speak a moment before the picture reports itself: it is looking.)
+    expect(scanStage(false, true)).toBe('looking')
+  })
+
+  it('has a true line for each stage, and the waiting one points to typing the numbers', () => {
+    expect(stageLine('starting')).toBe(STARTING)
+    expect(stageLine('getting-reader')).toBe(GETTING_READER)
+    expect(stageLine('looking')).toBe(LOOKING)
+    expect(STARTING).toContain('Starting the camera')
+    expect(GETTING_READER).toContain('Getting the barcode reader')
+    expect(GETTING_READER).toContain('weak signal')
+    expect(GETTING_READER).toContain('type the numbers below')
+    expect(GETTING_READER).not.toContain('Looking')
+    expect(new Set([STARTING, GETTING_READER, LOOKING]).size).toBe(3)
+  })
+})
+
 describe('the barcode in the address', () => {
   it('is its digits, whatever else was written with them', () => {
     expect(codeFromAddress(UPC)).toBe(UPC)
@@ -290,11 +330,12 @@ describe('the releases "Which release is this?" offers', () => {
       title: 'PIX! Beetlejuice',
       detail: 'Thrilljoy · Beetlejuice (Hero), Beetlejuice (striped) (Chase), Beetlejuice (glow) (Rare Chase)',
       otherBarcode: null,
+      savedBarcode: null,
     })
   })
 
   it('shows a Pop under its own name, with its line and license', () => {
-    expect(pickerRows(db, catalogue, 'burr', UNKNOWN).rows[0]).toEqual({ releaseId: 'r-burr', title: 'Aaron Burr #02', detail: 'Funko · Pop! Broadway · Hamilton', otherBarcode: POP })
+    expect(pickerRows(db, catalogue, 'burr', UNKNOWN).rows[0]).toEqual({ releaseId: 'r-burr', title: 'Aaron Burr #02', detail: 'Funko · Pop! Broadway · Hamilton', otherBarcode: POP, savedBarcode: POP })
     expect(pickerRows(db, catalogue, 'king george', UNKNOWN).rows[0].detail).toBe('Funko · Hamilton')
   })
 
@@ -362,6 +403,16 @@ describe('a barcode already on a release', () => {
     expect(pickerRows(db, catalogue, 'lucky', UNKNOWN).rows[0].otherBarcode).toBeNull()
   })
 
+  it('goes on each row exactly as this device holds it, to be sent with the save as "what I saw"', () => {
+    expect(pickerRows(db, catalogue, 'harry potter', UNKNOWN).rows[0].savedBarcode).toBe(UPC)
+    expect(pickerRows(db, catalogue, 'lucky', UNKNOWN).rows[0].savedBarcode).toBeNull()
+    // Not tidied: the save must match what is stored, letter for letter.
+    const spaced: Db = { ...db, releases: db.releases.map((item) => (item.id === 'r-hp' ? { ...item, barcode: ' 0 36000 29145 2 ' } : item)) }
+    const row = pickerRows(spaced, buildCatalogue(spaced), 'harry potter', UNKNOWN).rows[0]
+    expect(row.savedBarcode).toBe(' 0 36000 29145 2 ')
+    expect(row.otherBarcode).toBe('0 36000 29145 2')
+  })
+
   it('must be asked about before it is replaced, and only then', () => {
     expect(mustAsk({ otherBarcode: UPC })).toBe(true)
     expect(mustAsk({ otherBarcode: null })).toBe(false)
@@ -369,23 +420,53 @@ describe('a barcode already on a release', () => {
 })
 
 describe('saving a barcode on a release', () => {
-  it('sends the barcode alone, to that release, once', async () => {
-    const update = vi.fn(async () => {})
-    expect(await sendBarcode('r-one', UNKNOWN, update)).toBeNull()
-    expect(update).toHaveBeenCalledTimes(1)
-    expect(update).toHaveBeenCalledWith('r-one', { barcode: UNKNOWN })
+  it('sends the barcode alone, to that release, once, with the barcode this device saw there', async () => {
+    const setReleaseBarcode = vi.fn(async () => {})
+    expect(await sendBarcode('r-one', UNKNOWN, null, { setReleaseBarcode })).toBeNull()
+    expect(setReleaseBarcode).toHaveBeenCalledTimes(1)
+    expect(setReleaseBarcode).toHaveBeenCalledWith('r-one', UNKNOWN, null)
+    expect(await sendBarcode('r-hp', UNKNOWN, UPC, { setReleaseBarcode })).toBeNull()
+    expect(setReleaseBarcode).toHaveBeenLastCalledWith('r-hp', UNKNOWN, UPC)
+  })
+
+  it('a phone holding old data does not replace a barcode saved since on the other device: it is told, and the next tap asks', async () => {
+    // What is really stored: the Mac has just put a barcode on Lucky Cat. The phone's memory (`db`) still shows none.
+    let stored: Db = { ...db, releases: db.releases.map((item) => (item.id === 'r-one' ? { ...item, barcode: UPC } : item)) }
+    const refused = 'The barcode saved on this release was changed on your other device, so nothing was saved. Check what it shows now, then tap again.'
+    const store = {
+      // The store's rule (saveReleaseBarcode, tested with the data layer): save only where the release still holds what the phone saw.
+      setReleaseBarcode: vi.fn(async (id: string, code: string, expected: string | null) => {
+        const now = stored.releases.find((item) => item.id === id)
+        if (!now || (now.barcode ?? null) !== expected) throw new Error(refused)
+        stored = { ...stored, releases: stored.releases.map((item) => (item.id === id ? { ...item, barcode: code } : item)) }
+      }),
+    }
+    const stale = pickerRows(db, catalogue, 'lucky', UNKNOWN).rows[0]
+    expect(stale.releaseId).toBe('r-one')
+    // On old data the phone sees nothing to ask about...
+    expect(mustAsk(stale)).toBe(false)
+    // ...but the save says what it saw (no barcode), so nothing is replaced and he is told why.
+    expect(await sendBarcode(stale.releaseId, UNKNOWN, stale.savedBarcode, store)).toBe(refused)
+    expect(stored.releases.find((item) => item.id === 'r-one')?.barcode).toBe(UPC)
+    // The store has read again by then; the row drawn from what is really there asks first.
+    const fresh = pickerRows(stored, buildCatalogue(stored), 'lucky', UNKNOWN).rows[0]
+    expect(mustAsk(fresh)).toBe(true)
+    expect(fresh.otherBarcode).toBe(UPC)
+    // "Replace it" sends the barcode he was shown, and that is saved.
+    expect(await sendBarcode(fresh.releaseId, UNKNOWN, fresh.savedBarcode, store)).toBeNull()
+    expect(stored.releases.find((item) => item.id === 'r-one')?.barcode).toBe(UNKNOWN)
   })
 
   it('gives back the app\'s own words when the save is refused', async () => {
-    const update = vi.fn(async () => {
+    const setReleaseBarcode = vi.fn(async () => {
       throw new Error('That record no longer exists. It may have been removed on your other device.')
     })
-    expect(await sendBarcode('r-one', UNKNOWN, update)).toBe('That record no longer exists. It may have been removed on your other device.')
+    expect(await sendBarcode('r-one', UNKNOWN, null, { setReleaseBarcode })).toBe('That record no longer exists. It may have been removed on your other device.')
   })
 
   it('says something plain when the failure has no words of its own', async () => {
     const plain = 'The barcode could not be saved. Check your connection and try again.'
-    expect(await sendBarcode('r-one', UNKNOWN, async () => Promise.reject(new Error('')))).toBe(plain)
-    expect(await sendBarcode('r-one', UNKNOWN, async () => Promise.reject('offline'))).toBe(plain)
+    expect(await sendBarcode('r-one', UNKNOWN, null, { setReleaseBarcode: async () => Promise.reject(new Error('')) })).toBe(plain)
+    expect(await sendBarcode('r-one', UNKNOWN, null, { setReleaseBarcode: async () => Promise.reject('offline') })).toBe(plain)
   })
 })

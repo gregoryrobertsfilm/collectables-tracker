@@ -7,8 +7,10 @@ import { buildCatalogue, type Catalogue, type Entry } from '../lib/catalogue/bui
 import { baseDb } from '../lib/listing-text/test-fixtures'
 import type { UploadItem } from '../lib/photos/mine'
 import { PictureError } from '../lib/photos/resize'
-import { createUploads, UNSORTED, type PhotoSender } from '../lib/photos/uploads'
-import { DownloadPhotos, gatherPhotos, MyPhotosCard, UploadList } from './MyPhotosCard'
+import { createUploads, photoUploads, UNSORTED, type PhotoSender } from '../lib/photos/uploads'
+import { DownloadPhotos, gatherPhotos, MyPhotosCard, PhotoViewer, UploadList, type ViewerStart } from './MyPhotosCard'
+import { saveAsMain, saveWhichCopy, sendToUnsorted, type PhotoSaver } from './photo-saves'
+import { closedBecause } from './photo-words'
 
 /**
  * The "Your photos" card of a figure's page drawn to text (no browser): with photos, empty,
@@ -71,6 +73,28 @@ function choices(html: string): string[] {
   if (!select) throw new Error('no select')
   return [...select[1].matchAll(/<option value="[^"]*"( selected="")?>([^<]*)<\/option>/g)].map((option) => `${option[1] ? '*' : ''}${option[2]}`)
 }
+/** The large view of one of Draco's photos, as it would be part-way through a tap. */
+function viewer(id: string, start: ViewerStart, data: Db = db): { html: string; text: string } {
+  const entry = entryOf(data)
+  const shown = entry.myPhotos.find((one) => one.id === id)
+  if (!shown) throw new Error('no such photo')
+  return draw(<PhotoViewer entry={entry} photo={shown} onOpen={() => {}} onClose={() => {}} start={start} />)
+}
+/** True when the parts appear in the text in this order, each after the one before. */
+const ascending = (text: string, ...parts: string[]) => {
+  let from = 0
+  for (const part of parts) {
+    const at = text.indexOf(part, from)
+    if (at < 0) return false
+    from = at + part.length
+  }
+  return true
+}
+/** The words on the one button that shows it is at work (its spinner), or null when none is. */
+const working = (html: string) => {
+  const found = [...html.matchAll(/<button[^>]*aria-busy="true"[^>]*>(.*?)<\/button>/g)].map((match) => match[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
+  return found.length === 1 ? found[0] : found.length === 0 ? null : found
+}
 const item = (id: string, state: UploadItem['state'], more: Partial<UploadItem> = {}): UploadItem => ({ id, file: new Blob(['x']), name: `${id}.HEIC`, state, message: null, canRetry: true, ...more })
 const nothing = () => {}
 
@@ -106,6 +130,31 @@ describe('“Your photos” on a figure’s page', () => {
     // Nothing is being added, so no progress line and no list of failures.
     expect(text).not.toContain('Adding')
     expect(text).not.toContain('Could not be added')
+  })
+
+  it('says where a photo’s original is without promising one for a photo taken with the button', () => {
+    const { text } = draw(<MyPhotosCard entry={entryOf(db)} />)
+    expect(text).toContain('A photo chosen from your library stays as it is on your phone; one taken with the “Add photos” button is normally kept only in the app.')
+    expect(text).not.toContain('the photo on your phone stays as it is')
+  })
+
+  it('while photos are still being added to this figure, “Download all” waits and says why', () => {
+    // Each photo that lands changes the set, which would start a download afresh without a word.
+    photoUploads.add([{ id: 'on-its-way', file: new Blob(['x']), name: 'IMG_1.jpg' }], { figureId: 'f-draco', copyId: null })
+    try {
+      const { html, text } = draw(<MyPhotosCard entry={entryOf(db)} />)
+      expect(buttons(html)).toContain('*Download all 3 (.zip)')
+      expect(text).toContain('Wait until the photos being added are done, then download.')
+      // Photos on their way to another figure do not hold this one up.
+      const other = draw(<MyPhotosCard entry={entryOf(db, 'f-bella')} />)
+      expect(buttons(other.html)).toContain('Download this photo')
+      expect(other.text).not.toContain('Wait until the photos being added are done')
+    } finally {
+      photoUploads.reset()
+    }
+    const after = draw(<MyPhotosCard entry={entryOf(db)} />)
+    expect(buttons(after.html)).toContain('Download all 3 (.zip)')
+    expect(after.text).not.toContain('Wait until the photos being added are done')
   })
 
   it('a single photo is downloaded as it is, not as a zip', () => {
@@ -177,9 +226,170 @@ describe('one photo, opened large', () => {
   })
 
   it('a photo that is no longer on this figure closes the large view', () => {
-    const { html } = draw(<MyPhotosCard entry={entryOf(db)} openId="p-loose" />)
+    const { html, text } = draw(<MyPhotosCard entry={entryOf(db)} openId="p-loose" />)
     expect(html).toContain('Open photo 1 of 3')
     expect(html).not.toContain('Send back to Unsorted')
+    // Nothing was refused, so nothing is said about it.
+    expect(html).not.toContain('bg-warn-soft')
+    expect(text).not.toContain('no longer on this figure')
+  })
+
+  it('when it closed because a change was refused (the photo was moved on his other device), the card says what the app said', () => {
+    // He tapped "Make main" on p-loose; the Mac had moved it; the app read again, so it is no longer among this figure's photos.
+    const MOVED = 'That photo has been moved to another place. Nothing was changed.'
+    const { html, text } = draw(<MyPhotosCard entry={entryOf(db)} openId="p-loose" said={{ id: 'p-loose', what: 'main', text: MOVED }} />)
+    expect(html).not.toContain('Send back to Unsorted')
+    expect(html).toMatch(/role="status" class="[^"]*bg-warn-soft/)
+    // Said above the photos that are really here, without "You can tap it again": there is nothing left to tap.
+    expect(ascending(text, 'Your photos', `${MOVED} The photo you had open is no longer on this figure, so it has been closed.`, 'Tap a photo to see it large')).toBe(true)
+    expect(text).not.toContain('You can tap it again')
+  })
+
+  it('what was said about one photo is not shown for another, nor while that photo is still open', () => {
+    const SAID = 'Can’t reach the database. Check your internet connection and try again.'
+    // About a photo other than the one that closed.
+    expect(draw(<MyPhotosCard entry={entryOf(db)} openId="p-loose" said={{ id: 'p-tear', what: 'main', text: SAID }} />).text).not.toContain(SAID)
+    // The photo is still here and open: the large view says it itself, under the button; the card adds nothing.
+    const open = draw(<MyPhotosCard entry={entryOf(db)} openId="p-tear" said={{ id: 'p-tear', what: 'unsort', text: SAID }} />)
+    expect(open.text).toContain('Send back to Unsorted')
+    expect(open.text).not.toContain('no longer on this figure')
+  })
+
+  it('“Send back to Unsorted” that was done although its answer was lost closes quietly: nothing says it failed', () => {
+    // The change reached the database, the reply did not; the app read again and p-loose is in Unsorted, as he asked.
+    const OFFLINE = 'Can’t reach the database. Check your internet connection and try again.'
+    const { html, text } = draw(<MyPhotosCard entry={entryOf(db)} openId="p-loose" said={{ id: 'p-loose', what: 'unsort', text: OFFLINE }} />)
+    expect(html).toContain('Open photo 1 of 3')
+    expect(html).not.toContain('bg-warn-soft')
+    expect(text).not.toContain('try again')
+    expect(text).not.toContain('no longer on this figure')
+  })
+
+  it('“Send back to Unsorted” that failed while the photo went somewhere else is still said', () => {
+    const OFFLINE = 'Can’t reach the database. Check your internet connection and try again.'
+    const CLOSED = `${OFFLINE} The photo you had open is no longer on this figure, so it has been closed.`
+    // Put on another figure on his other device: it is not in Unsorted, so what he asked for was not done.
+    expect(draw(<MyPhotosCard entry={entryOf(db)} openId="p-bella" said={{ id: 'p-bella', what: 'unsort', text: OFFLINE }} />).text).toContain(CLOSED)
+    // Removed on his other device.
+    expect(draw(<MyPhotosCard entry={entryOf(db)} openId="p-gone" said={{ id: 'p-gone', what: 'unsort', text: OFFLINE }} />).text).toContain(CLOSED)
+  })
+})
+
+describe('what the card says when the large view closed after a change failed', () => {
+  const OFFLINE = 'Can’t reach the database. Check your internet connection and try again.'
+
+  it('says what the app said, and that the photo is no longer on this figure', () => {
+    expect(closedBecause(OFFLINE, false, false)).toBe(`${OFFLINE} The photo you had open is no longer on this figure, so it has been closed.`)
+    // Another change was refused because the photo had been sent to Unsorted on his other device: that is still news.
+    expect(closedBecause('That photo has been moved to another place. Nothing was changed.', false, true)).toContain('no longer on this figure')
+    // He asked for Unsorted but the photo is not there.
+    expect(closedBecause(OFFLINE, true, false)).toContain('no longer on this figure')
+  })
+
+  it('says nothing when he asked for Unsorted and the photo is in Unsorted: it was done', () => {
+    expect(closedBecause(OFFLINE, true, true)).toBeNull()
+  })
+})
+
+describe('what a tap in the large view asks the store to do', () => {
+  const store = () => {
+    const calls: Array<[string, ...unknown[]]> = []
+    const saver: PhotoSaver = {
+      setMainMyPhoto: async (...args) => void calls.push(['setMainMyPhoto', ...args]),
+      setMyPhotoCopy: async (...args) => void calls.push(['setMyPhotoCopy', ...args]),
+      assignMyPhotos: async (...args) => void calls.push(['assignMyPhotos', ...args]),
+    }
+    return { saver, calls }
+  }
+
+  it('“Make main” names the figure this page shows the photo on, so a photo moved since is left alone', async () => {
+    const { saver, calls } = store()
+    await saveAsMain(saver, 'p-tear', 'f-draco')
+    expect(calls).toEqual([['setMainMyPhoto', 'p-tear', 'f-draco']])
+  })
+
+  it('“Which copy is this?” changes the copy only, naming the figure: it never goes through the action that moves photos', async () => {
+    const { saver, calls } = store()
+    await saveWhichCopy(saver, 'p-tear', 'f-draco', 'C-0124')
+    await saveWhichCopy(saver, 'p-tear', 'f-draco', null)
+    expect(calls).toEqual([
+      ['setMyPhotoCopy', 'p-tear', 'f-draco', 'C-0124'],
+      ['setMyPhotoCopy', 'p-tear', 'f-draco', null],
+    ])
+  })
+
+  it('“Send back to Unsorted” is the move he asked for: no figure, no copy', async () => {
+    const { saver, calls } = store()
+    await sendToUnsorted(saver, 'p-tear')
+    expect(calls).toEqual([['assignMyPhotos', ['p-tear'], null, null]])
+  })
+
+  it('a refusal comes back to whoever asked, so the screen can say it', async () => {
+    const refusing: PhotoSaver = {
+      setMainMyPhoto: async () => Promise.reject(new Error('That photo has been moved to another place. Nothing was changed.')),
+      setMyPhotoCopy: async () => Promise.reject(new Error('That photo has been moved to another place. Nothing was changed.')),
+      assignMyPhotos: async () => {},
+    }
+    await expect(saveAsMain(refusing, 'p-tear', 'f-draco')).rejects.toThrow('has been moved to another place')
+    await expect(saveWhichCopy(refusing, 'p-tear', 'f-draco', null)).rejects.toThrow('has been moved to another place')
+  })
+})
+
+describe('one photo, opened large: a change being saved, and one that failed', () => {
+  const FAILED = 'The change could not be saved. Check your connection. You can tap it again.'
+
+  it('a failed “Make main” or move says so right under those buttons, not at the foot of the view', () => {
+    for (const what of ['main', 'earlier', 'later'] as const) {
+      const { html, text } = viewer('p-tear', { error: { what, text: FAILED } })
+      expect(ascending(text, 'Make main', 'Move earlier', 'Move later', FAILED, 'Which copy is this?', 'Download this photo', 'Send back to Unsorted', 'Remove this photo')).toBe(true)
+      expect(text.split(FAILED)).toHaveLength(2)
+      expect(html).toContain('role="alert"')
+    }
+  })
+
+  it('a failed choice of copy says so right under the box', () => {
+    const { text } = viewer('p-tear', { error: { what: 'copy', text: FAILED } })
+    expect(ascending(text, 'Move later', 'Which copy is this?', 'It is saved as soon as you choose.', FAILED, 'Download this photo')).toBe(true)
+    expect(text.split(FAILED)).toHaveLength(2)
+  })
+
+  it('a failed “Send back to Unsorted” or “Remove” says so under those, at the foot', () => {
+    for (const what of ['unsort', 'remove'] as const) {
+      const { text } = viewer('p-tear', { error: { what, text: FAILED } })
+      expect(ascending(text, 'Send back to Unsorted', 'Remove this photo', FAILED)).toBe(true)
+      expect(text.split(FAILED)).toHaveLength(2)
+    }
+  })
+
+  it('the spinner is on the button he tapped: “Move later” for later, “Move earlier” for earlier', () => {
+    expect(working(viewer('p-tear', { busy: 'later' }).html)).toBe('Move later')
+    expect(working(viewer('p-back', { busy: 'earlier' }).html)).toBe('Move earlier')
+    expect(working(viewer('p-tear', { busy: 'main' }).html)).toBe('Make main')
+    // Nothing else can be tapped meanwhile.
+    expect(buttons(viewer('p-tear', { busy: 'later' }).html).filter((words) => !words.startsWith('*'))).toEqual(['All photos'])
+  })
+
+  it('while a choice of copy is saved the box keeps showing the choice, and says it is saving', () => {
+    // p-back shows no particular copy in memory; he has just chosen C-0124.
+    const { html, text } = viewer('p-back', { busy: 'copy', pendingCopy: 'C-0124' })
+    expect(choices(html)).toEqual(['None: it could be any copy', 'C-0123 · Thrilljoy Selling Bag 05 · For sale', '*C-0124 · No storage set · Greg’s'])
+    expect(ascending(text, 'It is saved as soon as you choose.', 'Saving your choice…', 'Download this photo')).toBe(true)
+    // Choosing "None" for a photo that named a copy shows "None" while it is saved.
+    expect(choices(viewer('p-tear', { busy: 'copy', pendingCopy: null }).html)[0]).toBe('*None: it could be any copy')
+    // Nothing being saved: the stored copy, and no "saving" line.
+    const still = viewer('p-tear', {})
+    expect(choices(still.html)[1]).toBe('*C-0123 · Thrilljoy Selling Bag 05 · For sale')
+    expect(still.text).not.toContain('Saving your choice')
+  })
+
+  it('asked before removing: a photo taken with the button exists only here, so download it first', () => {
+    const { html, text } = viewer('p-tear', { confirmRemove: true })
+    expect(text).toContain('Remove this photo from the app for good? A photo you chose from your phone’s library is still there.')
+    expect(text).toContain('A photo you took with the “Add photos” button is normally only here: download it first if you want to keep it.')
+    expect(text).not.toContain('not touched')
+    // The download button is above the question.
+    expect(ascending(text, 'Download this photo', 'Remove this photo from the app for good?', 'Yes, remove it', 'Keep it')).toBe(true)
+    expect(buttons(html)).toContain('Yes, remove it')
   })
 })
 
@@ -266,6 +476,31 @@ describe('getting the photos ready to save', () => {
     // p1 was kept from the first try.
     expect(asked).toEqual(['p1', 'p2', 'p2', 'p3'])
     expect(numbers).toEqual([2, 3])
+    expect(file.mime).toBe('application/zip')
+  })
+
+  it('stops fetching once the button has gone or the set of photos changed, and makes no file', async () => {
+    const fetched = new Map<string, Uint8Array<ArrayBuffer>>()
+    const asked: string[] = []
+    let gone = false
+    const fetchOne = async (one: MyPhoto) => {
+      asked.push(one.id)
+      // He opens a photo large (or another photo lands) while the first one is on its way.
+      gone = true
+      return bytes(one.id)
+    }
+    await expect(gatherPhotos(files, 'x photos.zip', fetchOne, fetched, undefined, when, () => gone)).rejects.toThrow()
+    // The one already on its way finished; the other two were never asked for.
+    expect(asked).toEqual(['p1'])
+    // Stopped after the very last photo: still no file for a button that is no longer there.
+    asked.length = 0
+    gone = false
+    await expect(gatherPhotos([files[0]], 'x photos.zip', fetchOne, new Map(), undefined, when, () => gone)).rejects.toThrow()
+    expect(asked).toEqual(['p1'])
+    // Never stopped: all of them, as before.
+    asked.length = 0
+    const file = await gatherPhotos(files, 'x photos.zip', async (one) => (asked.push(one.id), bytes(one.id)), new Map(), undefined, when, () => false)
+    expect(asked).toEqual(['p1', 'p2', 'p3'])
     expect(file.mime).toBe('application/zip')
   })
 

@@ -29,8 +29,11 @@ export type CameraState =
   | { kind: 'problem'; problem: CameraFault; retry: boolean }
 
 export type CameraEvent =
-  /** What the browser said about camera permission when the screen opened. */
-  | { type: 'permission'; permission: CameraPermission }
+  /**
+   * What the browser said about camera permission when the screen opened. `hidden` = the page
+   * is not in view at that moment (a tab opened in the background, or restored behind another).
+   */
+  | { type: 'permission'; permission: CameraPermission; hidden?: boolean }
   /** He tapped "Start the camera" or "Try the camera again". */
   | { type: 'start' }
   /** The scanner stopped and said why. */
@@ -45,14 +48,17 @@ export function initialCamera(supported: boolean): CameraState {
 
 /**
  * The camera's next state. The camera is asked for without a tap only when the browser says
- * it is already allowed; otherwise he taps "Start the camera" first.
+ * it is already allowed AND the page is in view; otherwise he taps "Start the camera" first.
+ * A page that is not in view never starts the camera by itself: nothing would tell the
+ * scanner to stop it again (a page that was never shown is never "hidden" afterwards), so
+ * the camera would stay on behind his back.
  */
 export function cameraStep(state: CameraState, event: CameraEvent): CameraState {
   switch (event.type) {
     case 'permission':
       // A late answer never undoes something he has already tapped.
       if (state.kind !== 'checking') return state
-      if (event.permission === 'granted') return { kind: 'on' }
+      if (event.permission === 'granted') return event.hidden ? { kind: 'ask', stopped: false } : { kind: 'on' }
       if (event.permission === 'refused') return { kind: 'problem', problem: 'camera-refused', retry: true }
       return { kind: 'ask', stopped: false }
     case 'start':
@@ -136,8 +142,34 @@ export function cameraWords(state: CameraState): CameraWords {
   }
 }
 
+/**
+ * What a running scan is doing, in the order it happens: the camera is being started (the
+ * phone may be asking about it); the camera's picture is showing but the barcode reader is
+ * still being fetched, so nothing is being read yet; the picture is being looked at.
+ */
+export type ScanStage = 'starting' | 'getting-reader' | 'looking'
+
+/**
+ * The stage of a running scan. `live` = the camera's picture is showing; `looking` = the
+ * scanner has said it is about to look at the picture (its `onLooking`). The screen says
+ * "Looking for a barcode" only then: a picture on the screen does not mean it is being read.
+ */
+export function scanStage(live: boolean, looking: boolean): ScanStage {
+  if (looking) return 'looking'
+  return live ? 'getting-reader' : 'starting'
+}
+
+/** The line under the camera's picture while the camera is being started. */
+export const STARTING = 'Starting the camera… Your phone may ask whether this app can use the camera.'
+/** The line while the camera is showing but the reader has not arrived (the scanner gives up after a limit and says so). */
+export const GETTING_READER = 'Getting the barcode reader… This can take a moment on a weak signal. You can type the numbers below instead.'
 /** The line under the camera's picture while it is looking. */
 export const LOOKING = 'Looking for a barcode. Hold the box steady with the barcode inside the frame.'
+
+/** The line under the camera's picture for each stage of a running scan. */
+export function stageLine(stage: ScanStage): string {
+  return stage === 'looking' ? LOOKING : stage === 'getting-reader' ? GETTING_READER : STARTING
+}
 
 /** Why a chosen photo gave no barcode, in plain words. */
 export function photoProblemText(problem: PhotoProblem): string {
@@ -204,6 +236,12 @@ export type PickerRow = {
   detail: string
   /** A DIFFERENT barcode already saved on this release, as it is written there; null when it has none. */
   otherBarcode: string | null
+  /**
+   * The release's barcode exactly as this device's memory holds it (not tidied), or null. It
+   * is sent with the save as "what I saw", so a barcode put there since on his other device
+   * is not replaced without the question being asked.
+   */
+  savedBarcode: string | null
 }
 
 /** At most this many releases are offered; typing more of the name narrows them. */
@@ -267,7 +305,7 @@ export function pickerRows(
         ? [figures[0]?.figure?.pop_line ?? '', release.license ?? '']
         : [(scanSummary(db, catalogue, release.id)?.rows ?? []).filter((row) => row.entry.kind === 'figure').map((row) => row.label).join(', ')]
       const detail = [brandName.get(release.brand_id) ?? '', ...labels].filter((part) => part !== '').join(' · ')
-      return { score: best.get(release.id) ?? 0, row: { releaseId: release.id, title, detail, otherBarcode: differentBarcode(release, code) } }
+      return { score: best.get(release.id) ?? 0, row: { releaseId: release.id, title, detail, otherBarcode: differentBarcode(release, code), savedBarcode: release.barcode ?? null } }
     })
     .sort((a, b) => b.score - a.score || a.row.title.localeCompare(b.row.title, 'en', { numeric: true, sensitivity: 'base' }) || a.row.releaseId.localeCompare(b.row.releaseId))
   return { rows: all.slice(0, PICKER_MAX).map((item) => item.row), more: Math.max(0, all.length - PICKER_MAX) }
@@ -279,13 +317,27 @@ export function mustAsk(row: Pick<PickerRow, 'otherBarcode'>): boolean {
 }
 
 /**
- * Saves the barcode on a release: the barcode alone is sent, so nothing else about the
- * release can be undone by a phone holding old data. Gives back null when it is saved, or
- * what to tell him when it is not. Sending the same thing again after a failure is safe.
+ * The store's way to save a barcode from this screen (`actions.setReleaseBarcode`): it saves
+ * the barcode ONLY if the release still holds `expected` (the barcode this device saw,
+ * exactly as stored; null for none). If the release holds something else by now it saves
+ * nothing, reads again, and fails in plain words (unless the release already holds this very
+ * code, which counts as saved, so a retry after a lost answer is safe). The picker then
+ * redraws from what is really there and the next tap asks "Replace it?".
  */
-export async function sendBarcode(releaseId: string, code: string, updateRelease: (id: string, patch: { barcode: string }) => Promise<void>): Promise<string | null> {
+export type BarcodeSaver = {
+  setReleaseBarcode: (id: string, code: string, expected: string | null) => Promise<void>
+}
+
+/**
+ * Saves the barcode on a release: the barcode alone is sent, so nothing else about the
+ * release can be undone by a phone holding old data, and it is sent together with the
+ * barcode the picker was drawn from (`expected`), so a different barcode saved since on his
+ * other device is never replaced without asking. Gives back null when it is saved, or what
+ * to tell him when it is not. Sending the same thing again after a failure is safe.
+ */
+export async function sendBarcode(releaseId: string, code: string, expected: string | null, store: BarcodeSaver): Promise<string | null> {
   try {
-    await updateRelease(releaseId, { barcode: code })
+    await store.setReleaseBarcode(releaseId, code, expected)
     return null
   } catch (error) {
     return error instanceof Error && error.message.trim() !== '' ? error.message : 'The barcode could not be saved. Check your connection and try again.'

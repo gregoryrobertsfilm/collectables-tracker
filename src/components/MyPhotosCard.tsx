@@ -10,7 +10,10 @@ import { COULD_NOT_ADD, photoUploads, type UploadPlace } from '../lib/photos/upl
 import { usePhotoUrl } from '../lib/photos/urls'
 import { Labeled } from './forms'
 import { IconCamera, IconChevronLeft, IconChevronRight, IconDownload, IconStar, IconTrash } from './icons'
+import { bringIntoView } from './into-view'
 import { PhotoTile } from './Photo'
+import { saveAsMain, saveWhichCopy, sendToUnsorted } from './photo-saves'
+import { CARD_NOTE, closedBecause, removeQuestion } from './photo-words'
 import { Button, Card, CountBadge, inputClass, Notice, Spinner } from './ui'
 
 /**
@@ -159,6 +162,8 @@ export function PhotoUploader({ place, everything = false, label = 'Add photos',
 
 const JPEG = 'image/jpeg'
 const ZIP = 'application/zip'
+/** Why an abandoned download ended. Never shown: by then there is no button left to show it under. */
+const STOPPED = 'The download was stopped.'
 
 export type ReadyFile = { name: string; content: Uint8Array<ArrayBuffer>; mime: string }
 
@@ -166,7 +171,9 @@ export type ReadyFile = { name: string; content: Uint8Array<ArrayBuffer>; mime: 
  * Fetches the photos one at a time and makes the file to save: one photo as it is (a JPEG
  * under its own name), several as one .zip. `fetched` remembers what has been fetched, so
  * a second try after a dropped connection fetches only what is still missing. `onNumber`
- * is told which photo is being fetched (1 for the first).
+ * is told which photo is being fetched (1 for the first). `stopped` is asked before each
+ * photo: once it says yes (the button has gone, or the set of photos changed) nothing more
+ * is fetched and no file is made, so an abandoned download does not go on using his data.
  */
 // oxlint-disable-next-line react/only-export-components -- the work behind the download button, kept with it
 export async function gatherPhotos(
@@ -176,13 +183,16 @@ export async function gatherPhotos(
   fetched: Map<string, Uint8Array<ArrayBuffer>>,
   onNumber: (number: number) => void = () => {},
   when: Date = new Date(),
+  stopped: () => boolean = () => false,
 ): Promise<ReadyFile> {
   if (files.length === 0) throw new Error('There are no photos to download.')
   for (const [index, file] of files.entries()) {
+    if (stopped()) throw new Error(STOPPED)
     if (fetched.has(file.photo.id)) continue
     onNumber(index + 1)
     fetched.set(file.photo.id, await fetchOne(file.photo))
   }
+  if (stopped()) throw new Error(STOPPED)
   const parts = files.map((file) => ({ name: file.name, data: fetched.get(file.photo.id) as Uint8Array<ArrayBuffer> }))
   return files.length === 1 ? { name: parts[0].name, content: parts[0].data, mime: JPEG } : { name: zipName, content: zipFiles(parts, when), mime: ZIP }
 }
@@ -196,7 +206,8 @@ type DownloadStep = { at: 'idle' } | { at: 'getting'; number: number } | { at: '
  * Photos already fetched are kept while this is on screen, so a second try after a dropped
  * connection carries on where it stopped.
  *
- * Give it a `key` made from the photos, so a changed set starts afresh.
+ * Give it a `key` made from the photos, so a changed set starts afresh. When that happens,
+ * or the button leaves the screen, a download still under way stops fetching.
  */
 export function DownloadPhotos({ files, zipName, idle, disabled = false }: { files: Array<{ photo: MyPhoto; name: string }>; zipName: string; idle: string; disabled?: boolean }) {
   const { actions } = useData()
@@ -219,9 +230,18 @@ export function DownloadPhotos({ files, zipName, idle, disabled = false }: { fil
     working.current = true
     setNote(null)
     try {
-      const file = await gatherPhotos(files, zipName, actions.fetchMyPhoto, fetched, (number) => {
-        if (alive.current) setStep({ at: 'getting', number })
-      })
+      const file = await gatherPhotos(
+        files,
+        zipName,
+        actions.fetchMyPhoto,
+        fetched,
+        (number) => {
+          if (alive.current) setStep({ at: 'getting', number })
+        },
+        undefined,
+        // Gone from the screen (or replaced because the set of photos changed): fetch no more.
+        () => !alive.current,
+      )
       if (alive.current) setStep({ at: 'ready', file })
     } catch (problem) {
       if (!alive.current) return
@@ -334,17 +354,58 @@ function toTop(element: HTMLElement | null): void {
 
 const NO_COPY = ''
 
+/** Each thing the large view can save. "earlier" and "later" are apart so the spinner is on the button he tapped. */
+export type ViewerAction = 'main' | 'earlier' | 'later' | 'copy' | 'unsort' | 'remove'
+type ViewerError = { what: ViewerAction; text: string }
+
+/** For tests only: the large view as it would be part-way through a tap. The card never passes it. */
+export type ViewerStart = { busy?: ViewerAction; error?: ViewerError; confirmRemove?: boolean; pendingCopy?: string | null }
+
+/**
+ * A change that failed, said right under the control that was tapped and brought into view:
+ * the large view is taller than a phone's screen, so a message at its foot would not be seen.
+ */
+function Failed({ error, after }: { error: ViewerError | null; after: ViewerAction[] }) {
+  if (!error || !after.includes(error.what)) return null
+  return (
+    <div ref={bringIntoView}>
+      <Notice tone="bad">{error.text}</Notice>
+    </div>
+  )
+}
+
 /**
  * One photo, large, with everything that can be done to it: make it the main photo, move it
  * earlier or later, say which copy it shows, send it back to Unsorted, download it, remove it.
- * Every change is saved the moment it is tapped; one that fails says so right here and can
- * simply be tapped again.
+ * Every change is saved the moment it is tapped; one that fails says so right under what was
+ * tapped and can simply be tapped again.
+ *
+ * `onSaid(id, said)` tells the card which change to this photo failed and what the app said
+ * about it (null once a change has worked). The card needs it for the one case this view
+ * cannot show itself: the photo was moved or removed on his other device, the app read
+ * again, and this view closed.
  */
-export function PhotoViewer({ entry, photo, onOpen, onClose }: { entry: Entry; photo: MyPhoto; onOpen: (id: string) => void; onClose: () => void }) {
+export function PhotoViewer({
+  entry,
+  photo,
+  onOpen,
+  onClose,
+  onSaid,
+  start,
+}: {
+  entry: Entry
+  photo: MyPhoto
+  onOpen: (id: string) => void
+  onClose: () => void
+  onSaid?: (id: string, said: { what: ViewerAction; text: string } | null) => void
+  start?: ViewerStart
+}) {
   const { actions } = useData()
-  const [busy, setBusy] = useState<'main' | 'move' | 'copy' | 'unsort' | 'remove' | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [confirmRemove, setConfirmRemove] = useState(false)
+  const [busy, setBusy] = useState<ViewerAction | null>(start?.busy ?? null)
+  const [error, setError] = useState<ViewerError | null>(start?.error ?? null)
+  const [confirmRemove, setConfirmRemove] = useState(start?.confirmRemove ?? false)
+  // The copy just chosen, shown in the box while it is being saved. undefined = nothing is being saved.
+  const [pendingCopy, setPendingCopy] = useState<string | null | undefined>(start?.pendingCopy)
   const photos = entry.myPhotos
   const at = Math.max(
     0,
@@ -361,15 +422,18 @@ export function PhotoViewer({ entry, photo, onOpen, onClose }: { entry: Entry; p
   const past = photo.copy_id === null ? undefined : entry.pastCopies.find((view) => view.copy.id === photo.copy_id)
   const known = photo.copy_id === null || past !== undefined || owned.some((view) => view.copy.id === photo.copy_id)
 
-  async function run(what: NonNullable<typeof busy>, action: () => Promise<void>) {
+  async function run(what: ViewerAction, action: () => Promise<void>) {
     if (busy) return
     setBusy(what)
     setError(null)
     try {
       await action()
       setConfirmRemove(false)
+      onSaid?.(photo.id, null)
     } catch (problem) {
-      setError(`${problem instanceof Error && problem.message.trim() !== '' ? problem.message : 'That could not be saved.'} You can tap it again.`)
+      const said = problem instanceof Error && problem.message.trim() !== '' ? problem.message : 'That could not be saved.'
+      setError({ what, text: `${said} You can tap it again.` })
+      onSaid?.(photo.id, { what, text: said })
     } finally {
       setBusy(null)
     }
@@ -386,7 +450,19 @@ export function PhotoViewer({ entry, photo, onOpen, onClose }: { entry: Entry; p
   function move(direction: MoveDirection) {
     const next = moved(order, photo.id, direction)
     // The same list back means there is nowhere to move it: nothing to save.
-    if (next !== order) void run('move', () => actions.orderMyPhotos(next))
+    if (next !== order) void run(direction, () => actions.orderMyPhotos(next))
+  }
+
+  function makeMain() {
+    // The figure this view shows the photo on goes with it: a photo moved since on his other device is left alone.
+    if (figureId !== null) void run('main', () => saveAsMain(actions, photo.id, figureId))
+  }
+
+  function chooseCopy(copyId: string | null) {
+    if (busy || figureId === null || copyId === photo.copy_id) return
+    // The box keeps showing what he chose while it is saved; if the save fails it goes back and the message under it says why.
+    setPendingCopy(copyId)
+    void run('copy', () => saveWhichCopy(actions, photo.id, figureId, copyId)).finally(() => setPendingCopy(undefined))
   }
 
   return (
@@ -417,53 +493,59 @@ export function PhotoViewer({ entry, photo, onOpen, onClose }: { entry: Entry; p
         </p>
       ) : (
         <div className="space-y-2">
-          <Button variant="secondary" className="w-full" busy={busy === 'main'} disabled={busy !== null} onClick={() => run('main', () => actions.setMainMyPhoto(photo.id))}>
+          <Button variant="secondary" className="w-full" busy={busy === 'main'} disabled={busy !== null} onClick={() => makeMain()}>
             <IconStar size={20} /> Make main
           </Button>
           <div className="grid grid-cols-2 gap-2">
-            <Button variant="secondary" busy={busy === 'move'} disabled={busy !== null || !choices.earlier} onClick={() => move('earlier')}>
+            <Button variant="secondary" busy={busy === 'earlier'} disabled={busy !== null || !choices.earlier} onClick={() => move('earlier')}>
               Move earlier
             </Button>
-            <Button variant="secondary" disabled={busy !== null || !choices.later} onClick={() => move('later')}>
+            <Button variant="secondary" busy={busy === 'later'} disabled={busy !== null || !choices.later} onClick={() => move('later')}>
               Move later
             </Button>
           </div>
+          <Failed error={error} after={['main', 'earlier', 'later']} />
         </div>
       )}
 
       {/* Nothing to choose from for a figure he holds no copy of (unless the photo already names one). */}
       {owned.length === 0 && photo.copy_id === null ? null : (
-        <Labeled label="Which copy is this?" hint="Optional. Say it when the photo shows one particular copy, such as the one with a flaw. It is saved as soon as you choose.">
-          <select
-            className={inputClass}
-            value={photo.copy_id ?? NO_COPY}
-            disabled={busy !== null || figureId === null}
-            onChange={(event) => {
-              const copyId = event.target.value === NO_COPY ? null : event.target.value
-              if (copyId !== photo.copy_id) void run('copy', () => actions.assignMyPhotos([photo.id], figureId, copyId))
-            }}
-          >
-            <option value={NO_COPY}>None: it could be any copy</option>
-            {owned.map((view) => (
-              <option key={view.copy.id} value={view.copy.id}>
-                {copyChoice(view, false)}
-              </option>
-            ))}
-            {past ? <option value={past.copy.id}>{copyChoice(past, true)}</option> : null}
-            {known || photo.copy_id === null ? null : <option value={photo.copy_id}>A copy that is no longer on this figure</option>}
-          </select>
-        </Labeled>
+        <div className="space-y-2">
+          <Labeled label="Which copy is this?" hint="Optional. Say it when the photo shows one particular copy, such as the one with a flaw. It is saved as soon as you choose.">
+            <select
+              className={inputClass}
+              value={(busy === 'copy' && pendingCopy !== undefined ? pendingCopy : photo.copy_id) ?? NO_COPY}
+              disabled={busy !== null || figureId === null}
+              onChange={(event) => chooseCopy(event.target.value === NO_COPY ? null : event.target.value)}
+            >
+              <option value={NO_COPY}>None: it could be any copy</option>
+              {owned.map((view) => (
+                <option key={view.copy.id} value={view.copy.id}>
+                  {copyChoice(view, false)}
+                </option>
+              ))}
+              {past ? <option value={past.copy.id}>{copyChoice(past, true)}</option> : null}
+              {known || photo.copy_id === null ? null : <option value={photo.copy_id}>A copy that is no longer on this figure</option>}
+            </select>
+          </Labeled>
+          {busy === 'copy' ? (
+            <p role="status" className="flex items-center gap-2 text-sm font-medium text-ink-2">
+              <Spinner /> Saving your choice…
+            </p>
+          ) : null}
+          <Failed error={error} after={['copy']} />
+        </div>
       )}
 
       <DownloadPhotos key={`${photo.id} ${name}`} files={[{ photo, name }]} zipName={zipFileName(label)} idle="Download this photo" disabled={busy !== null} />
 
-      <Button variant="secondary" className="w-full" busy={busy === 'unsort'} disabled={busy !== null} onClick={() => run('unsort', () => actions.assignMyPhotos([photo.id], null, null))}>
+      <Button variant="secondary" className="w-full" busy={busy === 'unsort'} disabled={busy !== null} onClick={() => run('unsort', () => sendToUnsorted(actions, photo.id))}>
         Send back to Unsorted
       </Button>
 
       {confirmRemove ? (
         <div className="space-y-2">
-          <Notice tone="warn">Remove this photo from the app for good? The photo in your phone’s own library is not touched.</Notice>
+          <Notice tone="warn">{removeQuestion(1)}</Notice>
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" busy={busy === 'remove'} disabled={busy !== null} onClick={() => run('remove', () => actions.removeMyPhoto(photo.id))}>
               Yes, remove it
@@ -479,25 +561,53 @@ export function PhotoViewer({ entry, photo, onOpen, onClose }: { entry: Entry; p
         </Button>
       )}
 
-      {error ? <Notice tone="bad">{error}</Notice> : null}
+      <Failed error={error} after={['unsort', 'remove']} />
     </div>
   )
 }
 
 /* ---------- The card on a figure's page ---------- */
 
+/** A change to one photo, made in the large view, that failed: which photo, which change, and what the app said. */
+type FailedChange = { id: string; what: ViewerAction; text: string }
+
 /**
  * "Your photos" on a figure's page: his own photos of the actual item, in his order. Add
  * many at once (they go straight on this figure), tap one to open it large, download them
- * all as one .zip. `openId` opens the card on one photo (used by tests; the page never passes it).
+ * all as one .zip. `openId` opens the card on one photo, and `said` is which change to it
+ * failed and what the app said about it (both used by tests; the page never passes them).
  */
-export function MyPhotosCard({ entry, openId = null }: { entry: Entry; openId?: string | null }) {
+export function MyPhotosCard({ entry, openId = null, said: saidAtStart = null }: { entry: Entry; openId?: string | null; said?: FailedChange | null }) {
+  const { db } = useData()
   const [opened, setOpened] = useState<string | null>(openId)
+  // The change to the photo in the large view that failed, and what the app said about it (see `leftSaying`).
+  const [said, setSaid] = useState<FailedChange | null>(saidAtStart)
+  const uploads = useUploads()
   const figure = entry.figure
   if (!figure) return null
+  // Photos still on their way to this figure. Each one that lands changes the set, which starts
+  // the download afresh, so "Download all" waits until they are all in.
+  const adding = uploads.some((item) => (item.state === 'waiting' || item.state === 'working') && photoUploads.placeOf(item.id).figureId === figure.id)
   const photos = entry.myPhotos
   // A photo that has gone (removed, or sent back to Unsorted) closes the large view by itself.
   const open = photos.find((photo) => photo.id === opened) ?? null
+  // When it closed that way right after a change to that photo was refused (it was moved or
+  // removed on his other device, and the app read again), what the app said goes here, on the
+  // card: said only inside the large view it would vanish with it and he would be told nothing.
+  // Not when the photo is where he asked for it to go: "Send back to Unsorted" was done and only
+  // its answer was lost, so "try again" would be untrue (see `closedBecause`).
+  const leftSaying =
+    open === null && opened !== null && said !== null && said.id === opened
+      ? closedBecause(
+          said.text,
+          said.what === 'unsort',
+          db.myPhotos.some((photo) => photo.id === opened && photo.figure_id === null),
+        )
+      : null
+  const openPhoto = (id: string) => {
+    setSaid(null)
+    setOpened(id)
+  }
   const label = entryLabel(entry)
   const names = zipNames(label, photos.length)
   const codes = new Map([...entry.copies, ...entry.pastCopies].map((view) => [view.copy.id, view.copy.code]))
@@ -508,11 +618,17 @@ export function MyPhotosCard({ entry, openId = null }: { entry: Entry; openId?: 
         <h2 className="flex items-center gap-2 text-headline">
           Your photos <CountBadge>{photos.length}</CountBadge>
         </h2>
-        <p className="mt-0.5 text-sm text-ink-2">Your own photos of the actual item, for listings. Each one is shrunk to listing size as it is added; the photo on your phone stays as it is.</p>
+        <p className="mt-0.5 text-sm text-ink-2">{CARD_NOTE}</p>
       </div>
 
+      {leftSaying !== null ? (
+        <div ref={bringIntoView}>
+          <Notice tone="warn">{leftSaying}</Notice>
+        </div>
+      ) : null}
+
       {open ? (
-        <PhotoViewer entry={entry} photo={open} onOpen={setOpened} onClose={() => setOpened(null)} />
+        <PhotoViewer entry={entry} photo={open} onOpen={openPhoto} onClose={() => setOpened(null)} onSaid={(id, failed) => setSaid(failed === null ? null : { id, ...failed })} />
       ) : photos.length > 0 ? (
         <>
           <ul className="grid grid-cols-3 gap-2 sm:grid-cols-4">
@@ -522,7 +638,7 @@ export function MyPhotosCard({ entry, openId = null }: { entry: Entry; openId?: 
                 <li key={photo.id}>
                   <button
                     type="button"
-                    onClick={() => setOpened(photo.id)}
+                    onClick={() => openPhoto(photo.id)}
                     aria-label={`Open photo ${index + 1} of ${photos.length}${photo.is_main ? ', the main photo' : ''}${code ? `, of copy ${code}` : ''}`}
                     className="press-scale relative block w-full rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                   >
@@ -546,12 +662,16 @@ export function MyPhotosCard({ entry, openId = null }: { entry: Entry; openId?: 
       <PhotoUploader place={{ figureId: figure.id, copyId: null }} />
 
       {!open && photos.length > 0 ? (
-        <DownloadPhotos
-          key={photos.map((photo) => photo.id).join(' ')}
-          files={photos.map((photo, index) => ({ photo, name: names[index] }))}
-          zipName={zipFileName(label)}
-          idle={photos.length === 1 ? 'Download this photo' : `Download all ${photos.length} (.zip)`}
-        />
+        <>
+          <DownloadPhotos
+            key={photos.map((photo) => photo.id).join(' ')}
+            files={photos.map((photo, index) => ({ photo, name: names[index] }))}
+            zipName={zipFileName(label)}
+            idle={photos.length === 1 ? 'Download this photo' : `Download all ${photos.length} (.zip)`}
+            disabled={adding}
+          />
+          {adding ? <p className="text-sm text-ink-3">Wait until the photos being added are done, then download.</p> : null}
+        </>
       ) : null}
 
       <p className="text-sm">

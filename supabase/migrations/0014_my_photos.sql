@@ -13,12 +13,16 @@
 --    id): a signed-in user reaches only their own, and there are no public links.
 --  * assign_my_photos(photo_ids, figure, copy): put photos on a figure (and, if wanted,
 --    on one of its copies), or send them back to Unsorted.
---  * set_main_my_photo(photo): make one photo the main one for its figure.
+--  * set_main_my_photo(photo, figure): make one photo the main one for its figure.
+--  * set_my_photo_copy(photo, figure, copy): say which copy of its figure a photo shows.
 --  * order_my_photos(photo_ids): put a figure's photos (or the Unsorted ones) in order.
+--    The two that change one photo where it is (main, copy) are told which figure the
+--    device believes the photo is on, and refuse when it has been moved since: a phone
+--    with old data must never move a photo back or change another figure's main photo.
 --
 -- Nothing existing is changed: the photos table of reference pictures, the bucket and
 -- its rules stay exactly as they are, no column is added to or removed from a table that
--- already holds data, and no existing function is touched. The three functions run with
+-- already holds data, and no existing function is touched. The four functions run with
 -- the rights of the signed-in user (SECURITY INVOKER), so Row Level Security applies to
 -- everything they do.
 
@@ -108,7 +112,9 @@ grant select, insert, update, delete on table public.my_photos to authenticated;
 --               figure is NULL.
 --
 -- A photo that is already on that figure stays where it is in the order and stays main
--- if it was; only its copy is set (this is how "Which copy is this?" is saved).
+-- if it was; only its copy is set (several photos put on a figure and a copy at once,
+-- some of them already there). "Which copy is this?" for one photo is NOT saved with
+-- this: it uses set_my_photo_copy, which never moves a photo.
 -- A photo that changes place (to another figure, to Unsorted, or out of Unsorted):
 --   * stops being a main photo and goes to the end of the order where it arrives, in the
 --     order given;
@@ -253,8 +259,14 @@ grant execute on function public.assign_my_photos(uuid[], uuid, uuid) to authent
 -- ---------------------------------------------------------------------------------------
 -- set_main_my_photo: make one photo the main one for its figure. The photo must be on a
 -- figure. Asking for the photo that is already the main one changes nothing.
+--
+--   photo    the photo.
+--   figure   the figure the device believes the photo is on. When the photo is somewhere
+--            else by now (moved on the other device), nothing is changed and it says so:
+--            otherwise a phone with old data would replace the main photo of a figure he
+--            was not even looking at.
 -- ---------------------------------------------------------------------------------------
-create or replace function public.set_main_my_photo(photo uuid)
+create or replace function public.set_main_my_photo(photo uuid, figure uuid)
 returns void
 language plpgsql
 security invoker
@@ -277,6 +289,9 @@ begin
   if not found then
     raise exception 'That photo no longer exists.';
   end if;
+  if v_figure is distinct from set_main_my_photo.figure then
+    raise exception 'That photo has been moved to another place.';
+  end if;
   if v_figure is null then
     raise exception 'Put this photo on a figure first. Only a photo on a figure can be its main photo.';
   end if;
@@ -289,8 +304,69 @@ begin
 end;
 $$;
 
-revoke all on function public.set_main_my_photo(uuid) from public, anon;
-grant execute on function public.set_main_my_photo(uuid) to authenticated;
+revoke all on function public.set_main_my_photo(uuid, uuid) from public, anon;
+grant execute on function public.set_main_my_photo(uuid, uuid) to authenticated;
+
+-- ---------------------------------------------------------------------------------------
+-- set_my_photo_copy: say which copy of its figure a photo shows ("Which copy is this?").
+-- Only the copy changes: the photo stays on its figure, in its place, main if it was.
+--
+--   photo    the photo.
+--   figure   the figure the device believes the photo is on. When the photo is somewhere
+--            else by now (moved on the other device), nothing is changed and it says so:
+--            a phone with old data must never move the photo back, nor take the copy off
+--            it where it is now.
+--   copy     one of THAT figure's copies, or NULL for "not said".
+--
+-- Asking for the copy the photo already shows changes nothing.
+-- ---------------------------------------------------------------------------------------
+create or replace function public.set_my_photo_copy(photo uuid, figure uuid, copy uuid)
+returns void
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  uid uuid := (select auth.uid());
+  v_figure uuid;
+begin
+  if uid is null then
+    raise exception 'Not signed in.';
+  end if;
+
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('my_photos ' || uid::text, 0));
+
+  select p.figure_id into v_figure
+  from public.my_photos p
+  where p.id = set_my_photo_copy.photo and p.owner_id = uid
+  for update;
+  if not found then
+    raise exception 'That photo no longer exists.';
+  end if;
+  if v_figure is distinct from set_my_photo_copy.figure then
+    raise exception 'That photo has been moved to another place.';
+  end if;
+
+  if set_my_photo_copy.copy is not null then
+    if v_figure is null then
+      raise exception 'Choose the figure before saying which copy a photo shows.';
+    end if;
+    perform 1 from public.copies c
+    where c.id = set_my_photo_copy.copy and c.owner_id = uid and c.figure_id = v_figure
+    for key share;
+    if not found then
+      raise exception 'That copy is not a copy of this figure.';
+    end if;
+  end if;
+
+  update public.my_photos p set copy_id = set_my_photo_copy.copy
+  where p.id = set_my_photo_copy.photo and p.owner_id = uid
+    and p.copy_id is distinct from set_my_photo_copy.copy;
+end;
+$$;
+
+revoke all on function public.set_my_photo_copy(uuid, uuid, uuid) from public, anon;
+grant execute on function public.set_my_photo_copy(uuid, uuid, uuid) to authenticated;
 
 -- ---------------------------------------------------------------------------------------
 -- order_my_photos: put photos in order.

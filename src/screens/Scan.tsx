@@ -6,7 +6,7 @@ import { Button, Card, inputClass, Notice, PageHeader, Spinner } from '../compon
 import { useData } from '../data/store'
 import type { ScanSummary } from '../lib/barcode/codes'
 import { cameraPermission, cameraSupported, decodeImage, startScanner } from '../lib/barcode/scanner'
-import { cameraRunning, cameraStep, cameraWords, codeFromAddress, initialCamera, LOOKING, mustAsk, photoProblemText, pickerRows, readTyped, scanOutcome, sendBarcode, type CameraState, type PickerRow } from './scan-state'
+import { cameraRunning, cameraStep, cameraWords, codeFromAddress, initialCamera, mustAsk, photoProblemText, pickerRows, readTyped, scanOutcome, scanStage, sendBarcode, stageLine, type CameraState, type PickerRow, type ScanStage } from './scan-state'
 
 /**
  * Scan a barcode (Quick -> "Scan a barcode", /scan).
@@ -21,7 +21,13 @@ import { cameraRunning, cameraStep, cameraWords, codeFromAddress, initialCamera,
  * page returns to the same result. The camera runs only while nothing is being shown: it is
  * switched off the moment a barcode is read, when the screen is left, and when the app goes
  * to the background (the scanner reports that, and "Start the camera" is offered again).
+ * It is never started in a page that is not in view (a tab opened in the background).
  */
+/** True when this page is not in view right now: a background tab, or the app behind another. */
+function pageHidden(): boolean {
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden'
+}
+
 export function Scan() {
   const { db, catalogue } = useData()
   const [params, setParams] = useSearchParams()
@@ -29,6 +35,9 @@ export function Scan() {
   const [camera, setCamera] = useState<CameraState>(() => initialCamera(cameraSupported()))
   // True once the camera's picture is actually showing.
   const [live, setLive] = useState(false)
+  // True once the scanner says it is looking at that picture. Until then the barcode reader may
+  // still be on its way (a weak signal), and the screen must not claim to be looking.
+  const [looking, setLooking] = useState(false)
   // The release a barcode was saved on a moment ago, so the result can say so.
   const [saved, setSaved] = useState<{ code: string; releaseId: string } | null>(null)
   const video = useRef<HTMLVideoElement>(null)
@@ -48,7 +57,7 @@ export function Scan() {
   useEffect(() => {
     let current = true
     void cameraPermission().then((permission) => {
-      if (current) setCamera((state) => cameraStep(state, { type: 'permission', permission }))
+      if (current) setCamera((state) => cameraStep(state, { type: 'permission', permission, hidden: pageHidden() }))
     })
     return () => {
       current = false
@@ -61,14 +70,24 @@ export function Scan() {
   useEffect(() => {
     const element = video.current
     if (!running || !element) return
+    // Never in a page that is not in view: no "hidden" event would follow to switch the camera
+    // off again. "Start the camera" is offered instead, for when he comes to this page.
+    if (pageHidden()) {
+      // oxlint-disable-next-line react/set-state-in-effect -- the page being out of view is only known here, at the moment the camera would start
+      setCamera((state) => cameraStep(state, { type: 'problem', problem: 'camera-stopped' }))
+      return
+    }
     const stop = startScanner(
       element,
       (digits) => latestShow.current(digits),
       (problem) => setCamera((state) => cameraStep(state, { type: 'problem', problem })),
+      undefined,
+      () => setLooking(true),
     )
     return () => {
       stop()
       setLive(false)
+      setLooking(false)
     }
   }, [running])
 
@@ -84,12 +103,8 @@ export function Scan() {
       <PageHeader title="Scan a barcode">Point the camera at the barcode on a box to see what you have of it.</PageHeader>
 
       {/* The camera's picture. The element is always here so the camera has somewhere to show; it is only in view while scanning. */}
-      <Viewfinder video={video} showing={running} live={live} onLive={() => setLive(true)} />
-      {running ? (
-        <p role="status" className="px-1 text-sm text-ink-2">
-          {live ? LOOKING : 'Starting the camera… Your phone may ask whether this app can use the camera.'}
-        </p>
-      ) : null}
+      <Viewfinder video={video} stage={running ? scanStage(live, looking) : null} onLive={() => setLive(true)} />
+      {running ? <ScanStatus stage={scanStage(live, looking)} /> : null}
 
       {code === null ? (
         running ? null : (
@@ -125,18 +140,32 @@ export function Scan() {
   )
 }
 
-/** The camera's picture with a frame to aim the barcode into. */
-function Viewfinder({ video, showing, live, onLive }: { video: RefObject<HTMLVideoElement | null>; showing: boolean; live: boolean; onLive: () => void }) {
+/** The line under the camera's picture: what the scan is doing right now, in true words. */
+export function ScanStatus({ stage }: { stage: ScanStage }) {
   return (
-    <div className={`relative aspect-[4/3] max-h-[70dvh] w-full overflow-hidden rounded-2xl bg-hero ${showing ? '' : 'hidden'}`}>
+    <p role="status" className="px-1 text-sm text-ink-2">
+      {stageLine(stage)}
+    </p>
+  )
+}
+
+/**
+ * The camera's picture with a frame to aim the barcode into. `stage` is null while no scan is
+ * running (the element stays, out of view, so the camera has somewhere to show). The aiming
+ * frame is drawn only while the picture is really being looked at.
+ */
+export function Viewfinder({ video, stage, onLive }: { video: RefObject<HTMLVideoElement | null>; stage: ScanStage | null; onLive: () => void }) {
+  return (
+    <div className={`relative aspect-[4/3] max-h-[70dvh] w-full overflow-hidden rounded-2xl bg-hero ${stage !== null ? '' : 'hidden'}`}>
       <video ref={video} playsInline muted autoPlay onPlaying={onLive} aria-label="What the camera sees" className="absolute inset-0 size-full object-cover" />
-      {live ? (
+      {stage === 'looking' ? (
         // The frame to aim into: a light edge, with everything outside it dimmed so it shows on any picture, even a white box.
         <div
           aria-hidden="true"
+          data-aim-frame=""
           className="pointer-events-none absolute inset-x-[8%] top-1/2 h-[46%] -translate-y-1/2 rounded-2xl border-[3px] border-hero-ink shadow-[0_0_0_100vmax_color-mix(in_srgb,var(--color-hero)_55%,transparent)]"
         />
-      ) : showing ? (
+      ) : stage === 'starting' ? (
         <p aria-hidden="true" className="absolute inset-0 grid place-items-center px-6 text-center text-hero-ink-2">
           Starting the camera…
         </p>
@@ -241,8 +270,9 @@ export function ReleasePicker({ code, onSaved, startWith = '' }: { code: string;
     working.current = true
     setBusy(row.releaseId)
     setProblem(null)
-    // Only the barcode is sent; nothing else about the release is touched.
-    const failed = await sendBarcode(row.releaseId, code, actions.updateRelease)
+    // Only the barcode is sent, with the barcode this row was drawn from: nothing else about the
+    // release is touched, and a different barcode saved since on his other device is not replaced unasked.
+    const failed = await sendBarcode(row.releaseId, code, row.savedBarcode, actions)
     working.current = false
     // Said to the screen even when this picker has already gone: a saved barcode is known at
     // once, so the result takes the picker's place before this line is reached.
@@ -292,13 +322,11 @@ export function ReleasePicker({ code, onSaved, startWith = '' }: { code: string;
       ) : rows.length === 0 ? (
         <div className="space-y-1 rounded-xl bg-surface-2 px-3.5 py-3 text-sm text-ink-2">
           <p>Nothing in your catalogue matches “{typed}”.</p>
-          <p>
-            If this is a new release,{' '}
-            <Link to="/add" state={{ back: `/scan?code=${code}` }} className="font-semibold text-accent underline">
-              add it first
-            </Link>
-            , then scan it again.
-          </p>
+          <p>If this is a new release, add it first, then scan it again.</p>
+          {/* On its own line and a full 44px tall: it is the only way forward from here. */}
+          <Link to="/add" state={{ back: `/scan?code=${code}` }} className="-mb-2 inline-flex min-h-11 items-center font-semibold text-accent underline">
+            Add a new release
+          </Link>
         </div>
       ) : (
         <>

@@ -243,6 +243,53 @@ export async function saveSignature(
   return failed(error)
 }
 
+/** A barcode on a release was changed on the other device after this one last looked. */
+export const BARCODE_CHANGED_ELSEWHERE = 'The barcode saved on this release was changed on your other device, so nothing was saved. Check what it shows now, then tap again.'
+/** The barcode was not saved, and the app could not read again to see why. */
+export const BARCODE_NOT_SAVED = 'The barcode could not be saved. Check your connection and try again.'
+
+/**
+ * Saves a barcode on a release from the Scan screen, but ONLY where the release still holds
+ * the barcode this device saw there (`expected`: exactly as stored, not tidied; null for
+ * none). The screen asks "Replace it?" from what is in memory, so a phone that has not caught
+ * up would otherwise replace, unasked, a barcode typed on the computer since.
+ *
+ * Returns the release as the database now holds it. When the release holds something else by
+ * now, nothing is written and the data is read again (`device.reread`), then:
+ *  - the release is gone: a DataError says so (GONE);
+ *  - it already holds this very code (the other device saved the same one, or an earlier try
+ *    landed and its answer was lost): that counts as saved, so trying again is safe;
+ *  - otherwise a DataError says the barcode was changed elsewhere. The picker has redrawn
+ *    from what is really there by then, so his next tap asks before replacing.
+ * If the read itself fails, nothing is known, and the error says only that it was not saved.
+ */
+export async function saveReleaseBarcode(
+  client: SupabaseClient,
+  id: string,
+  code: string,
+  expected: string | null,
+  device: {
+    memory: () => Pick<Db, 'releases'>
+    reread: () => Promise<unknown>
+    /** True when a release's stored barcode is this code (`releaseHasBarcode`; handed in so this file does not load the barcode rules). */
+    hasCode: (release: Release, code: string) => boolean
+  },
+): Promise<Release> {
+  const unchanged = client.from('releases').update({ barcode: code }).eq('id', id)
+  const { data, error } = await (expected === null ? unchanged.is('barcode', null) : unchanged.eq('barcode', expected)).select(RELEASE_COLUMNS).maybeSingle()
+  if (error) throw new DataError(friendlyDataError(error), error)
+  if (data) return data as unknown as Release
+  const read = await device.reread().then(
+    () => true,
+    () => false,
+  )
+  if (!read) throw new DataError(BARCODE_NOT_SAVED, null)
+  const now = device.memory().releases.find((release) => release.id === id)
+  if (!now) throw new DataError(GONE, null)
+  if (device.hasCode(now, code)) return now
+  throw new DataError(BARCODE_CHANGED_ELSEWHERE, null)
+}
+
 /**
  * Adds a release with its figures (the Add screen: a Hero and Chase release, or a figure on
  * its own such as a Pop). Returns both as the database now holds them.
@@ -724,19 +771,26 @@ export function withMyPhoto(photos: MyPhoto[], saved: MyPhoto): MyPhoto[] {
  * A change to photos that are already stored. Each is one database function:
  *  - `assign`: put photos on a figure (and, if he said, one of its copies), or back to Unsorted (`figureId` null);
  *  - `main`: make one photo the main one of its figure;
+ *  - `copy`: say which copy of its figure one photo shows (null = not said);
  *  - `order`: the photos of one figure (or the Unsorted ones), first to last.
+ *
+ * `main` and `copy` change one photo where it is, so they carry `figureId`: the figure the
+ * screen he tapped showed the photo on. If the photo has been moved since (on the other
+ * device), the database refuses instead of moving it back or changing another figure's main photo.
  */
 export type MyPhotoChange =
   | { kind: 'assign'; ids: string[]; figureId: string | null; copyId: string | null }
-  | { kind: 'main'; id: string }
+  | { kind: 'main'; id: string; figureId: string | null }
+  | { kind: 'copy'; id: string; figureId: string | null; copyId: string | null }
   | { kind: 'order'; ids: string[] }
 
 /**
  * The database function a change goes to, with its arguments under the names the function
  * gives them (every one is always sent; a blank is null). null when there is nothing to send.
  */
-export function myPhotoCall(change: MyPhotoChange): { fn: 'assign_my_photos' | 'set_main_my_photo' | 'order_my_photos'; args: Record<string, unknown> } | null {
-  if (change.kind === 'main') return { fn: 'set_main_my_photo', args: { photo: change.id } }
+export function myPhotoCall(change: MyPhotoChange): { fn: 'assign_my_photos' | 'set_main_my_photo' | 'set_my_photo_copy' | 'order_my_photos'; args: Record<string, unknown> } | null {
+  if (change.kind === 'main') return { fn: 'set_main_my_photo', args: { photo: change.id, figure: change.figureId } }
+  if (change.kind === 'copy') return { fn: 'set_my_photo_copy', args: { photo: change.id, figure: change.figureId, copy: change.copyId } }
   const ids = eachOnce(change.ids)
   if (ids.length === 0) return null
   if (change.kind === 'order') return { fn: 'order_my_photos', args: { photo_ids: ids } }
@@ -746,6 +800,8 @@ export function myPhotoCall(change: MyPhotoChange): { fn: 'assign_my_photos' | '
 /** Said before anything is sent, in the database's own words. */
 export const MY_PHOTO_COPY_NEEDS_FIGURE = 'Choose the figure before saying which copy a photo shows.'
 export const MY_PHOTO_COPY_OF_ANOTHER = 'That copy is not a copy of this figure.'
+/** What the database says when a photo is no longer on the figure the screen showed it on. */
+export const MY_PHOTO_MOVED = 'That photo has been moved to another place.'
 
 /** A photo can be of a copy only while it is on that copy's figure. Throws, in plain words, when it is not. */
 export function checkMyPhotoPlace(db: Pick<Db, 'copies'>, figureId: string | null, copyId: string | null): void {
@@ -757,27 +813,67 @@ export function checkMyPhotoPlace(db: Pick<Db, 'copies'>, figureId: string | nul
 }
 
 /**
- * Sends a change to photos to its database function. True when something was sent and it
- * worked; false when there was nothing to send (an empty list).
+ * True when what a change asks for is already so in `photos`: every photo named is held and
+ * is exactly where, and as, the change would leave it. Used after a lost answer, on photos
+ * just read from the database, to tell "it was saved after all" from "it was not".
+ */
+export function myPhotoChangeDone(photos: MyPhoto[], change: MyPhotoChange): boolean {
+  const byId = new Map(photos.map((photo) => [photo.id, photo]))
+  if (change.kind === 'main') {
+    const chosen = byId.get(change.id)
+    return chosen !== undefined && chosen.figure_id !== null && chosen.figure_id === change.figureId && chosen.is_main
+  }
+  if (change.kind === 'copy') {
+    const chosen = byId.get(change.id)
+    return chosen !== undefined && chosen.figure_id !== null && chosen.figure_id === change.figureId && chosen.copy_id === change.copyId
+  }
+  const ids = eachOnce(change.ids)
+  if (ids.length === 0) return false
+  const named = ids.map((id) => byId.get(id))
+  if (change.kind === 'order') {
+    // All in one place, numbered 1, 2, 3 in the order given: what the database function leaves.
+    const place = named[0]?.figure_id
+    return named.every((photo, index) => photo !== undefined && photo.figure_id === place && photo.sort_order === index + 1)
+  }
+  // On the figure asked for (or in Unsorted), of the copy asked for (or of none).
+  return named.every((photo) => photo !== undefined && photo.figure_id === change.figureId && photo.copy_id === change.copyId)
+}
+
+/**
+ * Sends a change to photos to its database function. True when it was saved; false when
+ * there was nothing to send (an empty list).
  *
  * When the database refuses on purpose (a photo, the figure or the copy was removed on the
- * other device), or gives no answer at all (the connection dropped, so the change may have
- * been made all the same), `reread` is run before the error is thrown, so the screen shows
- * what is true. Sending the same change again is always safe: done twice, it changes nothing more.
+ * other device, or the photo was moved there), `reread` is run before the error is thrown,
+ * so the screen shows what is true.
+ *
+ * When there is no answer at all (the connection dropped), the change may have been made
+ * all the same, so `reread` is run and, if it worked and `memory` now shows exactly what
+ * was asked for, the change counts as saved: saying "try again" then would be false, and
+ * for a photo that has left the screen there would be nothing to try. If the read failed
+ * too, or shows anything else, the error is thrown so he can try again. Sending the same
+ * change again is always safe: done twice, it changes nothing more.
  */
-export async function sendMyPhotoChange(client: SupabaseClient, change: MyPhotoChange, reread: () => Promise<unknown>): Promise<boolean> {
+export async function sendMyPhotoChange(client: SupabaseClient, change: MyPhotoChange, reread: () => Promise<unknown>, memory?: () => Pick<Db, 'myPhotos'>): Promise<boolean> {
   const call = myPhotoCall(change)
   if (call === null) return false
   const { error } = await client.rpc(call.fn, call.args)
   if (error) {
-    if (error.code === 'P0001' || !error.code) await reread().catch(() => {})
+    if (error.code === 'P0001') await reread().catch(() => {})
+    else if (!error.code) {
+      const read = await reread().then(
+        () => true,
+        () => false,
+      )
+      if (read && memory && myPhotoChangeDone(memory().myPhotos, change)) return true
+    }
     throw new DataError(friendlyDataError(error), error)
   }
   return true
 }
 
 /**
- * Memory after a change the database has made: the same rules as the three database
+ * Memory after a change the database has made: the same rules as the four database
  * functions of migration 0014, so the two cannot drift apart (tested against the real
  * functions on a throwaway database). A photo this device does not hold is skipped.
  */
@@ -787,8 +883,16 @@ export function applyMyPhotoChange(photos: MyPhoto[], change: MyPhotoChange): My
 
   if (change.kind === 'main') {
     const chosen = byId.get(change.id)
-    if (!chosen || chosen.figure_id === null) return photos
+    // Only where the change says the photo is: the database refuses anything else.
+    if (!chosen || chosen.figure_id === null || chosen.figure_id !== change.figureId) return photos
     return photos.map((photo) => (photo.figure_id === chosen.figure_id && photo.is_main !== (photo.id === chosen.id) ? { ...photo, is_main: photo.id === chosen.id } : photo))
+  }
+
+  if (change.kind === 'copy') {
+    const chosen = byId.get(change.id)
+    // Only the copy changes, and only for a photo on the figure the change names.
+    if (!chosen || chosen.figure_id === null || chosen.figure_id !== change.figureId || chosen.copy_id === change.copyId) return photos
+    return photos.map((photo) => (photo.id === chosen.id ? { ...photo, copy_id: change.copyId } : photo))
   }
 
   const named = eachOnce(change.ids).filter((id) => byId.has(id))

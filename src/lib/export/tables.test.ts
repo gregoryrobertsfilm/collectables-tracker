@@ -369,6 +369,9 @@ describe('the full export', () => {
     expect(notHere).toContain('- The picture files (pictures.csv only says which figures have them).')
     expect(notHere).toContain('- Your own photo files (my-photos.csv only lists them).')
     expect(notHere).toContain('choose Download all')
+    // It does not promise an original on the phone for a photo that was taken inside the app.
+    expect(notHere.replace(/\r\n\s*/g, ' ')).toContain("Photos you chose from your phone's library still have their originals there; a photo taken inside the app is normally only in the app.")
+    expect(text).not.toContain('The photos on your phone are the originals')
     for (const file of files.slice(1)) {
       const at = text.indexOf(`\r\n${file.name} `)
       expect(at, file.name).toBeGreaterThan(-1)

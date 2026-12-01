@@ -81,7 +81,7 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     let rfBefore = { shape: '', sync: '' }
     // ...taken again just after 0013 (0014, which follows it, adds a table and functions of its own).
     let rfAfter = { shape: '', sync: '' }
-    // 0014 adds one table, three functions and a trigger, and must change nothing that was there. Everything there
+    // 0014 adds one table, four functions and a trigger, and must change nothing that was there. Everything there
     // is in the app's tables AND in the file storage (columns, rules, functions with who may run them, policies,
     // indexes, triggers, each table's lock and rights, the buckets), leaving out what 0014 itself adds.
     const mpExisting = async (): Promise<string> => ((await db.query(`
@@ -94,7 +94,7 @@ describe('the database changes, rehearsed on a throwaway database', () => {
              (select string_agg(p.pronamespace::regnamespace::text || '.' || p.proname || ' ' || pg_get_function_identity_arguments(p.oid) || ' ' || md5(pg_get_functiondef(p.oid)) || ' ' || coalesce(p.proacl::text, '-')
                                 || ' ' || p.prosecdef::text || ' ' || coalesce(p.proconfig::text, '-') || ' ' || p.proowner::regrole::text || ' ' || p.prorettype::regtype::text, E'\n' order by p.proname, p.oid)
               from pg_proc p where p.pronamespace in ('public'::regnamespace, 'storage'::regnamespace) and p.prokind = 'f'
-                and p.proname not in ('assign_my_photos', 'set_main_my_photo', 'order_my_photos', 'my_photos_left_figure'))
+                and p.proname not in ('assign_my_photos', 'set_main_my_photo', 'set_my_photo_copy', 'order_my_photos', 'my_photos_left_figure'))
           || E'\n' ||
              (select string_agg(o.schemaname || '.' || o.tablename || ' ' || o.policyname || ' ' || o.permissive || ' ' || o.cmd || ' ' || o.roles::text || ' ' || coalesce(o.qual, '-') || ' ' || coalesce(o.with_check, '-'),
                                 E'\n' order by o.schemaname, o.tablename, o.policyname)
@@ -1771,7 +1771,10 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     // Called the way the app calls them: by the names of what is sent.
     const mpAssign = (ids: Array<string | null> | null, figure: string | null, copyId: string | null = null) =>
       q('select public.assign_my_photos(photo_ids => $1::uuid[], figure => $2::uuid, copy => $3::uuid)', [ids, figure, copyId])
-    const mpMain = (photo: string | null) => q('select public.set_main_my_photo(photo => $1::uuid)', [photo])
+    // `figure` is where the device believes the photo is (what its screen showed when he tapped).
+    const mpMain = (photo: string | null, figure: string | null) => q('select public.set_main_my_photo(photo => $1::uuid, figure => $2::uuid)', [photo, figure])
+    const mpCopy = (photo: string | null, figure: string | null, copyId: string | null) =>
+      q('select public.set_my_photo_copy(photo => $1::uuid, figure => $2::uuid, copy => $3::uuid)', [photo, figure, copyId])
     const mpOrder = (ids: Array<string | null> | null) => q('select public.order_my_photos(photo_ids => $1::uuid[])', [ids])
     const mpRefused = async (name: string, run: () => Promise<unknown>, pattern: RegExp) => {
       const before = await mpEverything()
@@ -1928,21 +1931,52 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     await mpRefused('a copy but no figure', () => mpAssign([mpPa], null, mpA2), /^Choose the figure before saying which copy a photo shows\.$/)
 
     // --- set_main_my_photo
-    await mpMain(mpPc)
+    await mpMain(mpPc, mpA)
     ok('the main mark moves to the photo chosen, and stays within its figure', (await mpOn(mpA)) === 'a@4:A2 c*@5' && (await mpOn(mpB)) === 'h*@5' && (await mpOn(mpC)) === 'b*@1 i@2', await mpOn(mpA))
-    await mpUnchanged('choosing the photo that is already main writes nothing', () => mpMain(mpPc))
+    await mpUnchanged('choosing the photo that is already main writes nothing', () => mpMain(mpPc, mpA))
     ok('one main photo per figure', (await mpCount('is_main')) === 3 && (await mpCount('is_main and figure_id = $1', [mpA])) === 1)
-    await mpRefused('an Unsorted photo as main', () => mpMain(mpPf), /^Put this photo on a figure first\. Only a photo on a figure can be its main photo\.$/)
-    await mpRefused('a photo that does not exist as main', () => mpMain(mpMissing), /^That photo no longer exists\.$/)
-    await mpRefused('no photo at all as main', () => mpMain(null), /^That photo no longer exists\.$/)
-    await mpRefused('another user\'s photo as main', () => mpMain(mpTheirPhoto), /^That photo no longer exists\.$/)
+    await mpRefused('an Unsorted photo as main', () => mpMain(mpPf, null), /^Put this photo on a figure first\. Only a photo on a figure can be its main photo\.$/)
+    await mpRefused('a photo that does not exist as main', () => mpMain(mpMissing, mpA), /^That photo no longer exists\.$/)
+    await mpRefused('no photo at all as main', () => mpMain(null, null), /^That photo no longer exists\.$/)
+    await mpRefused('another user\'s photo as main', () => mpMain(mpTheirPhoto, mpA), /^That photo no longer exists\.$/)
+    // A device with old data: its screen still shows the photo where it was before the other device moved it.
+    // Nothing may be changed, least of all the main photo of the figure the photo is on now.
+    ok('(photo a is on figure A and not its main photo; figure B has its own main photo)', (await mpOn(mpA)) === 'a@4:A2 c*@5' && (await mpOn(mpB)) === 'h*@5')
+    await mpRefused('"Make main" from a screen that still shows the photo on another figure', () => mpMain(mpPa, mpB), /^That photo has been moved to another place\.$/)
+    await mpRefused('"Make main" from a screen that still shows a photo on a figure it has left for Unsorted', () => mpMain(mpPf, mpA), /^That photo has been moved to another place\.$/)
+    await mpRefused('"Make main" for a photo believed Unsorted that is on a figure by now', () => mpMain(mpPa, null), /^That photo has been moved to another place\.$/)
     // After a plain removal of the main photo the app promotes the next one with this same function.
     const mpPz = await mpAdd('z', mpB, { main: false, sort: 9 })
     await q('delete from public.my_photos where id = $1', [mpPh])
     ok('(the main photo was removed: the figure has one photo and no main)', (await mpOn(mpB)) === 'z@9')
-    await mpMain(mpPz)
+    await mpMain(mpPz, mpB)
     await q(`update public.my_photos set path = $2, thumb_path = $3 where id = $1`, [mpPz, mpPath('h'), mpThumb('h')])
     ok('a figure with no main photo gets one (and a removed photo\'s file name is free again)', (await mpOn(mpB)) === 'h*@9', await mpOn(mpB))
+
+    // --- set_my_photo_copy: "Which copy is this?" changes the copy and nothing else
+    await mpCopy(mpPc, mpA, mpA1)
+    ok('saying which copy the main photo shows leaves it main and in its place', (await mpOn(mpA)) === 'a@4:A2 c*@5:A1', await mpOn(mpA))
+    await mpUnchanged('the same copy again (a retry after a lost reply) writes nothing', () => mpCopy(mpPc, mpA, mpA1))
+    await mpCopy(mpPc, mpA, mpA2)
+    ok('another copy of the same figure can be chosen instead', (await mpOn(mpA)) === 'a@4:A2 c*@5:A2', await mpOn(mpA))
+    await mpCopy(mpPc, mpA, null)
+    ok('and "none" takes the copy off again', (await mpOn(mpA)) === 'a@4:A2 c*@5', await mpOn(mpA))
+    await mpUnchanged('"none" for a photo that shows no copy writes nothing', () => mpCopy(mpPc, mpA, null))
+    await mpUnchanged('nor does "none" for an Unsorted photo', () => mpCopy(mpPf, null, null))
+    // A device with old data: its screen still shows photo a on figure B, where it was before the other device
+    // moved it to A. The photo must not be moved back, and "none" must not take off the copy it shows on A.
+    await mpRefused('choosing a copy from a screen that still shows the photo on another figure', () => mpCopy(mpPa, mpB, mpB1), /^That photo has been moved to another place\.$/)
+    await mpRefused('choosing "none" from a screen that still shows the photo on another figure', () => mpCopy(mpPa, mpB, null), /^That photo has been moved to another place\.$/)
+    await mpRefused('choosing a copy for a photo that has gone back to Unsorted since', () => mpCopy(mpPf, mpA, mpA1), /^That photo has been moved to another place\.$/)
+    await mpRefused('choosing a copy for a photo believed Unsorted that is on a figure by now', () => mpCopy(mpPa, null, null), /^That photo has been moved to another place\.$/)
+    await mpRefused('a copy for an Unsorted photo', () => mpCopy(mpPf, null, mpA1), /^Choose the figure before saying which copy a photo shows\.$/)
+    await mpRefused('a copy of another figure as the copy a photo shows', () => mpCopy(mpPa, mpA, mpB1), /^That copy is not a copy of this figure\.$/)
+    await mpRefused('a sealed box as the copy a photo shows', () => mpCopy(mpPa, mpA, mpSealed), /^That copy is not a copy of this figure\.$/)
+    await mpRefused('a copy that does not exist as the copy a photo shows', () => mpCopy(mpPa, mpA, mpMissing), /^That copy is not a copy of this figure\.$/)
+    await mpRefused('another user\'s copy as the copy a photo shows', () => mpCopy(mpPa, mpA, mpTheirCopy), /^That copy is not a copy of this figure\.$/)
+    await mpRefused('a copy for a photo that does not exist', () => mpCopy(mpMissing, mpA, mpA1), /^That photo no longer exists\.$/)
+    await mpRefused('a copy for no photo at all', () => mpCopy(null, mpA, mpA1), /^That photo no longer exists\.$/)
+    await mpRefused('a copy for another user\'s photo', () => mpCopy(mpTheirPhoto, mpA, mpA1), /^That photo no longer exists\.$/)
 
     // --- order_my_photos
     // Two more photos on A that this device has not seen (added from another device a moment ago).
@@ -1980,12 +2014,13 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     }
     const mpBeforeHeld = await mpEverything()
     ok('putting photos on a figure waits its turn', (await mpHeld(() => mpAssign([mpPf], mpB))) === 1)
-    ok('choosing a main photo waits its turn', (await mpHeld(() => mpMain(mpPa))) === 1)
+    ok('choosing a main photo waits its turn', (await mpHeld(() => mpMain(mpPa, mpA))) === 1)
+    ok('saying which copy a photo shows waits its turn', (await mpHeld(() => mpCopy(mpPk, mpA, mpA1))) === 1)
     ok('putting photos in order waits its turn', (await mpHeld(() => mpOrder([mpPa, mpPk]))) === 1)
-    ok('(those three were only tried, then undone, and nothing is held afterwards)', (await mpEverything()) === mpBeforeHeld && (await mpHeld(async () => undefined)) === 0)
+    ok('(those four were only tried, then undone, and nothing is held afterwards)', (await mpEverything()) === mpBeforeHeld && (await mpHeld(async () => undefined)) === 0)
 
     // --- a copy is removed: its photos stay on the figure, no longer saying which copy
-    await mpMain(mpPa)
+    await mpMain(mpPa, mpA)
     ok('(the photo of copy A2 is the main photo of figure A)', (await mpOn(mpA)) === 'k@1 j@2 a*@3:A2 c@4')
     await q('delete from public.copies where id = $1', [mpA2])
     ok('removing a copy keeps its photo on the figure, in its place, still main, of no copy', (await mpOn(mpA)) === 'k@1 j@2 a*@3 c@4' && (await mpPhoto(mpPa)).copy_id === null, await mpOn(mpA))
@@ -2002,14 +2037,14 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     await mpAssign([mpPb], mpB, mpB1)
     ok('a photo whose figure was removed can go on another figure like any Unsorted photo', (await mpOn(mpB)) === 'h*@9 b@10:B1', await mpOn(mpB))
     // The same tidy-up when a plain change takes a photo off its figure: here a main photo that shows a copy.
-    await mpMain(mpPb)
+    await mpMain(mpPb, mpB)
     ok('(a main photo that shows copy B1)', (await mpOn(mpB)) === 'h@9 b*@10:B1')
     await q('update public.my_photos set figure_id = null where id = $1', [mpPb])
     mpRow = await mpPhoto(mpPb)
     ok('a photo taken off its figure by a plain change is an ordinary Unsorted photo too: not main, of no copy', mpRow.figure_id === null && mpRow.is_main === false && mpRow.copy_id === null, JSON.stringify(mpRow))
     await mpRefused('taking a photo off its figure and making it main in the same change', () => q('update public.my_photos set figure_id = null, is_main = true where id = $1', [mpPc]), /my_photos_main_needs_figure/)
     await mpRefused('taking a photo off its figure and giving it a copy in the same change', () => q('update public.my_photos set figure_id = null, copy_id = $2 where id = $1', [mpPc, mpA1]), /my_photos_copy_needs_figure/)
-    await mpMain(mpPz)
+    await mpMain(mpPz, mpB)
 
     // --- the files: the storage rules from 0008 already cover <user id>/mine/
     const mpFilesBefore: number = (await q('select count(*)::int n from storage.objects'))[0].n
@@ -2037,7 +2072,9 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     await raises('another user cannot send my photo back to Unsorted', () => mpAssign([mpPa], null), /^One of those photos no longer exists\.$/)
     await raises('another user cannot put their photo on my figure', () => mpAssign([mpTheirPhoto], mpA), /^That figure no longer exists\.$/)
     await raises('another user cannot say their photo shows my copy', () => mpAssign([mpTheirPhoto], ltTheirFig, mpA1), /^That copy is not a copy of this figure\.$/)
-    await raises('another user cannot choose my main photo', () => mpMain(mpPk), /^That photo no longer exists\.$/)
+    await raises('another user cannot choose my main photo', () => mpMain(mpPk, mpA), /^That photo no longer exists\.$/)
+    await raises('another user cannot say which copy my photo shows', () => mpCopy(mpPk, mpA, mpA1), /^That photo no longer exists\.$/)
+    await raises('nor take the copy off my photo', () => mpCopy(mpPa, mpA, null), /^That photo no longer exists\.$/)
     await raises('another user cannot put my photos in order', () => mpOrder([mpPc, mpPa]), /^One of those photos no longer exists\.$/)
     await raises('another user cannot remove or change my files, or put one in my folder', async () => {
       await q(`delete from storage.objects where name = $1`, [mpPath(MP1)])
@@ -2051,8 +2088,11 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     ok('their own photo goes on their own figure and copy, as its main photo', mpRow.figure_id === ltTheirFig && mpRow.copy_id === mpTheirCopy && mpRow.is_main === true && mpRow.sort_order === 1 && mpRow.owner_id === U2, JSON.stringify(mpRow))
     const mpTheirSecond = await one(`insert into public.my_photos (figure_id, path, thumb_path, bytes) values ($1, $2, $3, 5) returning id`, [ltTheirFig, mpPath('theirs2', U2), mpThumb('theirs2', U2)])
     await mpOrder([mpTheirSecond, mpTheirPhoto])
-    await mpMain(mpTheirSecond)
+    await mpMain(mpTheirSecond, ltTheirFig)
     ok('and they can order their own photos and choose their own main one', (await mpPhoto(mpTheirSecond)).is_main === true && (await mpPhoto(mpTheirSecond)).sort_order === 1 && (await mpPhoto(mpTheirPhoto)).is_main === false && (await mpPhoto(mpTheirPhoto)).sort_order === 2)
+    await raises('another user cannot say their photo shows my copy, this way either', () => mpCopy(mpTheirSecond, ltTheirFig, mpA1), /^That copy is not a copy of this figure\.$/)
+    await mpCopy(mpTheirSecond, ltTheirFig, mpTheirCopy)
+    ok('and they can say which of their own copies their own photo shows', (await mpPhoto(mpTheirSecond)).copy_id === mpTheirCopy && (await mpPhoto(mpTheirSecond)).is_main === true && (await mpPhoto(mpTheirSecond)).sort_order === 1)
     // A figure's id is all a row needs to point at it. If another account ever wrote a "main photo" row naming MY
     // figure, it must not take my figure's one place for a main photo.
     const mpSquat = await one(`insert into public.my_photos (figure_id, path, thumb_path, bytes, is_main, sort_order) values ($1, $2, $3, 5, true, 1) returning id`, [mpA, mpPath('squat', U2), mpThumb('squat', U2)])
@@ -2062,7 +2102,8 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     for (const [name, call] of [
       ['assign_my_photos', `select public.assign_my_photos(array['${mpPa}']::uuid[], null, null)`],
       ['assign_my_photos (nothing to do)', `select public.assign_my_photos('{}'::uuid[], null, null)`],
-      ['set_main_my_photo', `select public.set_main_my_photo('${mpPa}')`],
+      ['set_main_my_photo', `select public.set_main_my_photo('${mpPa}', '${mpA}')`],
+      ['set_my_photo_copy', `select public.set_my_photo_copy('${mpPa}', '${mpA}', null)`],
       ['order_my_photos', `select public.order_my_photos(array['${mpPa}']::uuid[])`],
       ['my_photos', 'select * from public.my_photos'],
       ['my_photos (counting)', 'select count(*) from public.my_photos'],
@@ -2076,7 +2117,8 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     }
     await as('', 'authenticated')
     await raises('assign_my_photos needs a signed-in user', () => mpAssign([mpPa], null), /^Not signed in\.$/)
-    await raises('set_main_my_photo needs a signed-in user', () => mpMain(mpPa), /^Not signed in\.$/)
+    await raises('set_main_my_photo needs a signed-in user', () => mpMain(mpPa, mpA), /^Not signed in\.$/)
+    await raises('set_my_photo_copy needs a signed-in user', () => mpCopy(mpPa, mpA, null), /^Not signed in\.$/)
     await raises('order_my_photos needs a signed-in user', () => mpOrder([mpPa]), /^Not signed in\.$/)
     ok('with no user id no photo can be seen', (await mpCount()) === 0)
     await raises('and none can be added', () => q(`insert into public.my_photos (path, thumb_path, bytes) values ('planted.jpg', 'planted_t.jpg', 5)`), /owner_id|not-null|row-level security/)
@@ -2088,7 +2130,7 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     ok('I see none of their photos', (await mpPhoto(mpTheirPhoto)) === undefined && (await mpPhoto(mpSquat)) === undefined)
     // The other account's row naming my figure is in the way of nothing: I choose, move and get main photos as before.
     ok('(figure A, as I see it)', (await mpOn(mpA)) === 'k@1 j@2 a*@3 c@4', await mpOn(mpA))
-    await mpMain(mpPk)
+    await mpMain(mpPk, mpA)
     ok('I can still choose my figure\'s main photo', (await mpOn(mpA)) === 'k*@1 j@2 a@3 c@4', await mpOn(mpA))
     await mpAssign([mpPk], mpB)
     ok('and when it leaves, the next of MINE takes over', (await mpOn(mpA)) === 'j*@2 a@3 c@4' && (await mpOn(mpB)) === 'h*@9 k@10', `${await mpOn(mpA)} | ${await mpOn(mpB)}`)
@@ -2113,10 +2155,11 @@ describe('the database changes, rehearsed on a throwaway database', () => {
       && /auth\.uid\(\)/.test(policies14[0].with_check) && /owner_id/.test(policies14[0].with_check), JSON.stringify(policies14))
     const acl14 = await q(`select p.proname, pg_get_function_identity_arguments(p.oid) as args, p.prorettype::regtype::text as gives, has_function_privilege('anon', p.oid, 'execute') anon, has_function_privilege('authenticated', p.oid, 'execute') auth,
       has_function_privilege('public', p.oid, 'execute') everyone, p.prosecdef, (select count(*)::int from unnest(p.proconfig) c where c = 'search_path=""') as empty_path
-      from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('assign_my_photos', 'set_main_my_photo', 'order_my_photos') order by p.proname`)
-    ok('the three functions take what the app sends, by these names', acl14.map((r) => `${r.proname}(${r.args})`).join(' ') === 'assign_my_photos(photo_ids uuid[], figure uuid, copy uuid) order_my_photos(photo_ids uuid[]) set_main_my_photo(photo uuid)',
+      from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('assign_my_photos', 'set_main_my_photo', 'set_my_photo_copy', 'order_my_photos') order by p.proname`)
+    ok('the four functions take what the app sends, by these names', acl14.map((r) => `${r.proname}(${r.args})`).join(' ')
+      === 'assign_my_photos(photo_ids uuid[], figure uuid, copy uuid) order_my_photos(photo_ids uuid[]) set_main_my_photo(photo uuid, figure uuid) set_my_photo_copy(photo uuid, figure uuid, copy uuid)',
       JSON.stringify(acl14))
-    ok('each is for the signed-in user only, runs with their rights, looks nowhere by default and gives nothing back', acl14.length === 3 && acl14.every((r) => r.anon === false && r.auth === true && r.everyone === false
+    ok('each is for the signed-in user only, runs with their rights, looks nowhere by default and gives nothing back', acl14.length === 4 && acl14.every((r) => r.anon === false && r.auth === true && r.everyone === false
       && r.prosecdef === false && r.empty_path === 1 && r.gives === 'void'), JSON.stringify(acl14))
     const tidy14 = await q(`select has_function_privilege('anon', p.oid, 'execute') anon, has_function_privilege('authenticated', p.oid, 'execute') auth, has_function_privilege('public', p.oid, 'execute') everyone,
       p.prosecdef, (select count(*)::int from unnest(p.proconfig) c where c = 'search_path=""') as empty_path

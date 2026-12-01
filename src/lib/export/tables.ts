@@ -1261,7 +1261,8 @@ function readMe(db: Db, files: ExportFile[], today: string): ExportFile {
     'NOT IN THIS EXPORT',
     '- The picture files (pictures.csv only says which figures have them).',
     '- Your own photo files (my-photos.csv only lists them). To save a figure\'s photos, open the',
-    '  figure in the app and choose Download all. The photos on your phone are the originals.',
+    '  figure in the app and choose Download all. Photos you chose from your phone\'s library still',
+    '  have their originals there; a photo taken inside the app is normally only in the app.',
     '- Your sign-in details.',
     '',
   )

@@ -9,8 +9,8 @@ import { buildCatalogue, type Catalogue } from '../lib/catalogue/build'
 import { baseDb } from '../lib/listing-text/test-fixtures'
 import { More } from './More'
 import { Quick } from './Quick'
-import { CameraPanel, OtherWays, ReleasePicker, ReplaceQuestion, ResultCard, Scan } from './Scan'
-import { cameraStep, initialCamera, type CameraState } from './scan-state'
+import { CameraPanel, OtherWays, ReleasePicker, ReplaceQuestion, ResultCard, Scan, ScanStatus, Viewfinder } from './Scan'
+import { cameraStep, GETTING_READER, initialCamera, LOOKING, type CameraState, type ScanStage } from './scan-state'
 
 /**
  * The Scan screen drawn to text (no browser, no camera): the result card says the right
@@ -278,8 +278,9 @@ describe('the "Which release is this?" picker', () => {
 
   it('says when nothing matches, and points to adding a new release', () => {
     const { text, html } = picker('zzzzqq')
-    expect(text).toContain('Nothing in your catalogue matches “zzzzqq”. If this is a new release, add it first , then scan it again.')
-    expect(html).toMatch(/<a[^>]*href="\/add"[^>]*>add it first<\/a>/)
+    expect(text).toContain('Nothing in your catalogue matches “zzzzqq”. If this is a new release, add it first, then scan it again. Add a new release')
+    // The way to adding it is on its own line and a full 44px tall, not a word inside the sentence.
+    expect(html).toMatch(/<p>If this is a new release, add it first, then scan it again\.<\/p><a class="[^"]*\binline-flex min-h-11 items-center\b[^"]*" href="\/add"[^>]*>Add a new release<\/a>/)
     expect(html).not.toContain('<button type="button"')
   })
 
@@ -311,6 +312,48 @@ describe('the "Which release is this?" picker', () => {
     // While it is being saved neither button can be tapped again.
     const saving = draw('/scan', 'scan', <ReplaceQuestion title="PIX! Lucky Cat" saved="1" code={UNKNOWN} busy onReplace={() => {}} onKeep={() => {}} />)
     expect(saving.html.match(/<button[^>]*disabled=""/g)).toHaveLength(2)
+  })
+})
+
+describe('the camera view while a scan is running', () => {
+  const view = (stage: ScanStage | null) => {
+    const html = renderToStaticMarkup(
+      <>
+        <Viewfinder video={{ current: null }} stage={stage} onLive={() => {}} />
+        {stage !== null ? <ScanStatus stage={stage} /> : null}
+      </>,
+    )
+    return { html, text: plain(html) }
+  }
+
+  it('while the barcode reader is still being fetched it says so, shows no aiming frame and never says it is looking', () => {
+    const { html, text } = view('getting-reader')
+    expect(text).toContain(GETTING_READER)
+    expect(text).not.toContain('Looking for a barcode')
+    expect(text).not.toContain('Starting the camera')
+    expect(html).not.toContain('data-aim-frame')
+    // The camera's picture is in view, and the line is announced.
+    expect(html).not.toMatch(/ hidden"><video /)
+    expect(html).toContain('role="status"')
+  })
+
+  it('once the scanner is looking it says so and draws the frame to aim into', () => {
+    const { html, text } = view('looking')
+    expect(text).toContain(LOOKING)
+    expect(text).not.toContain('Getting the barcode reader')
+    expect(html).toContain('data-aim-frame')
+  })
+
+  it('while the camera is starting it says that, with no frame', () => {
+    const { html, text } = view('starting')
+    expect(text).toContain('Starting the camera… Your phone may ask whether this app can use the camera.')
+    expect(html).not.toContain('data-aim-frame')
+  })
+
+  it('with no scan running the camera view is kept out of sight', () => {
+    const { html, text } = view(null)
+    expect(html).toMatch(/<div class="[^"]* hidden"><video /)
+    expect(text.trim()).toBe('')
   })
 })
 

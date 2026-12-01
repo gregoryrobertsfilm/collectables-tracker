@@ -206,5 +206,6 @@ describe('saved listing text, from the form to the database and back', () => {
     expect(presetBoxes(mailer)).toEqual(boxes)
 
     await pg.close()
-  })
+    // A whole throwaway database is started here: allow for a busy computer, as the other database tests do.
+  }, 60_000)
 })

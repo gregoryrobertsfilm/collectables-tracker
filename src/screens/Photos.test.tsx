@@ -11,7 +11,9 @@ import { Photos, StorageCard, type PhotosStart } from './Photos'
  * The Photos screen drawn to text (no browser): the count of his photos, the Unsorted list
  * with its ticks, "Put on a figure…" with its figure search and its choice of copy, what
  * else can be done with the ticked photos, the figures that have photos, storage used in
- * its plain and its warning tone, and the sentence about the originals.
+ * its plain and its warning tone, and what is said about where a photo's original is (true
+ * both for a photo chosen from his library and for one taken with the "Add photos" button).
+ * What a tap on an unsorted photo does is worked out in photos-state.ts and tested there.
  */
 
 let current: Db = baseDb
@@ -83,8 +85,19 @@ describe('the Photos screen', () => {
     expect(text).toContain('Photos added here wait in “Unsorted” below. Each one is shrunk to listing size (1600 pixels on its longest side) as it is added.')
   })
 
-  it('says the photos on his phone are the originals and that the backup does not hold the files', () => {
-    expect(draw(db).text).toContain('The photos on your phone are the originals, so keep those. The app’s nightly backup covers your records, not the photo files.')
+  it('says where the originals are without promising one for a photo taken with the button, and that the backup does not hold the files', () => {
+    const { text } = draw(db)
+    expect(text).toContain('Photos you chose from your phone’s library still have their originals there, so keep those.')
+    expect(text).toContain('A photo taken with the “Add photos” button is normally only in the app.')
+    expect(text).toContain('The app’s nightly backup covers your records, not the photo files.')
+    // Never the flat promise: a photo taken from the button is not in the phone's library.
+    expect(text).not.toContain('The photos on your phone are the originals')
+  })
+
+  it('under the button: a photo taken from it is kept only in the app, and how to keep a full-size original', () => {
+    const { text } = draw(db)
+    expect(text).toContain('A photo you take from this button is normally not saved to your phone’s photo library: the app keeps the only copy, at that size.')
+    expect(text).toContain('To keep a full-size original, take it with the Camera app first, then choose it here.')
   })
 
   it('with no photos at all: says so, shows an empty inbox, and uses none of the storage', () => {
@@ -127,6 +140,20 @@ describe('the Unsorted list', () => {
     const { text } = draw(db, { ticked: ['d-1', 'gone'] })
     expect(text).not.toContain('ticked Put on a figure')
     expect(text).not.toContain('Download th')
+  })
+
+  it('asked before removing: a photo taken with the button exists only here, so download it first', () => {
+    const one = draw(db, { ticked: ['u-2'], removing: true })
+    expect(one.text).toContain('Remove this photo from the app for good? A photo you chose from your phone’s library is still there.')
+    expect(one.text).toContain('A photo you took with the “Add photos” button is normally only here: download it first if you want to keep it.')
+    expect(buttons(one.html)).toEqual(['Add photos', 'Tick all', 'Untick all', 'Download this photo', 'Yes, remove it', 'Keep it', 'Put on a figure…'])
+    const two = draw(db, { ticked: ['u-1', 'u-2'], removing: true })
+    expect(two.text).toContain('Remove these 2 photos from the app for good? Photos you chose from your phone’s library are still there.')
+    expect(two.text).toContain('Any you took with the “Add photos” button are normally only here: download them first if you want to keep them.')
+    // The download button is right above the question.
+    expect(two.text.indexOf('Download these 2 (.zip)')).toBeLessThan(two.text.indexOf('Remove these 2 photos from the app for good?'))
+    // Nothing promises that the phone still has them.
+    for (const { text } of [one, two]) expect(text).not.toContain('not touched')
   })
 
   it('every photo ticked: “Tick all” has nothing left to do', () => {
@@ -178,6 +205,15 @@ describe('“Put on a figure…”', () => {
     expect(text).not.toContain('Which copy do they show?')
     expect(html).not.toContain('<select')
     expect(buttons(html)).toContain('Put 1 photo on Bellatrix (Hero)')
+  })
+})
+
+describe('after the photos are put on a figure', () => {
+  it('says so, with the way to that figure on its own line as a full-height tap target', () => {
+    const { html, text } = draw(db, { placed: { count: 5, label: 'Draco Malfoy (Chase)', key: 'f-draco' } })
+    expect(text).toContain('5 photos are now on Draco Malfoy (Chase). Open that figure')
+    expect(html).toMatch(/<p>5 photos are now on Draco Malfoy \(Chase\)\.<\/p><a class="[^"]*\binline-flex min-h-11 items-center\b[^"]*" href="\/figure\/f-draco"[^>]*>Open that figure<\/a>/)
+    expect(draw(db, { placed: { count: 1, label: 'Bellatrix (Hero)', key: 'f-bella' } }).text).toContain('1 photo is now on Bellatrix (Hero).')
   })
 })
 

@@ -6,6 +6,7 @@ import { IconCheck, IconChevronRight, IconImage, IconTrash } from '../components
 import { bringIntoView } from '../components/into-view'
 import { copyChoice, DownloadPhotos, MyPhotoThumb, PhotoUploader } from '../components/MyPhotosCard'
 import { FigurePhoto } from '../components/Photo'
+import { ORIGINALS_NOTE, removeQuestion, TAKEN_HERE_NOTE } from '../components/photo-words'
 import { Button, Card, EmptyState, inputClass, Notice, PageHeader, SectionHeader, StickyBar } from '../components/ui'
 import { useData } from '../data/store'
 import type { Db } from '../data/types'
@@ -13,6 +14,7 @@ import { entryLabel, type Entry } from '../lib/catalogue/build'
 import { applyFilter, emptyFilter } from '../lib/catalogue/filter'
 import { STORAGE_NOTE, storageUsed, unsortedPhotos, zipFileName, zipNames } from '../lib/photos/mine'
 import { photoUploads, UNSORTED } from '../lib/photos/uploads'
+import { allTicked, tickTapped } from './photos-state'
 
 /** The most figures the figure search shows at once. */
 const MOST_RESULTS = 8
@@ -21,7 +23,7 @@ const NO_COPY = ''
 const photosWord = (count: number) => `${count.toLocaleString('en-US')} ${count === 1 ? 'photo' : 'photos'}`
 
 /** For tests only: the screen as it would be after some taps. The route never passes it. */
-export type PhotosStart = { ticked?: string[]; placing?: boolean; search?: string; figureKey?: string }
+export type PhotosStart = { ticked?: string[]; placing?: boolean; search?: string; figureKey?: string; removing?: boolean; placed?: { count: number; label: string; key: string } }
 
 /**
  * Your photos: his own photos of his items, for listings. Add many at once (they wait in
@@ -39,10 +41,10 @@ export function Photos({ start }: { start?: PhotosStart }) {
   const [search, setSearch] = useState(start?.search ?? '')
   const [targetKey, setTargetKey] = useState<string | null>(start?.figureKey ?? null)
   const [copyId, setCopyId] = useState(NO_COPY)
-  const [confirmRemove, setConfirmRemove] = useState(false)
+  const [confirmRemove, setConfirmRemove] = useState(start?.removing ?? false)
   const [busy, setBusy] = useState<'place' | 'remove' | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [placed, setPlaced] = useState<{ count: number; label: string; key: string } | null>(null)
+  const [placed, setPlaced] = useState<{ count: number; label: string; key: string } | null>(start?.placed ?? null)
 
   // Only photos still in the list count as ticked (one may have been sorted on his other device), in the order shown.
   const ticked = unsorted.filter((photo) => picked.includes(photo.id))
@@ -61,7 +63,14 @@ export function Photos({ start }: { start?: PhotosStart }) {
     setPlaced(null)
     setError(null)
     setConfirmRemove(false)
-    setPicked((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]))
+    const tap = tickTapped(
+      picked,
+      unsorted.map((photo) => photo.id),
+      id,
+    )
+    // A picker left open by an earlier selection never comes back by itself with its old figure and copy.
+    if (tap.closePicker) closePicker()
+    setPicked(tap.picked)
   }
 
   function tickAll(on: boolean) {
@@ -69,8 +78,14 @@ export function Photos({ start }: { start?: PhotosStart }) {
     setPlaced(null)
     setError(null)
     setConfirmRemove(false)
-    setPicked(on ? unsorted.map((photo) => photo.id) : [])
-    if (!on) closePicker()
+    const tap = allTicked(
+      picked,
+      unsorted.map((photo) => photo.id),
+      on,
+    )
+    // As with a tap on one photo: a picker left open by an earlier selection is put away, not brought back.
+    if (tap.closePicker) closePicker()
+    setPicked(tap.picked)
   }
 
   function closePicker() {
@@ -145,6 +160,7 @@ export function Photos({ start }: { start?: PhotosStart }) {
         <p className="text-sm text-ink-3">
           Take them now or choose them from your photo library, as many at once as you like. Photos added here wait in “Unsorted” below. Each one is shrunk to listing size (1600 pixels on its longest side) as it is added.
         </p>
+        <p className="text-sm text-ink-3">{TAKEN_HERE_NOTE}</p>
       </Card>
 
       <section className="space-y-3 pt-2">
@@ -193,8 +209,11 @@ export function Photos({ start }: { start?: PhotosStart }) {
         {placed ? (
           <div ref={bringIntoView}>
             <Notice tone="good">
-              {placed.count === 1 ? '1 photo is' : `${placed.count} photos are`} now on {placed.label}.{' '}
-              <Link to={`/figure/${encodeURIComponent(placed.key)}`} state={{ back: '/photos' }} className="font-semibold underline">
+              <p>
+                {placed.count === 1 ? '1 photo is' : `${placed.count} photos are`} now on {placed.label}.
+              </p>
+              {/* On its own line and a full 44px tall: it is the next thing he taps. */}
+              <Link to={`/figure/${encodeURIComponent(placed.key)}`} state={{ back: '/photos' }} className="-mb-2 inline-flex min-h-11 items-center font-semibold underline">
                 Open that figure
               </Link>
             </Notice>
@@ -301,9 +320,7 @@ export function Photos({ start }: { start?: PhotosStart }) {
               />
               {confirmRemove ? (
                 <div className="space-y-2">
-                  <Notice tone="warn">
-                    Remove {ticked.length === 1 ? 'this photo' : `these ${ticked.length} photos`} from the app for good? The photos in your phone’s own library are not touched.
-                  </Notice>
+                  <Notice tone="warn">{removeQuestion(ticked.length)}</Notice>
                   <div className="flex flex-wrap gap-2">
                     <Button variant="secondary" busy={busy === 'remove'} disabled={busy !== null} onClick={remove}>
                       Yes, remove {ticked.length === 1 ? 'it' : 'them'}
@@ -363,9 +380,7 @@ export function Photos({ start }: { start?: PhotosStart }) {
 
       <StorageCard db={db} />
 
-      <p className="px-1 text-sm text-ink-2">
-        The photos here are copies, shrunk for listings. The photos on your phone are the originals, so keep those. The app’s nightly backup covers your records, not the photo files.
-      </p>
+      <p className="px-1 text-sm text-ink-2">{ORIGINALS_NOTE}</p>
     </div>
   )
 }

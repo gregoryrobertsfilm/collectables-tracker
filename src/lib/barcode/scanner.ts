@@ -80,6 +80,8 @@ export type ScannerParts = {
   openPicture: (file: Blob) => Promise<OpenPicture>
   /** Runs something a little later; the returned function calls it off. */
   later: (run: () => void, ms: number) => () => void
+  /** True when the page is not in view right now (a tab opened in the background, or the app behind another). */
+  isHidden: () => boolean
   /** Calls back when the app goes to the background; the returned function stops listening. */
   whenHidden: (run: () => void) => () => void
   /** Calls back when the phone ends the camera by itself; the returned function stops listening. */
@@ -94,6 +96,13 @@ export const FRAME_SIDE = 1280
 export const PHOTO_SIDES = [1600, 1000, 640]
 /** Looks that find nothing do not break a run of two, up to this many in between (about a second). */
 export const EMPTY_LOOKS_ALLOWED = 4
+/**
+ * How long the camera may stay on while the barcode reader is still being fetched. After this
+ * the scan ends with 'reader-unavailable' (camera off), so a download that has stalled on a
+ * weak signal never leaves him holding a box up to a camera that cannot read anything.
+ * Reading a chosen photo waits for the reader no longer than this either.
+ */
+export const READER_WAIT_MS = 15000
 
 // ---------------------------------------------------------------------------------------------
 // The rules, as plain functions
@@ -195,6 +204,7 @@ export type DetectorClass = {
   getSupportedFormats: () => Promise<string[]>
 }
 
+/** The browser's own reader does read UPC-E where it offers it (Chrome); the downloaded one does not. */
 const PRODUCT_FORMATS = ['ean_13', 'upc_a', 'upc_e', 'ean_8']
 
 /**
@@ -220,7 +230,10 @@ export async function readerFromDetector(Detector: DetectorClass | undefined): P
  * and all, which is about eight times as much to fetch on a weak signal in a shop.
  */
 export type ReaderKit = {
-  /** Reads EAN-13, UPC-A, EAN-8 and UPC-E; the very reader the package's MultiFormatReader hands these to. */
+  /**
+   * Reads EAN-13, UPC-A and EAN-8; the very reader the package's MultiFormatReader hands these
+   * to. It also offers UPC-E, but that part does not work in version 0.23.0 (see `readerFromKit`).
+   */
   MultiFormatUPCEANReader: typeof import('@zxing/library/esm/core/oned/MultiFormatUPCEANReader').default
   BinaryBitmap: typeof import('@zxing/library/esm/core/BinaryBitmap').default
   GlobalHistogramBinarizer: typeof import('@zxing/library/esm/core/common/GlobalHistogramBinarizer').default
@@ -230,13 +243,19 @@ export type ReaderKit = {
 }
 
 /**
- * A reader built from the package. It is told to look only for the four product kinds, tries
+ * A reader built from the package. It is told to look only for EAN-13, UPC-A and EAN-8, tries
  * the picture as it is and then turned a quarter turn (the package already reads each line
  * both ways round, so upside down is covered), and gives back at most one code.
+ *
+ * UPC-E (the short barcode on some small packages) is left out on purpose: the package's UPC-E
+ * reader can never give a result in version 0.23.0 (its `decodeMiddle` returns a bare number
+ * where the shared code expects an object), so asking for it only costs time on every line.
+ * On an iPhone, where this is the only reader, a UPC-E is typed in instead; `codes.ts` accepts
+ * it. A test pins the package's fault, and fails if a later version mends it: add UPC_E back then.
  */
 export function readerFromKit(kit: ReaderKit): FrameReader {
   const { MultiFormatUPCEANReader, BinaryBitmap, GlobalHistogramBinarizer, RGBLuminanceSource, DecodeHintType, BarcodeFormat } = kit
-  const formats = [BarcodeFormat.EAN_13, BarcodeFormat.UPC_A, BarcodeFormat.EAN_8, BarcodeFormat.UPC_E]
+  const formats = [BarcodeFormat.EAN_13, BarcodeFormat.UPC_A, BarcodeFormat.EAN_8]
   type Hints = ConstructorParameters<ReaderKit['MultiFormatUPCEANReader']>[0]
   const quick: Hints = new Map([[DecodeHintType.POSSIBLE_FORMATS, formats]])
   // "Try harder": every line of the picture is looked at instead of a few through the middle.
@@ -408,6 +427,10 @@ function later(run: () => void, ms: number): () => void {
   return () => clearTimeout(timer)
 }
 
+function isHidden(): boolean {
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden'
+}
+
 function whenHidden(run: () => void): () => void {
   if (typeof document === 'undefined' || typeof window === 'undefined') return () => {}
   const hidden = () => {
@@ -438,6 +461,7 @@ export const browserParts: ScannerParts = {
   libraryReader: loadLibraryReader,
   openPicture,
   later,
+  isHidden,
   whenHidden,
   whenCameraEnds,
 }
@@ -501,6 +525,11 @@ function stopTracks(camera: MediaStream): void {
  *   scanner has already stopped itself (camera off) by then; "Scan another" starts a new one.
  * - `onProblem(problem)` is called once if scanning cannot start or cannot go on. The scanner
  *   has stopped itself by then as well.
+ * - `onLooking()` is called once, when the first look at the camera's picture is about to be
+ *   taken. Until then the camera may already be showing while the reader is still being
+ *   fetched, and nothing is being read: the screen must not say it is looking before this.
+ *   That wait is limited to `READER_WAIT_MS`; after it the scan ends with 'reader-unavailable'.
+ * - In a page that is not in view the camera is never opened: `onProblem('camera-stopped')`.
  * - The returned `stop()` switches every camera track off and may be called at any time, more
  *   than once, including before the camera has finished starting. After `stop()` neither
  *   callback is called. Call it when the screen is left.
@@ -510,6 +539,7 @@ export function startScanner(
   onCode: (digits: string) => void,
   onProblem: (problem: ScanProblem) => void,
   parts: ScannerParts = browserParts,
+  onLooking?: () => void,
 ): () => void {
   let stopped = false
   let camera: MediaStream | null = null
@@ -563,7 +593,11 @@ export function startScanner(
     }
     if (stopped) return
 
+    // The camera is on from here, so the wait for the reader is given a limit (stop() calls it off).
+    cancelLook = parts.later(() => giveUp('reader-unavailable'), READER_WAIT_MS)
     const chosen = await readerReady
+    cancelLook()
+    cancelLook = () => {}
     if (stopped) return
     if (!chosen) {
       giveUp('reader-unavailable')
@@ -583,12 +617,17 @@ export function startScanner(
       } catch {
         if (!usingPackage) {
           // The browser's own reader was there but could not do the job: use the downloaded one from here on.
+          // The camera stays on meanwhile, so this wait has the same limit.
+          cancelLook = parts.later(() => giveUp('reader-unavailable'), READER_WAIT_MS)
           try {
             read = await parts.libraryReader()
             usingPackage = true
           } catch {
             giveUp('reader-unavailable')
             return
+          } finally {
+            cancelLook()
+            cancelLook = () => {}
           }
         }
         // Otherwise this one look is skipped and the next one tries again.
@@ -602,18 +641,49 @@ export function startScanner(
       }
       cancelLook = parts.later(() => void look(), FRAME_GAP_MS)
     }
+    onLooking?.()
     void look()
   }
 
+  // Never in a page that is not in view (a tab opened in the background): `whenHidden` only
+  // hears the page BECOMING hidden, and a page that was never shown never does, so the camera
+  // would stay on behind his back. Nothing is opened or fetched; the screen is told, a moment
+  // later like every other problem, that the camera is off, and offers "Start the camera".
+  if (parts.isHidden()) {
+    void Promise.resolve().then(() => giveUp('camera-stopped'))
+    return stop
+  }
   stopListening.push(parts.whenHidden(() => giveUp('camera-stopped')))
   void run()
   return stop
 }
 
 /**
+ * The downloaded reader, or a rejection when it has not arrived within `READER_WAIT_MS`: a
+ * download stalled on a weak signal then ends as "could not be loaded" instead of leaving
+ * "Reading the photo…" on the screen for good.
+ */
+function readerInTime(parts: Pick<ScannerParts, 'libraryReader' | 'later'>): Promise<FrameReader> {
+  return new Promise((resolve, reject) => {
+    const cancel = parts.later(() => reject(new Error('The barcode reader took too long to arrive.')), READER_WAIT_MS)
+    parts.libraryReader().then(
+      (reader) => {
+        cancel()
+        resolve(reader)
+      },
+      (error: unknown) => {
+        cancel()
+        reject(error instanceof Error ? error : new Error('The barcode reader could not be downloaded.'))
+      },
+    )
+  })
+}
+
+/**
  * Reads the barcode in a chosen photo: the same readers and the same validity check as the
  * camera, looking more carefully because there is only the one picture. The browser's own
  * reader goes first when there is one; the downloaded reader is then tried as a second opinion.
+ * The wait for the downloaded reader has the same limit as the camera's (`READER_WAIT_MS`).
  */
 export async function decodeImage(file: Blob, parts: ScannerParts = browserParts): Promise<PhotoReading> {
   let picture: OpenPicture
@@ -641,7 +711,7 @@ export async function decodeImage(file: Blob, parts: ScannerParts = browserParts
 
     let read: FrameReader
     try {
-      read = await parts.libraryReader()
+      read = await readerInTime(parts)
     } catch {
       // With the browser's own reader the picture has at least been looked at once.
       return { problem: own ? 'no-barcode' : 'reader-unavailable' }
