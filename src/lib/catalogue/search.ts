@@ -1,3 +1,4 @@
+import { cleanBarcode, releaseHasBarcode } from '../barcode/codes'
 import { entryTags, type Entry } from './build'
 
 /**
@@ -9,6 +10,8 @@ import { entryTags, type Entry } from './build'
  * somewhere (so "draco chase" finds the Draco Malfoy Chase, not every Chase).
  * A word counts as found when it is the start of a word, sits inside a word, or is a
  * near miss: one wrong, missing, extra or swapped letter (two for long words).
+ *
+ * The numbers under a barcode also find the release they are saved on: see barcodeQuery.
  */
 
 /** Lower case, accents removed, punctuation turned into spaces. */
@@ -127,8 +130,29 @@ function automaticTagWords(entry: Entry): string {
   return [...new Set(out)].join(' ')
 }
 
+/** A barcode has at least this many digits (the short kinds have 8). */
+const BARCODE_DIGITS = 8
+/** Above the best an ordinary match can score (an exact word of the title scores 5). */
+const BARCODE_SCORE = 6
+
+/**
+ * The digits to look up as a barcode, or null when what was typed is not one: it must be
+ * nothing but digits (spaces and dashes between them are fine, as printed under a barcode),
+ * 8 or more of them. Shorter numbers are left to the ordinary search, so a box number such
+ * as "2430" or an ID is never read as part of a barcode.
+ */
+export function barcodeQuery(query: string): string | null {
+  if (!/^[\d\s-]+$/.test(query)) return null
+  const digits = cleanBarcode(query)
+  return digits.length >= BARCODE_DIGITS ? digits : null
+}
+
 /** Score for an entry against what was typed. 0 means it does not match. */
 export function searchScore(entry: Entry, query: string): number {
+  // The whole barcode, never a part of it: every figure of the release it is saved on.
+  // Anything else typed in digits goes on to the ordinary search below, unchanged.
+  const barcode = barcodeQuery(query)
+  if (barcode !== null && entry.release.barcode !== null && releaseHasBarcode(entry.release, barcode)) return BARCODE_SCORE
   const typed = words(query)
   if (typed.length === 0) return 1
   const fields = fieldsOf(entry)

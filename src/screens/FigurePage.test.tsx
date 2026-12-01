@@ -19,7 +19,7 @@ let current: Db = baseDb
 let catalogue: Catalogue = buildCatalogue(baseDb)
 vi.mock('../data/store', () => ({ useData: () => ({ db: current, catalogue, actions: {} }) }))
 // Pictures and the saved listing text are not what is checked here.
-vi.mock('../components/Photo', () => ({ FigurePhoto: () => null }))
+vi.mock('../components/Photo', () => ({ FigurePhoto: () => null, PhotoTile: () => null }))
 vi.mock('../components/PhotosCard', () => ({ PhotosCard: () => null }))
 vi.mock('../components/ListingTextCard', () => ({ ListingTextCard: () => null }))
 
@@ -67,6 +67,37 @@ const copy = (id: string, figure_id: string, release_id: string, more: Partial<C
 const signedBy = (copy_id: string, more: Partial<CopySignature> = {}): CopySignature => ({ copy_id, signed_by: 'Lin-Manuel Miranda', authenticated_by: 'JSA', signed_count: 250, ...more })
 const hunt = (id: string, figure_id: string | null, more: Partial<HuntItem> = {}): HuntItem => ({
   id, name: 'Draco Malfoy (Chase)', brand_id: null, figure_id, target_price_cents: null, max_price_cents: null, notes: null, found_on: null, created_at: '2026-11-20T10:00:00Z', ...more,
+})
+
+describe('the link back to where he came from', () => {
+  /** The first link on the page: where it goes and what it says. */
+  function backLink(back?: string): { to: string; says: string } {
+    current = baseDb
+    catalogue = buildCatalogue(baseDb)
+    const html = renderToStaticMarkup(
+      <MemoryRouter initialEntries={[{ pathname: '/figure/f-draco', state: back === undefined ? null : { back } }]}>
+        <Routes>
+          <Route path="figure/:key" element={<FigurePage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    const link = /<a[^>]*href="([^"]*)"[^>]*>(.*?)<\/a>/.exec(html)
+    if (!link) throw new Error('no link on the page')
+    return { to: link[1].replace(/&amp;/g, '&'), says: link[2].replace(/<[^>]+>/g, '').trim() }
+  }
+
+  it('goes back to the scan result he tapped it from, and says so', () => {
+    expect(backLink('/scan?code=036000291452')).toEqual({ to: '/scan?code=036000291452', says: 'Scan' })
+  })
+  it('goes back to Your photos, and says so', () => {
+    expect(backLink('/photos')).toEqual({ to: '/photos', says: 'Your photos' })
+  })
+  it('still names the places it already knew, and the catalogue when it knows nothing', () => {
+    expect(backLink('/hunt')).toEqual({ to: '/hunt', says: 'Hunt list' })
+    expect(backLink('/not-listed')).toEqual({ to: '/not-listed', says: 'Not listed' })
+    expect(backLink('/catalogue?q=draco')).toEqual({ to: '/catalogue?q=draco', says: 'Catalogue' })
+    expect(backLink()).toEqual({ to: '/catalogue', says: 'Catalogue' })
+  })
 })
 
 describe('the hunt list link on a figure he owns no copy of', () => {

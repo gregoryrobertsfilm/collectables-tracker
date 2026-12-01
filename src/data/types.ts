@@ -289,6 +289,27 @@ export type CopySignature = {
   signed_count: number | null
 }
 
+/**
+ * One of Greg's OWN photos of his actual items (for listings), kept apart from the small
+ * reference pictures in `Photo`. `figure_id` null = still in the Unsorted inbox; `copy_id`
+ * says which copy it shows, when he has said. Files are in the private bucket at
+ * `<user id>/mine/<id>.jpg` and `<id>_t.jpg` (the thumbnail).
+ */
+export type MyPhoto = {
+  id: string
+  figure_id: string | null
+  copy_id: string | null
+  path: string
+  thumb_path: string
+  width: number | null
+  height: number | null
+  /** The full picture plus its thumbnail, in bytes (for "storage used"). */
+  bytes: number
+  is_main: boolean
+  sort_order: number
+  created_at: string
+}
+
 /** Everything the app holds in memory: one array per table. */
 export type Db = {
   brands: Brand[]
@@ -320,6 +341,7 @@ export type Db = {
   storageAliases: StorageAlias[]
   huntItems: HuntItem[]
   copySignatures: CopySignature[]
+  myPhotos: MyPhoto[]
 }
 
 export const EMPTY_DB: Db = {
@@ -352,4 +374,5 @@ export const EMPTY_DB: Db = {
   storageAliases: [],
   huntItems: [],
   copySignatures: [],
+  myPhotos: [],
 }

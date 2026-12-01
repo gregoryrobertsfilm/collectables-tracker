@@ -3,7 +3,8 @@ import { nextCodes } from '../lib/codes'
 import type { Links } from '../lib/import/links'
 import type { Snapshot } from '../lib/inventory/stats'
 import { plainDate } from '../lib/ledger/ledger'
-import { DEFAULT_SETTINGS, type AppSettings, type CopySignature, type Db, type Figure, type ListingText, type PackagePreset, type Release } from './types'
+import { myPhotoPaths } from '../lib/photos/mine'
+import { DEFAULT_SETTINGS, type AppSettings, type CopySignature, type Db, type Figure, type ListingText, type MyPhoto, type PackagePreset, type Release } from './types'
 // Types only: nothing of the store is loaded here.
 import type { FigurePatch, HuntFields, ListingTextPatch, ListingTextTarget, NewRelease, SignatureFields, StandaloneFigureFields } from './store'
 
@@ -42,6 +43,8 @@ export const STORAGE_ALIAS_COLUMNS = 'id, storage_location_id, name'
 // The hunt list and signed copies (migration 0012).
 export const HUNT_COLUMNS = 'id, name, brand_id, figure_id, target_price_cents, max_price_cents, notes, found_on, created_at'
 export const COPY_SIGNATURE_COLUMNS = 'copy_id, signed_by, authenticated_by, signed_count'
+// His own photos of his items (migration 0014).
+export const MY_PHOTO_COLUMNS = 'id, figure_id, copy_id, path, thumb_path, width, height, bytes, is_main, sort_order, created_at'
 
 /** A weight or a size as a number. The database may hand a decimal over as text ("9.50"); null stays null (not set). */
 function numberOrNull(value: unknown): number | null {
@@ -64,6 +67,11 @@ export function listingTextFromRow(row: ListingText): ListingText {
 /** A package preset as read from the database, with its weight and sizes as numbers. */
 export function packagePresetFromRow(row: PackagePreset): PackagePreset {
   return { ...row, weight_oz: Number(row.weight_oz), length_in: Number(row.length_in), width_in: Number(row.width_in), height_in: Number(row.height_in) }
+}
+
+/** One of his own photos as read from the database, with its pixel size, its size in bytes and its place in the order as numbers. */
+export function myPhotoFromRow(row: MyPhoto): MyPhoto {
+  return { ...row, width: numberOrNull(row.width), height: numberOrNull(row.height), bytes: numberOrNull(row.bytes) ?? 0, sort_order: numberOrNull(row.sort_order) ?? 0 }
 }
 
 /**
@@ -545,6 +553,7 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     storageAliases,
     huntItems,
     copySignatures,
+    myPhotos,
   ] = await Promise.all([
     fetchAll<Db['brands'][number]>(client, 'brands', named, ['sort_order', 'id']),
     fetchAll<Db['storageLocations'][number]>(client, 'storage_locations', named, ['sort_order', 'id']),
@@ -605,6 +614,8 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     // Optional again: the tables of migration 0012.
     fetchAll<Db['huntItems'][number]>(client, 'hunt_items', HUNT_COLUMNS, ['id'], { optional: true }),
     fetchAll<Db['copySignatures'][number]>(client, 'copy_signatures', COPY_SIGNATURE_COLUMNS, ['copy_id'], { optional: true }),
+    // And again: his own photos (migration 0014).
+    fetchAll<Db['myPhotos'][number]>(client, 'my_photos', MY_PHOTO_COLUMNS, ['id'], { optional: true }),
   ])
   return {
     brands,
@@ -636,6 +647,7 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     storageAliases,
     huntItems: unlinkMissingFigures(huntItems, figures),
     copySignatures,
+    myPhotos: settleMyPhotos(myPhotos.map(myPhotoFromRow), figures, copies),
   }
 }
 
@@ -648,6 +660,351 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
 export function unlinkMissingFigures(huntItems: Db['huntItems'], figures: Array<{ id: string }>): Db['huntItems'] {
   const known = new Set(figures.map((figure) => figure.id))
   return huntItems.map((item) => (item.figure_id !== null && !known.has(item.figure_id) ? { ...item, figure_id: null } : item))
+}
+
+// ---------------------------------------------------------------------------------------
+// His own photos (migration 0014): the rules the database functions follow, repeated here
+// so memory can be brought up to date after a change without reading everything again;
+// adding one (the two files, then its record, once however often it is tried); fetching one.
+// ---------------------------------------------------------------------------------------
+
+/** The order the database uses when it picks "the first remaining photo": his order, then oldest first, then by id. */
+function byStoredOrder(a: MyPhoto, b: MyPhoto): number {
+  if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order
+  const one = Date.parse(a.created_at)
+  const two = Date.parse(b.created_at)
+  if (Number.isFinite(one) && Number.isFinite(two) && one !== two) return one - two
+  if (a.created_at !== b.created_at) return a.created_at < b.created_at ? -1 : 1
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+}
+
+/** Each id once, in the order given (a photo named twice counts once, as in the database). */
+const eachOnce = (ids: string[]): string[] => [...new Set(ids)]
+
+/** The end of the order in one place (a figure, or Unsorted): the highest number there, 0 when it is empty. */
+function lastPlace(photos: MyPhoto[], figureId: string | null): number {
+  const there = photos.filter((photo) => photo.figure_id === figureId)
+  return there.length === 0 ? 0 : Math.max(...there.map((photo) => photo.sort_order))
+}
+
+/**
+ * His photos as memory holds them: a photo whose figure is not in memory (removed on the
+ * other device between the two reads) is an Unsorted photo, not main and of no copy, and a
+ * photo whose copy is not in memory is of no copy: exactly as the database leaves them
+ * when a figure or a copy is removed. Without this such a photo would show nowhere at all.
+ * Photos that are fine are handed back as the same objects.
+ */
+export function settleMyPhotos(photos: MyPhoto[], figures: Array<{ id: string }>, copies: Array<{ id: string }>): MyPhoto[] {
+  const figureIds = new Set(figures.map((figure) => figure.id))
+  const copyIds = new Set(copies.map((copy) => copy.id))
+  return photos.map((photo) => {
+    if (photo.figure_id !== null && !figureIds.has(photo.figure_id)) return { ...photo, figure_id: null, copy_id: null, is_main: false }
+    if (photo.copy_id !== null && !copyIds.has(photo.copy_id)) return { ...photo, copy_id: null }
+    return photo
+  })
+}
+
+/** After a figure is removed: its photos go back to Unsorted, not main and of no copy (what the database does). */
+export function myPhotosWithoutFigure(photos: MyPhoto[], figureId: string): MyPhoto[] {
+  return photos.map((photo) => (photo.figure_id === figureId ? { ...photo, figure_id: null, copy_id: null, is_main: false } : photo))
+}
+
+/** After a copy is removed: its photos stay on the figure, of no particular copy (what the database does). */
+export function myPhotosWithoutCopy(photos: MyPhoto[], copyId: string): MyPhoto[] {
+  return photos.map((photo) => (photo.copy_id === copyId ? { ...photo, copy_id: null } : photo))
+}
+
+/** A photo just saved put into memory: in place of the one with its id, or at the end. A figure has one main photo, so when this one is it no other is. */
+export function withMyPhoto(photos: MyPhoto[], saved: MyPhoto): MyPhoto[] {
+  const others = photos.map((photo) => (saved.is_main && photo.id !== saved.id && photo.figure_id === saved.figure_id && photo.is_main ? { ...photo, is_main: false } : photo))
+  return others.some((photo) => photo.id === saved.id) ? others.map((photo) => (photo.id === saved.id ? saved : photo)) : [...others, saved]
+}
+
+/**
+ * A change to photos that are already stored. Each is one database function:
+ *  - `assign`: put photos on a figure (and, if he said, one of its copies), or back to Unsorted (`figureId` null);
+ *  - `main`: make one photo the main one of its figure;
+ *  - `order`: the photos of one figure (or the Unsorted ones), first to last.
+ */
+export type MyPhotoChange =
+  | { kind: 'assign'; ids: string[]; figureId: string | null; copyId: string | null }
+  | { kind: 'main'; id: string }
+  | { kind: 'order'; ids: string[] }
+
+/**
+ * The database function a change goes to, with its arguments under the names the function
+ * gives them (every one is always sent; a blank is null). null when there is nothing to send.
+ */
+export function myPhotoCall(change: MyPhotoChange): { fn: 'assign_my_photos' | 'set_main_my_photo' | 'order_my_photos'; args: Record<string, unknown> } | null {
+  if (change.kind === 'main') return { fn: 'set_main_my_photo', args: { photo: change.id } }
+  const ids = eachOnce(change.ids)
+  if (ids.length === 0) return null
+  if (change.kind === 'order') return { fn: 'order_my_photos', args: { photo_ids: ids } }
+  return { fn: 'assign_my_photos', args: { photo_ids: ids, figure: change.figureId, copy: change.copyId } }
+}
+
+/** Said before anything is sent, in the database's own words. */
+export const MY_PHOTO_COPY_NEEDS_FIGURE = 'Choose the figure before saying which copy a photo shows.'
+export const MY_PHOTO_COPY_OF_ANOTHER = 'That copy is not a copy of this figure.'
+
+/** A photo can be of a copy only while it is on that copy's figure. Throws, in plain words, when it is not. */
+export function checkMyPhotoPlace(db: Pick<Db, 'copies'>, figureId: string | null, copyId: string | null): void {
+  if (copyId === null) return
+  if (figureId === null) throw new DataError(MY_PHOTO_COPY_NEEDS_FIGURE, null)
+  // A copy this device has not heard of yet is left for the database to judge.
+  const copy = db.copies.find((item) => item.id === copyId)
+  if (copy && copy.figure_id !== figureId) throw new DataError(MY_PHOTO_COPY_OF_ANOTHER, null)
+}
+
+/**
+ * Sends a change to photos to its database function. True when something was sent and it
+ * worked; false when there was nothing to send (an empty list).
+ *
+ * When the database refuses on purpose (a photo, the figure or the copy was removed on the
+ * other device), or gives no answer at all (the connection dropped, so the change may have
+ * been made all the same), `reread` is run before the error is thrown, so the screen shows
+ * what is true. Sending the same change again is always safe: done twice, it changes nothing more.
+ */
+export async function sendMyPhotoChange(client: SupabaseClient, change: MyPhotoChange, reread: () => Promise<unknown>): Promise<boolean> {
+  const call = myPhotoCall(change)
+  if (call === null) return false
+  const { error } = await client.rpc(call.fn, call.args)
+  if (error) {
+    if (error.code === 'P0001' || !error.code) await reread().catch(() => {})
+    throw new DataError(friendlyDataError(error), error)
+  }
+  return true
+}
+
+/**
+ * Memory after a change the database has made: the same rules as the three database
+ * functions of migration 0014, so the two cannot drift apart (tested against the real
+ * functions on a throwaway database). A photo this device does not hold is skipped.
+ */
+export function applyMyPhotoChange(photos: MyPhoto[], change: MyPhotoChange): MyPhoto[] {
+  const byId = new Map(photos.map((photo) => [photo.id, photo]))
+  const setMain = (list: MyPhoto[], id: string) => list.map((photo) => (photo.id === id ? { ...photo, is_main: true } : photo))
+
+  if (change.kind === 'main') {
+    const chosen = byId.get(change.id)
+    if (!chosen || chosen.figure_id === null) return photos
+    return photos.map((photo) => (photo.figure_id === chosen.figure_id && photo.is_main !== (photo.id === chosen.id) ? { ...photo, is_main: photo.id === chosen.id } : photo))
+  }
+
+  const named = eachOnce(change.ids).filter((id) => byId.has(id))
+  if (named.length === 0) return photos
+
+  if (change.kind === 'order') {
+    const place = byId.get(named[0])!.figure_id
+    // The database refuses photos that are not all in one place; memory is then left as it is.
+    if (named.some((id) => byId.get(id)!.figure_id !== place)) return photos
+    const number = new Map(named.map((id, index) => [id, index + 1]))
+    // Any other photo in the same place (added on the other device) follows them, in the order it had.
+    const others = photos.filter((photo) => photo.figure_id === place && !number.has(photo.id)).sort(byStoredOrder)
+    others.forEach((photo, index) => number.set(photo.id, named.length + index + 1))
+    return photos.map((photo) => {
+      const at = number.get(photo.id)
+      return at === undefined || at === photo.sort_order ? photo : { ...photo, sort_order: at }
+    })
+  }
+
+  const { figureId, copyId } = change
+  // Photos already there keep their place and stay main if they were: only their copy is set.
+  const movers = named.filter((id) => byId.get(id)!.figure_id !== figureId)
+  const moving = new Map(movers.map((id, index) => [id, index + 1]))
+  const staying = new Set(named.filter((id) => !moving.has(id)))
+  // The figures whose main photo leaves.
+  const left = new Set(movers.map((id) => byId.get(id)!).filter((photo) => photo.is_main && photo.figure_id !== null).map((photo) => photo.figure_id as string))
+  const last = lastPlace(photos, figureId)
+  let next = photos.map((photo) => {
+    if (staying.has(photo.id)) return photo.copy_id === copyId ? photo : { ...photo, copy_id: copyId }
+    const position = moving.get(photo.id)
+    // A photo that changes place stops being main and joins the end, in the order given.
+    return position === undefined ? photo : { ...photo, figure_id: figureId, copy_id: copyId, is_main: false, sort_order: last + position }
+  })
+  // The figure they arrive on has no main photo yet: the first to arrive becomes it.
+  if (figureId !== null && movers.length > 0 && !next.some((photo) => photo.figure_id === figureId && photo.is_main)) next = setMain(next, movers[0])
+  // Each figure whose main photo left: its first remaining photo becomes the main one.
+  for (const figure of left) {
+    if (next.some((photo) => photo.figure_id === figure && photo.is_main)) continue
+    const first = next.filter((photo) => photo.figure_id === figure).sort(byStoredOrder)[0]
+    if (first) next = setMain(next, first.id)
+  }
+  return next
+}
+
+/** What the storage service says about a file. */
+type FileProblem = { message?: string; status?: number; statusCode?: string; code?: string; error?: string }
+
+/**
+ * True when an upload was turned away only because that very file is already there. An
+ * earlier try of the same photo (same id, so the same file name) put it there: carry on.
+ */
+export function fileAlreadyThere(problem: FileProblem | null | undefined): boolean {
+  if (!problem) return false
+  return problem.status === 409 || problem.statusCode === '409' || problem.code === 'ResourceAlreadyExists' || problem.error === 'Duplicate' || /already exists/i.test(problem.message ?? '')
+}
+
+const fileTooLarge = (problem: FileProblem): boolean => problem.status === 413 || problem.statusCode === '413' || problem.code === 'EntityTooLarge' || /exceeded the maximum allowed size/i.test(problem.message ?? '')
+
+export const MY_PHOTO_NOT_STORED = 'The photo could not be stored. Check your connection and try again.'
+export const MY_PHOTO_TOO_LARGE = 'That photo is too large to store, even after shrinking it. Try another picture.'
+export const MY_PHOTO_PLACE_GONE = 'The figure or the copy this photo was for is no longer in the app, so the photo was not added. The app has refreshed; please look again.'
+export const MY_PHOTO_NOT_FETCHED = 'That photo could not be fetched. Check your connection and try again.'
+export const MY_PHOTO_FILE_MISSING = 'The file for that photo is no longer in storage, so it cannot be downloaded.'
+
+/** A picture shrunk and ready to store: the full picture, its thumbnail, and the full picture's size in pixels. */
+export type ReadyPicture = { full: Blob; thumb: Blob; width: number; height: number }
+
+/** Where a new photo goes: on a figure (and, if he said, one of its copies), or with neither into Unsorted. `new_id` is made up once per photo. */
+export type NewMyPhoto = { new_id: string; figureId?: string | null; copyId?: string | null }
+
+/**
+ * Adds one of his own photos: the two files into the private bucket (`bucket`), then its
+ * record. Returns the photo as the database holds it.
+ *
+ * The photo's id is made up once, before the first try, and names the files as well. So
+ * however often it is tried on a weak signal there is one photo at most:
+ *  - a photo with that id that this device already holds was saved by an earlier try: it
+ *    is handed back and nothing is sent;
+ *  - a file that is already there (an earlier try got that far) is fine: carry on;
+ *  - a record that is already there (the earlier try was saved, only its answer was lost)
+ *    is read and handed back, never added again.
+ * The first photo of his own on a figure becomes its main photo. If another device gave
+ * the figure its first photo at the same moment, this one is added as an ordinary photo.
+ *
+ * When the record cannot be added:
+ *  - the database gave no answer (the connection dropped): the photo may have been saved,
+ *    so the files are kept and everything is read again (`reread`); if the photo is there
+ *    it is handed back, otherwise the error says to try again (the same id, the same files);
+ *  - the database said no: the two files are removed again, but only once it is certain
+ *    that no record uses them (looked up by its id). If that cannot be looked up they are
+ *    left: an unused file in the private bucket harms nothing, and the next try uses it.
+ */
+export async function saveMyPhoto(
+  client: SupabaseClient,
+  bucket: string,
+  userId: string,
+  picture: ReadyPicture,
+  input: NewMyPhoto,
+  memory: () => Pick<Db, 'myPhotos' | 'copies'>,
+  reread: () => Promise<unknown>,
+): Promise<MyPhoto> {
+  const id = input.new_id
+  const figureId = input.figureId ?? null
+  const copyId = input.copyId ?? null
+  checkMyPhotoPlace(memory(), figureId, copyId)
+  const held = () => memory().myPhotos.find((photo) => photo.id === id)
+  const already = held()
+  if (already) return already
+
+  let paths: { path: string; thumb_path: string }
+  try {
+    paths = myPhotoPaths(userId, id)
+  } catch (problem) {
+    throw new DataError(problem instanceof Error ? problem.message : MY_PHOTO_NOT_STORED, problem)
+  }
+  const files = client.storage.from(bucket)
+  const options = { contentType: 'image/jpeg', cacheControl: '31536000', upsert: false }
+  const upload = async (path: string, file: Blob): Promise<FileProblem | null> => {
+    try {
+      const { error } = await files.upload(path, file, options)
+      return error ? (error as FileProblem) : null
+    } catch (problem) {
+      return { message: problem instanceof Error ? problem.message : 'upload failed' }
+    }
+  }
+  const uploads = await Promise.all([upload(paths.path, picture.full), upload(paths.thumb_path, picture.thumb)])
+  const uploadProblem = uploads.find((problem) => problem !== null && !fileAlreadyThere(problem))
+  // The files are left as they are: an earlier try's record may already be using them, and the next try carries on from here.
+  if (uploadProblem) throw new DataError(fileTooLarge(uploadProblem) ? MY_PHOTO_TOO_LARGE : MY_PHOTO_NOT_STORED, uploadProblem)
+
+  const table = () => client.from('my_photos')
+  const read = () => table().select(MY_PHOTO_COLUMNS).eq('id', id).maybeSingle()
+  const row = () => {
+    const here = memory().myPhotos.filter((photo) => photo.figure_id === figureId)
+    return {
+      id,
+      figure_id: figureId,
+      copy_id: copyId,
+      ...paths,
+      width: picture.width,
+      height: picture.height,
+      bytes: picture.full.size + picture.thumb.size,
+      is_main: figureId !== null && !here.some((photo) => photo.is_main),
+      sort_order: lastPlace(here, figureId) + 1,
+    }
+  }
+  const insert = (values: ReturnType<typeof row>) => table().insert(values).select(MY_PHOTO_COLUMNS).single()
+
+  const first = row()
+  let { data, error } = await insert(first)
+  if (error?.code === '23505') {
+    // Already there: saved by an earlier try whose answer never arrived.
+    const there = await read()
+    if (there.data) return myPhotoFromRow(there.data as unknown as MyPhoto)
+    if (there.error) {
+      // It could not be looked up (the signal went): read everything again instead.
+      await reread().catch(() => {})
+      const landed = held()
+      if (landed) return landed
+      throw new DataError(friendlyDataError(there.error), there.error)
+    }
+    if (first.is_main) {
+      // Not there, so it was the "one main photo per figure" rule: the other device gave this
+      // figure its first photo a moment ago. Read again and add this one as an ordinary photo.
+      await reread().catch(() => {})
+      ;({ data, error } = await insert({ ...row(), is_main: false }))
+    }
+  }
+  if (error) {
+    if (!error.code) {
+      await reread().catch(() => {})
+      const landed = held()
+      if (landed) return landed
+      throw new DataError(friendlyDataError(error), error)
+    }
+    const there = await read()
+    if (there.data) return myPhotoFromRow(there.data as unknown as MyPhoto)
+    if (!there.error) {
+      try {
+        await files.remove([paths.path, paths.thumb_path])
+      } catch {
+        // Only two unused files in the private bucket.
+      }
+    }
+    if (error.code === '23503') {
+      // The figure or the copy was removed on the other device.
+      await reread().catch(() => {})
+      throw new DataError(MY_PHOTO_PLACE_GONE, error)
+    }
+    throw new DataError(friendlyDataError(error), error)
+  }
+  return myPhotoFromRow(data as unknown as MyPhoto)
+}
+
+/**
+ * The full-size picture's bytes, straight from the private bucket (for saving one photo, or
+ * zipping several). Never from a link kept in memory: the page's security rules do not
+ * allow fetching those.
+ */
+export async function downloadMyPhoto(client: SupabaseClient, bucket: string, path: string): Promise<Uint8Array<ArrayBuffer>> {
+  let blob: Blob | null = null
+  let problem: FileProblem | null = null
+  try {
+    const result = await client.storage.from(bucket).download(path)
+    blob = result.data
+    problem = result.error as FileProblem | null
+  } catch (thrown) {
+    problem = { message: thrown instanceof Error ? thrown.message : 'download failed' }
+  }
+  if (problem || !blob) {
+    const missing = problem !== null && (problem.status === 404 || problem.statusCode === '404' || problem.code === 'NoSuchKey' || /not found/i.test(problem.message ?? ''))
+    throw new DataError(missing ? MY_PHOTO_FILE_MISSING : MY_PHOTO_NOT_FETCHED, problem)
+  }
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  if (bytes.length === 0) throw new DataError(MY_PHOTO_FILE_MISSING, null)
+  return bytes
 }
 
 /** The at-a-glance numbers work from a plain snapshot; this builds one from what is in memory. */

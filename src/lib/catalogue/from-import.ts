@@ -135,5 +135,7 @@ export function dbFromImport(data: ImportData): Db {
     // Not in a data file either: the hunt list and signed copies are made in the app.
     huntItems: [],
     copySignatures: [],
+    // His own photos are added in the app, never from a data file.
+    myPhotos: [],
   }
 }

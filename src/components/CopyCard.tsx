@@ -11,6 +11,7 @@ import { reserveFigure } from '../lib/inventory/stats'
 import { formatCents } from '../lib/money'
 import { purchaseByCopy } from '../lib/purchases/plan'
 import { Chip, TagLink } from './catalogue-ui'
+import { PhotoTile } from './Photo'
 import { reportSaveProblem, saveCopyAndSignature, signatureSave } from './copy-save'
 import { SelectBox, StoragePicker, TagEditor, TextBox, TriBox, type StorageChoice } from './forms'
 import { Button, Notice, Segmented } from './ui'
@@ -136,6 +137,30 @@ function PurchaseLinks({ views }: { views: CopyView[] }) {
   )
 }
 
+/** The most thumbnails shown on a copy's card; the rest are a number ("+3"). */
+const MOST_COPY_PHOTOS = 6
+
+/**
+ * His own photos that he has said show this exact copy: how many, and their thumbnails.
+ * Nothing when there are none. (They are looked at and changed in "Your photos" further down the page.)
+ */
+function CopyPhotos({ view }: { view: CopyView }) {
+  const photos = view.myPhotos
+  if (photos.length === 0) return null
+  const shown = photos.slice(0, MOST_COPY_PHOTOS)
+  return (
+    <div className="mt-3">
+      <p className="text-sm font-medium text-ink-2">{photos.length === 1 ? '1 photo of this copy' : `${photos.length} photos of this copy`}</p>
+      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+        {shown.map((photo) => (
+          <PhotoTile key={photo.id} path={photo.thumb_path} title="Photo" size="xs" cover />
+        ))}
+        {photos.length > shown.length ? <span className="px-1 text-sm font-semibold text-ink-2 tabular-nums">+{photos.length - shown.length}</span> : null}
+      </div>
+    </div>
+  )
+}
+
 /**
  * Where a failed Save is told when the editor that made it is no longer on the page (the
  * page shows it above the copies), with the copies that Save was about. null is said after
@@ -200,6 +225,7 @@ export function CopyCard({ entry, view, figures, nested = false, onProblem }: { 
         <p>Cost: {copy.cost_cents === null ? 'unknown' : formatCents(copy.cost_cents)}</p>
         <PurchaseLinks views={[view]} />
       </div>
+      <CopyPhotos view={view} />
 
       {/* Owner: one tap. */}
       <div className="mt-3">

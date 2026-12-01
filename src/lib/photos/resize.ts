@@ -2,11 +2,13 @@
  * Getting a picture ready to store: shrink it and save it as JPEG, in the browser.
  *
  * Whatever comes in (a photo from the iPhone camera, a screenshot, a picture copied from a
- * web page, a transparent PNG) leaves as two JPEG files: one for the figure page (longest
- * side at most 1200 pixels) and a small one for lists (at most 320). Transparent areas
- * become white. Nothing is uploaded here; this only makes the two files.
+ * web page, a transparent PNG) leaves as two JPEG files: a full one (longest side at most
+ * 1200 pixels for a reference picture; his own photos ask for 1600, listing quality) and a
+ * small one for lists (at most 320). Transparent areas become white. Nothing is uploaded
+ * here; this only makes the two files.
  */
 
+/** The full size of a reference picture. His own photos pass their own (LISTING_SIZE in ./mine). */
 export const FULL_SIZE = 1200
 export const THUMB_SIZE = 320
 /** Files larger than this are refused before any work is done. */
@@ -56,11 +58,22 @@ function draw(image: HTMLImageElement, limit: number, quality: number): Promise<
 
 export type PreparedPicture = { full: Blob; thumb: Blob; width: number; height: number }
 
-export async function preparePicture(file: Blob): Promise<PreparedPicture> {
+export type PrepareOptions = {
+  /** The longest side of the full picture, in pixels. Left out: 1200, the reference-picture size. */
+  fullSize?: number
+}
+
+/** The full size to use: the one asked for when it is a sensible whole number of pixels, otherwise 1200. */
+export function fullSizeFor(options?: PrepareOptions): number {
+  const asked = options?.fullSize
+  return typeof asked === 'number' && Number.isFinite(asked) && asked >= 1 ? Math.round(asked) : FULL_SIZE
+}
+
+export async function preparePicture(file: Blob, options?: PrepareOptions): Promise<PreparedPicture> {
   if (file.size === 0) throw new PictureError('That file is empty.')
   if (file.size > MAX_INPUT_BYTES) throw new PictureError('That picture is too large (over 30 MB). Choose a smaller one.')
   const image = await loadImage(file)
-  const full = await draw(image, FULL_SIZE, 0.86)
+  const full = await draw(image, fullSizeFor(options), 0.86)
   const thumb = await draw(image, THUMB_SIZE, 0.8)
   return { full: full.blob, thumb: thumb.blob, width: full.width, height: full.height }
 }

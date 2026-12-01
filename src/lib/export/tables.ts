@@ -1,9 +1,10 @@
-import { BUCKET_LABEL, type Copy, type CopyStatus, type Db, type Figure, type ListingStatus, type Release, type Sale, type SaleStatus } from '../../data/types'
+import { BUCKET_LABEL, type Copy, type CopyStatus, type Db, type Figure, type ListingStatus, type MyPhoto, type Release, type Sale, type SaleStatus } from '../../data/types'
 import { figureLabel, type Catalogue, type CopyView } from '../catalogue/build'
 import { todayIso } from '../form-values'
 import { saleLines, type SaleLine } from '../ledger/ledger'
 import { targetName, type Target } from '../listing-text/targets'
 import { bpToPercentText, saleProfit, sumCents } from '../money'
+import { byPhotoOrder } from '../photos/mine'
 import { purchaseRows } from '../purchases/plan'
 import { netOf } from '../sales/summary'
 import { dollars, toCsv, type Cell } from './csv'
@@ -43,6 +44,8 @@ const OWNED = new Set<CopyStatus>(['incoming', 'in_hand'])
 
 const SEALED = 'Sealed blind box'
 const NO_COPY = 'No copy recorded'
+/** What the Figure cell says for one of his own photos that is not on a figure yet. */
+const UNSORTED = 'Unsorted'
 
 // ---------------------------------------------------------------------------------------
 // Small helpers
@@ -299,7 +302,10 @@ export type ExportCounts = {
   sales: number
   purchases: number
   supplies: number
+  /** Reference pictures (the small ones for recognising a figure). */
   pictures: number
+  /** His own photos of his items, sorted onto a figure or not. */
+  myPhotos: number
   /** Everything on the hunt list, found or not. */
   hunt: number
 }
@@ -317,6 +323,7 @@ export function exportCounts(db: Db): ExportCounts {
     purchases: db.purchases.length,
     supplies: db.expenses.length,
     pictures: db.photos.length,
+    myPhotos: db.myPhotos.length,
     hunt: db.huntItems.length,
   }
 }
@@ -357,6 +364,7 @@ export function exportEverything(db: Db, catalogue: Catalogue, today: string): E
     storageFile(look),
     sitesFile(look),
     picturesFile(look),
+    myPhotosFile(look),
     savedFiltersFile(look),
     listingTextFile(look),
     listingPricesFile(look),
@@ -926,6 +934,50 @@ function picturesFile(look: Lookup): ExportFile {
   )
 }
 
+/**
+ * His own photos of his items, one row per photo: the photos of each figure together in the
+ * order the app shows them (the main one first), then the ones not on a figure yet. Each row
+ * says where its file is kept in the app's private storage; the files are not in the export.
+ */
+function myPhotosFile(look: Lookup): ExportFile {
+  const byFigure = group(look.db.myPhotos, (photo) => photo.figure_id)
+  const places = [...byFigure.keys()].sort((a, b) => {
+    // Unsorted last; a figure that is no longer there after the ones that are, by its id.
+    if (a === null || b === null) return a === b ? 0 : a === null ? 1 : -1
+    return byCode({ code: look.figure(a)?.code, id: a }, { code: look.figure(b)?.code, id: b })
+  })
+  const rows: Cell[][] = []
+  for (const place of places) {
+    const figure = look.figure(place)
+    const release = look.release(figure?.release_id)
+    const photos: MyPhoto[] = [...(byFigure.get(place) ?? [])].sort(byPhotoOrder)
+    photos.forEach((photo, index) => {
+      rows.push([
+        place === null ? UNSORTED : figure ? figureLabel(figure) : '',
+        release?.name ?? '',
+        look.brand(release),
+        look.copy(photo.copy_id)?.code ?? '',
+        photo.is_main,
+        index + 1,
+        photo.bytes,
+        photo.width,
+        photo.height,
+        photo.path,
+        dayOf(photo.created_at),
+        figure?.code ?? '',
+        photo.id,
+        photo.figure_id ?? '',
+        photo.copy_id ?? '',
+      ])
+    })
+  }
+  return csvFile(
+    'my-photos.csv',
+    ['Figure', 'Release', 'Brand', 'Copy', 'Main photo', 'Order', 'Size (bytes)', 'Width', 'Height', 'File', 'Added on', 'Figure code', 'Photo id', 'Figure id', 'Copy id'],
+    rows,
+  )
+}
+
 function savedFiltersFile(look: Lookup): ExportFile {
   const rows = [...look.db.savedFilters].sort((a, b) => a.sort_order - b.sort_order || byText(a.name, b.name))
   return csvFile(
@@ -1144,7 +1196,11 @@ const ABOUT: Record<string, [string, string]> = {
   'tasks.csv': ['The "take this down" reminders, done and not done.', 'Which listing, which sale caused it, and how it ended.'],
   'storage-locations.csv': ['Your bags, boxes and shelves, with how many copies are in each today.', 'In the order they are shown in the app. "Earlier names" are names a place had before you renamed it; a data file that still uses one is matched to that place.'],
   'selling-sites.csv': ['The selling sites and the fee set for each.', 'With how many live listings and sales each has.'],
-  'pictures.csv': ['Which figures have pictures, one row per picture.', 'The picture files themselves are NOT in this export.'],
+  'pictures.csv': ['Which figures have reference pictures (the small ones for recognising a figure), one row per picture.', 'The picture files themselves are NOT in this export.'],
+  'my-photos.csv': [
+    'Your own photos of your items, one row per photo: the figure it is on, the copy it shows if you said which, whether it is the main photo, its place in the order, and its size.',
+    'The photo files themselves are NOT in this export: to save them, open a figure in the app and choose Download all. "Unsorted" means the photo is not on a figure yet. "File" is where the photo is kept in the app\'s private storage.',
+  ],
   'saved-filters.csv': ['The catalogue filters you saved.', 'The filter is written the way it appears in the address bar.'],
   'listing-text.csv': ['The listing text you saved, one row per figure or set: eBay title and description, Vinted title and description.', 'Also the package it ships in: the preset\'s weight (in ounces) and size (in inches), or the ones typed by hand. An empty text means "not written": the app uses the brand\'s template.'],
   'listing-prices.csv': ['The list price and the floor price you saved for each selling site, one row per saved text and site.', 'An empty price means "not set". It never means zero.'],
@@ -1204,6 +1260,8 @@ function readMe(db: Db, files: ExportFile[], today: string): ExportFile {
     '',
     'NOT IN THIS EXPORT',
     '- The picture files (pictures.csv only says which figures have them).',
+    '- Your own photo files (my-photos.csv only lists them). To save a figure\'s photos, open the',
+    '  figure in the app and choose Download all. The photos on your phone are the originals.',
     '- Your sign-in details.',
     '',
   )

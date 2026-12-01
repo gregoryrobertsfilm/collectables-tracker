@@ -8,6 +8,10 @@ import { IconBox } from './icons'
  * inside it (never cropped). The tile is light in both light and dark mode, so black
  * boxes and white boxes both stay visible. A figure with no picture yet shows its
  * initials on the same tile; a sealed blind box shows a box.
+ *
+ * Which picture: the figure's main reference picture, drawn as described above. A figure
+ * with no reference picture but with a main photo of his own shows that photo instead,
+ * filling the tile edge to edge (a real photo has no white background to melt into the tile).
  */
 
 /** "Draco Malfoy" -> "DM", "Aang with Momo" -> "AW", "Huggy Wuggy (Flocked) #1262" -> "HW". */
@@ -36,11 +40,26 @@ const SIZES = {
 export type PhotoSize = keyof typeof SIZES
 
 export function FigurePhoto({ entry, size = 'md', large = false, className = '' }: { entry: Entry | undefined; size?: PhotoSize; large?: boolean; className?: string }) {
-  const photo = entry?.photos[0]
-  return <PhotoTile path={photo ? (large ? photo.path : photo.thumb_path) : null} title={entry ? (entry.kind === 'sealed' ? '' : entry.title) : '?'} sealed={entry?.kind === 'sealed'} size={size} className={className} priority={large} />
+  // The catalogue has already chosen: the main reference picture, or else his own main photo (`cover`).
+  const picture = entry?.picture ?? null
+  return (
+    <PhotoTile
+      path={picture ? (large ? picture.path : picture.thumb_path) : null}
+      title={entry ? (entry.kind === 'sealed' ? '' : entry.title) : '?'}
+      sealed={entry?.kind === 'sealed'}
+      size={size}
+      className={className}
+      priority={large}
+      cover={picture?.cover ?? false}
+    />
+  )
 }
 
-/** One picture tile by file path (used where there is a picture but no catalogue entry at hand). */
+/**
+ * One picture tile by file path (used where there is a picture but no catalogue entry at hand).
+ * `cover` is for one of his own photos: it fills the tile, cropped to the square, with no
+ * blending. Without it the picture is a reference picture, fitted inside and blended in.
+ */
 export function PhotoTile({
   path,
   title,
@@ -48,6 +67,7 @@ export function PhotoTile({
   size = 'md',
   className = '',
   priority = false,
+  cover = false,
 }: {
   path: string | null
   title: string
@@ -55,6 +75,7 @@ export function PhotoTile({
   size?: PhotoSize
   className?: string
   priority?: boolean
+  cover?: boolean
 }) {
   const url = usePhotoUrl(path)
   // A link that fails to load (the file was removed, or the phone is offline) falls back to the placeholder.
@@ -70,8 +91,8 @@ export function PhotoTile({
           decoding="async"
           fetchPriority={priority ? 'high' : 'auto'}
           onError={() => setFailedUrl(url)}
-          // "multiply" lets a picture with a white background melt into the tile.
-          className="size-full object-contain p-[6%] mix-blend-multiply"
+          // "multiply" lets a reference picture with a white background melt into the tile. His own photo just fills it.
+          className={cover ? 'size-full object-cover' : 'size-full object-contain p-[6%] mix-blend-multiply'}
         />
       ) : sealed ? (
         <IconBox size={size === 'xs' ? 20 : size === 'hero' ? 56 : 28} />

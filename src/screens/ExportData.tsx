@@ -127,7 +127,11 @@ export function ExportData() {
             <Notice tone={result.tone}>{result.text}</Notice>
           </div>
         ) : null}
-        {counts.pictures > 0 ? <p className="mt-3 text-sm text-ink-3">Pictures are not included; the export lists which figures have one.</p> : null}
+        {counts.myPhotos > 0 ? (
+          <p className="mt-3 text-sm text-ink-3">Picture and photo files are not included; the export lists them. To save your own photos of a figure, use “Download all” on its page.</p>
+        ) : counts.pictures > 0 ? (
+          <p className="mt-3 text-sm text-ink-3">Pictures are not included; the export lists which figures have one.</p>
+        ) : null}
       </Card>
 
       <Card>
