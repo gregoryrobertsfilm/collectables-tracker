@@ -9,7 +9,7 @@ import { isInstalledToHomeScreen } from '../lib/device'
 import { todayIso } from '../lib/form-values'
 import { listingLink, listingName } from '../lib/listings/check'
 import { formatCents, formatCentsOrUnknown } from '../lib/money'
-import { homeReminders, monthFigures, monthName, saleRows, type HomeReminders, type MonthFigures, type OpenTask, type SaleRow } from '../lib/sales/summary'
+import { homeReminders, listingCover, monthFigures, monthName, saleRows, takeDownReason, type HomeReminders, type MonthFigures, type OpenTask, type SaleRow } from '../lib/sales/summary'
 
 /**
  * Home (brief, sections 7 and 11), laid out as a dashboard: the quick actions, what needs
@@ -303,17 +303,8 @@ function TaskCard({ item }: { item: OpenTask }) {
   const stillLive = listing?.listing.status === 'live'
   // The picture: the listing's figures, or failing that the figures of the sale that caused the task.
   const pictured = listing ? entriesOfListing(catalogue, listing) : sale ? entriesOfSale(catalogue, sale) : []
-  // How many copies could still back this listing: for-sale copies in stock, counting a flawed one only if the listing names it.
-  const left = listing
-    ? Math.min(
-        ...listing.figureIds.map(
-          (id) =>
-            (catalogue.byKey.get(id)?.copies ?? []).filter(
-              (view) => view.copy.bucket === 'for_sale' && (view.copy.status === 'in_hand' || view.copy.status === 'incoming') && (!view.copy.flaw || listing.copyIds.includes(view.copy.id)),
-            ).length,
-        ),
-      )
-    : 0
+  // How the listing stands against his copies today; the card's sentence comes from that, not from the task as it was made.
+  const cover = listing ? listingCover(catalogue, listing) : null
 
   async function finish(how: 'ended' | 'kept' | 'done') {
     if (busy) return
@@ -341,12 +332,10 @@ function TaskCard({ item }: { item: OpenTask }) {
       <p className="mt-3 text-sm text-ink-2">
         {sale ? `${sale.name} sold on ${sale.platform}${sale.sale.sold_on ? ` on ${sale.sale.sold_on}` : ''}. ` : ''}
         {!stillLive
-          ? 'This listing is no longer live in the app, so there is nothing more to do.'
-          : task.copy_id
-            ? 'The very same copy is on this listing, so it must come down.'
-            : left === 0
-              ? 'No copy is left to back this listing.'
-              : `You still have ${left} ${left === 1 ? 'copy' : 'copies'} that could back this listing, but more listed than you have. Take down the listing you don’t need, and keep the one you do.`}
+          ? 'The app no longer has this listing, so there is nothing more to do.'
+          : cover
+            ? takeDownReason(task, cover)
+            : ''}
       </p>
       {link && stillLive ? (
         <a href={link} target="_blank" rel="noreferrer noopener" className="mt-1 inline-flex min-h-11 items-center gap-1.5 font-semibold text-accent underline">

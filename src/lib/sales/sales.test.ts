@@ -8,7 +8,7 @@ import { dbFromImport } from '../catalogue/from-import'
 import type { SheetRows } from '../import/model'
 import { parseWorkbook } from '../import/parse'
 import { planSale, saleChoices } from './plan'
-import { homeReminders, monthFigures, saleRows } from './summary'
+import { homeReminders, listingCover, monthFigures, saleRows, takeDownReason, taskCovered, tasksToDo } from './summary'
 
 const FILE = fileURLToPath(new URL('../../../Thrilljoy Starting Data for Claude Code - Greg.xlsx', import.meta.url))
 const present = existsSync(FILE)
@@ -309,11 +309,12 @@ describe.skipIf(!present)("marking things sold, on Greg's real data", () => {
     const strict = homeReminders({ ...db, settings: { ...db.settings, stale_listing_days: 10 } }, catalogue, rows, '2026-11-27', now)
     expect(strict.stale.map((s) => s.days)).toEqual([19, 19, 17, 15, 13])
 
-    // A reminder that has come due, a sale waiting to ship, and an open task.
+    // A reminder that has come due, a sale waiting to ship, and an open task. The task's listing asks for
+    // far more copies than he has, so it really does need doing (one his copies cover steps aside: see below).
     const listing = db.listings[0]
     const busy: Db = {
       ...db,
-      listings: db.listings.map((l, i) => (i === 0 ? { ...l, reminder_on: '2026-11-27', reminder_note: 'drop the price' } : i === 1 ? { ...l, reminder_on: '2026-12-25' } : l)),
+      listings: db.listings.map((l, i) => (i === 0 ? { ...l, quantity: 999, reminder_on: '2026-11-27', reminder_note: 'drop the price' } : i === 1 ? { ...l, reminder_on: '2026-12-25' } : l)),
       sales: db.sales.map((sale) => (sale.code === 'S-013' ? { ...sale, status: 'to_ship' } : sale)),
       tasks: [
         { id: 't1', kind: 'take_down', listing_id: listing.id, sale_id: db.sales[0].id, copy_id: null, note: null, created_at: '2026-11-27T10:00:00Z', done_at: null, done_how: null },
@@ -327,5 +328,111 @@ describe.skipIf(!present)("marking things sold, on Greg's real data", () => {
     expect(busyHome.tasks.map((t) => t.task.id)).toEqual(['t1'])
     expect(busyHome.tasks[0].listing?.listing.id).toBe(listing.id)
     expect(busyHome.tasks[0].sale?.sale.id).toBe(db.sales[0].id)
+  })
+
+  it('lets a take-down reminder step aside once his copies cover the listing again, and brings it back if they stop', () => {
+    // A live listing of one figure that has enough copies behind it in the real file (Millie's does not).
+    const figureOf = (listingId: string) => db.listingFigures.filter((row) => row.listing_id === listingId).map((row) => row.figure_id)
+    const live = db.listings.find((l) => l.status === 'live' && figureOf(l.id).length === 1 && catalogue.byKey.get(figureOf(l.id)[0])?.overListed === false)!
+    const task = (extra: Partial<Db['tasks'][number]> = {}): Db['tasks'][number] => ({ id: 't1', kind: 'take_down', listing_id: live.id, sale_id: db.sales[0].id, copy_id: null, note: null, created_at: '2026-11-27T10:00:00Z', done_at: null, done_how: null, ...extra })
+    const shown = (state: Db) => {
+      const cat = buildCatalogue(state)
+      return { home: homeReminders(state, cat, saleRows(state, cat), '2026-11-27').tasks.map((t) => t.task.id), toDo: tasksToDo(state, cat).map((t) => t.id) }
+    }
+    // His copies cover this listing: the reminder has nothing to say.
+    const covered: Db = { ...db, tasks: [task()] }
+    expect(buildCatalogue(covered).byKey.get(figureOf(live.id)[0])?.overListed).toBe(false)
+    expect(shown(covered)).toEqual({ home: [], toDo: [] })
+    // The same task, still open, once the listing asks for more than he has: back on Home.
+    const over: Db = { ...covered, listings: covered.listings.map((l) => (l.id === live.id ? { ...l, quantity: 999 } : l)) }
+    expect(shown(over)).toEqual({ home: ['t1'], toDo: ['t1'] })
+    // While the listing names a copy he no longer has for sale (the very copy that sold), it stays on Home
+    // however many other copies there are, whether or not the task itself records that copy.
+    const soldCopy = db.copies.find((copy) => copy.status === 'sold' || copy.status === 'shipped')!
+    const namesSold: Db = { ...covered, listingCopies: [...covered.listingCopies, { listing_id: live.id, copy_id: soldCopy.id }] }
+    expect(buildCatalogue(namesSold).byKey.get(figureOf(live.id)[0])?.overListed).toBe(false)
+    expect(shown(namesSold)).toEqual({ home: ['t1'], toDo: ['t1'] })
+    expect(shown({ ...namesSold, tasks: [task({ copy_id: soldCopy.id })] })).toEqual({ home: ['t1'], toDo: ['t1'] })
+    // Once he has unticked that copy on the listing himself, a task that still records it has nothing to say.
+    expect(shown({ ...covered, tasks: [task({ copy_id: soldCopy.id })] })).toEqual({ home: [], toDo: [] })
+    // A listing that is no longer up (ended, or sold out) has nothing to take down: no "Tick it off" chore.
+    for (const status of ['ended', 'sold'] as const) {
+      expect(shown({ ...over, listings: over.listings.map((l) => (l.id === live.id ? { ...l, status } : l)) })).toEqual({ home: [], toDo: [] })
+    }
+    // A listing the app does not know keeps its card.
+    expect(shown({ ...db, tasks: [task({ listing_id: null })] })).toEqual({ home: ['t1'], toDo: ['t1'] })
+    // One that is ticked off is never shown.
+    expect(shown({ ...over, tasks: [task({ done_at: '2026-11-28T09:00:00Z', done_how: 'kept' })] })).toEqual({ home: [], toDo: [] })
+  })
+})
+
+describe('taskCovered and tasksToDo, without the spreadsheet', () => {
+  type Entry = Catalogue['byKey'] extends Map<string, infer E> ? E : never
+  const copy = (id: string, bucket = 'for_sale', status = 'in_hand', flaw = false) => ({ copy: { id, bucket, status, flaw } })
+  const entry = (overListed: boolean, copies: Array<ReturnType<typeof copy>> = []) => ({ overListed, copies }) as unknown as Entry
+  const byKey = new Map([
+    ['fine', entry(false, [copy('c1'), copy('c2'), copy('mine', 'greg'), copy('gone', 'for_sale', 'sold')])],
+    ['also-fine', entry(false, [copy('c3')])],
+    ['over', entry(true, [copy('c4')])],
+  ])
+  const listing = (figureIds: string[], status = 'live', copyIds: string[] = [], id = 'L') => ({ listing: { id, status } as Db['listings'][number], figureIds, copyIds }) as Catalogue['listings'][number]
+
+  it('is true when every figure on a live listing has copies behind all its listings', () => {
+    expect(taskCovered({ byKey }, listing(['fine']))).toBe(true)
+    expect(taskCovered({ byKey }, listing(['fine', 'also-fine']))).toBe(true)
+    // A set is covered only when both of its figures are.
+    expect(taskCovered({ byKey }, listing(['fine', 'over']))).toBe(false)
+    expect(taskCovered({ byKey }, listing(['over']))).toBe(false)
+  })
+
+  it('is not true while the listing names a copy he no longer has for sale', () => {
+    expect(taskCovered({ byKey }, listing(['fine'], 'live', ['c1']))).toBe(true)
+    expect(taskCovered({ byKey }, listing(['fine', 'also-fine'], 'live', ['c1', 'c3']))).toBe(true)
+    // Sold, moved to his own collection, or not a copy of this figure at all.
+    expect(taskCovered({ byKey }, listing(['fine'], 'live', ['gone']))).toBe(false)
+    expect(taskCovered({ byKey }, listing(['fine'], 'live', ['mine']))).toBe(false)
+    expect(taskCovered({ byKey }, listing(['fine'], 'live', ['c1', 'unknown']))).toBe(false)
+    expect(taskCovered({ byKey }, listing(['fine'], 'live', ['c3']))).toBe(false)
+  })
+
+  it('is true for a listing that is no longer up, and never for one it cannot judge', () => {
+    expect(taskCovered({ byKey }, listing(['over'], 'ended', ['gone']))).toBe(true)
+    expect(taskCovered({ byKey }, listing(['over'], 'sold'))).toBe(true)
+    expect(taskCovered({ byKey }, listing(['fine'], 'draft'))).toBe(false)
+    expect(taskCovered({ byKey }, listing(['not-in-the-catalogue']))).toBe(false)
+    expect(taskCovered({ byKey }, listing([]))).toBe(false)
+    expect(taskCovered({ byKey }, null)).toBe(false)
+  })
+
+  it('says why a card is on Home from how the listing stands today', () => {
+    const short = new Map([
+      ['two', entry(true, [copy('a'), copy('b'), copy('flawed', 'for_sale', 'in_hand', true)])],
+      ['none', entry(true, [copy('kept', 'kaitlyn')])],
+    ])
+    // More listed than he has: the count is his sound for-sale copies, a flawed one only when the listing names it.
+    expect(listingCover({ byKey: short }, listing(['two']))).toEqual({ overListed: true, goneCopyIds: [], left: 2 })
+    expect(listingCover({ byKey: short }, listing(['two'], 'live', ['flawed'])).left).toBe(3)
+    expect(takeDownReason({ copy_id: null }, listingCover({ byKey: short }, listing(['two'])))).toMatch(/^You still have 2 copies that could back this listing, but more are listed than you have\./)
+    expect(takeDownReason({ copy_id: null }, { overListed: true, goneCopyIds: [], left: 1 })).toMatch(/^You still have 1 copy that/)
+    expect(takeDownReason({ copy_id: null }, listingCover({ byKey: short }, listing(['none'])))).toBe('No copy is left to back this listing.')
+    // A set can be backed only as often as its scarcer figure.
+    expect(listingCover({ byKey: short }, listing(['two', 'none'])).left).toBe(0)
+    // The listing names a copy that is gone: said as such, and as "the very same copy" only when the task is about that copy.
+    const names = listingCover({ byKey }, listing(['fine'], 'live', ['c1', 'gone']))
+    expect(names).toEqual({ overListed: false, goneCopyIds: ['gone'], left: 2 })
+    expect(takeDownReason({ copy_id: 'gone' }, names)).toBe('The very same copy is on this listing, so it must come down.')
+    expect(takeDownReason({ copy_id: null }, names)).toMatch(/^A copy this listing names is no longer for sale\./)
+    // A task about a copy that is no longer on the listing, back because the figure is short again, does not claim it is.
+    expect(takeDownReason({ copy_id: 'gone' }, listingCover({ byKey: short }, listing(['two'])))).toMatch(/^You still have 2 copies/)
+    // A figure the catalogue does not hold cannot be judged: never "covered".
+    expect(listingCover({ byKey }, listing(['not-in-the-catalogue']))).toEqual({ overListed: true, goneCopyIds: [], left: 0 })
+  })
+
+  it('tasksToDo keeps the open tasks that still have something to do', () => {
+    const listings = [listing(['fine'], 'live', [], 'L-fine'), listing(['over'], 'live', [], 'L-over'), listing(['over'], 'ended', [], 'L-ended')]
+    const task = (id: string, listing_id: string | null, done_at: string | null = null) => ({ id, kind: 'take_down', listing_id, sale_id: null, copy_id: null, note: null, created_at: '2026-12-01T00:00:00Z', done_at, done_how: done_at ? 'kept' : null }) as Db['tasks'][number]
+    const tasks = [task('covered', 'L-fine'), task('short', 'L-over'), task('ended', 'L-ended'), task('unknown', 'L-nowhere'), task('no-listing', null), task('done', 'L-over', '2026-12-01T01:00:00Z')]
+    expect(tasksToDo({ tasks }, { byKey, listings }).map((t) => t.id)).toEqual(['short', 'unknown', 'no-listing'])
+    expect(tasksToDo({ tasks: [] }, { byKey, listings })).toEqual([])
   })
 })

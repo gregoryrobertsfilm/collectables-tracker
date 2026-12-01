@@ -563,6 +563,11 @@ describe('the full export', () => {
       ['unused', 'Nothing yet', '', ''],
     ])
     expect(read('tasks.csv').rows[0]).toMatchObject({ Task: 'Take down a listing', Status: 'To do', 'Created on': '2026-11-20', 'Done on': '', Listing: 'L-002', Site: 'Vinted', 'Listing items': 'Draco Malfoy (Hero) + Draco Malfoy (Chase)', Sale: 'S-001', Copy: 'C-0002' })
+    // The same reminder once its listing is no longer up: still not ticked off, but the app has stopped showing it.
+    const ended = { ...db, listings: db.listings.map((listing) => (listing.id === 'L-002' ? { ...listing, status: 'ended' as const } : listing)) }
+    expect(table(named(exportEverything(ended, buildCatalogue(ended), '2026-11-30'), 'tasks.csv')).rows[0]).toMatchObject({ Status: 'Nothing to do', 'Done on': '' })
+    const ticked = { ...db, tasks: db.tasks.map((task) => ({ ...task, done_at: '2026-11-21T09:00:00Z', done_how: 'kept' as const })) }
+    expect(table(named(exportEverything(ticked, buildCatalogue(ticked), '2026-11-30'), 'tasks.csv')).rows[0]).toMatchObject({ Status: 'Done', 'Done on': '2026-11-21' })
     expect(read('storage-locations.csv').rows.map((row) => [row.Name, row['Copies there now'], row['For sale'], row['Greg’s collection'], row['Kaitlyn’s collection']])).toEqual([
       ['Thrilljoy Selling Bag 01', '1', '1', '0', '0'],
       ['Shelf', '2', '0', '1', '1'],

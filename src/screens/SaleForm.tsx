@@ -13,7 +13,7 @@ import { entryLabel, type Catalogue } from '../lib/catalogue/build'
 import { listingName } from '../lib/listings/check'
 import { formatCents, saleNet, saleProfit } from '../lib/money'
 import { inSplitOrder, splitChange, splitView, storedShares, typedFromStored, type TypedShares } from '../lib/sales/split'
-import { costGapText, saleRows, type SaleRow } from '../lib/sales/summary'
+import { costGapText, saleRows, tasksToDo, type SaleRow } from '../lib/sales/summary'
 import { SALE_STATUS_LABEL } from './Sales'
 
 /** The catalogue entry a sold copy belongs to: its figure, or its release's sealed blind boxes. */
@@ -128,7 +128,8 @@ function Form({ row }: { row: SaleRow }) {
         )
   const split = splitView(reads.price.ok ? reads.price.cents : null, soldCopies.map((copy) => copy.id), typedShares)
   const listing = s.listing_id ? catalogue.listings.find((view) => view.listing.id === s.listing_id) : undefined
-  const tasks = db.tasks.filter((task) => task.sale_id === s.id && task.done_at === null)
+  // Only the tasks Home still shows: one that his copies cover again has nothing to see there.
+  const tasks = tasksToDo(db, catalogue).filter((task) => task.sale_id === s.id)
   const changedElsewhere = busy === null && Object.keys(changedFields(original, fieldsOf(row))).length > 0
 
   function build(nextStatus: SaleStatus): SalePatch | null {

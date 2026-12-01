@@ -6,7 +6,7 @@ import { targetName, type Target } from '../listing-text/targets'
 import { bpToPercentText, saleProfit, sumCents } from '../money'
 import { byPhotoOrder } from '../photos/mine'
 import { purchaseRows } from '../purchases/plan'
-import { netOf } from '../sales/summary'
+import { netOf, tasksToDo } from '../sales/summary'
 import { dollars, toCsv, type Cell } from './csv'
 import { zipFiles } from './zip'
 
@@ -360,7 +360,7 @@ export function exportEverything(db: Db, catalogue: Catalogue, today: string): E
     purchaseCopiesFile(look),
     suppliesFile(look),
     tagsFile(look),
-    tasksFile(look),
+    tasksFile(look, catalogue),
     storageFile(look),
     sitesFile(look),
     picturesFile(look),
@@ -818,8 +818,10 @@ function tagsFile(look: Lookup): ExportFile {
   )
 }
 
-function tasksFile(look: Lookup): ExportFile {
+function tasksFile(look: Lookup, catalogue: Catalogue): ExportFile {
   const { db } = look
+  // Open tasks the app still shows on Home. An open task that is not among them has nothing left to do.
+  const toDo = new Set(tasksToDo(db, catalogue).map((task) => task.id))
   const listingById = new Map(db.listings.map((listing) => [listing.id, listing]))
   const saleById = new Map(db.sales.map((sale) => [sale.id, sale]))
   const figuresOf = group(
@@ -843,7 +845,7 @@ function tasksFile(look: Lookup): ExportFile {
         : ''
       return [
         'Take down a listing',
-        task.done_at === null ? 'To do' : 'Done',
+        task.done_at !== null ? 'Done' : toDo.has(task.id) ? 'To do' : 'Nothing to do',
         dayOf(task.created_at),
         dayOf(task.done_at),
         task.done_how ? TASK_DONE_HOW[task.done_how] : '',
@@ -1193,7 +1195,7 @@ const ABOUT: Record<string, [string, string]> = {
   'purchase-copies.csv': ['Which copies each purchase covered, one row per copy, with the cost put on it.', 'A copy is on one purchase at most.'],
   'supplies.csv': ['Every supply expense: protectors, boxes, bubble wrap, tape.', 'Date, description, amount and note.'],
   'tags.csv': ['Your own tags, one row for each figure or copy a tag is on.', 'A tag that is on nothing yet has one row saying so.'],
-  'tasks.csv': ['The "take this down" reminders, done and not done.', 'Which listing, which sale caused it, and how it ended.'],
+  'tasks.csv': ['The "take this down" reminders, done and not done.', 'Which listing, which sale caused it, and how it ended. "Nothing to do" is a reminder you never ticked off that the app no longer shows, because the listing is no longer up or your copies cover it again.'],
   'storage-locations.csv': ['Your bags, boxes and shelves, with how many copies are in each today.', 'In the order they are shown in the app. "Earlier names" are names a place had before you renamed it; a data file that still uses one is matched to that place.'],
   'selling-sites.csv': ['The selling sites and the fee set for each.', 'With how many live listings and sales each has.'],
   'pictures.csv': ['Which figures have reference pictures (the small ones for recognising a figure), one row per picture.', 'The picture files themselves are NOT in this export.'],

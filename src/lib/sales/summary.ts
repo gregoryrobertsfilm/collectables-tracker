@@ -121,8 +121,84 @@ export function monthFigures(db: Db, month: string): MonthFigures {
 
 export type OpenTask = { task: Task; listing: ListingView | null; sale: SaleRow | null }
 
+/**
+ * True for a "take this down" task that has nothing left to do although nobody ticked it
+ * off. Either its listing is no longer up (ended, or sold out), or the listing is live and
+ * his copies cover it again: every figure on it has enough for-sale copies behind all its
+ * live listings (the figure is not over-listed), and every exact copy the listing names is
+ * still one of his for-sale copies. The second case is what happens when he adds more
+ * copies after the sale that raised the task, or lowers a quantity.
+ *
+ * Like "listed", this is worked out, never stored: the task stays open in the database, so
+ * if the copies stop covering a live listing again while it is still open, it comes back.
+ * (The database keeps one open task per listing, so a later sale that leaves this listing
+ * short makes no second task: this one is shown again.)
+ *
+ * Never true while the listing names a copy he no longer has for sale (the very copy that
+ * sold, whichever task happens to be the open one): only his own answer, "I took it down"
+ * or "It stays up", takes that copy off the listing. Never true for a listing the app does
+ * not know: that keeps its "Tick it off" card.
+ */
+export function taskCovered(catalogue: Pick<Catalogue, 'byKey'>, listing: Pick<ListingView, 'listing' | 'figureIds' | 'copyIds'> | null): boolean {
+  if (!listing) return false
+  const status = listing.listing.status
+  if (status === 'ended' || status === 'sold') return true
+  if (status !== 'live' || listing.figureIds.length === 0) return false
+  const cover = listingCover(catalogue, listing)
+  return !cover.overListed && cover.goneCopyIds.length === 0
+}
+
+/** How a live listing stands against his copies today: what `taskCovered` judges and what Home's card says. */
+export type ListingCover = {
+  /** True when one of its figures has more units listed than he has sound for-sale copies (or cannot be judged). */
+  overListed: boolean
+  /** The exact copies the listing names that are no longer his in-stock for-sale copies (sold, or moved to a collection). */
+  goneCopyIds: string[]
+  /** How many copies could still back it: the fewest across its figures, a flawed copy counting only when the listing names it. */
+  left: number
+}
+
+export function listingCover(catalogue: Pick<Catalogue, 'byKey'>, listing: Pick<ListingView, 'figureIds' | 'copyIds'>): ListingCover {
+  // His for-sale copies in stock of the listing's figures: the same copies the over-listed sum counts.
+  const forSale = new Set<string>()
+  let overListed = false
+  let left = listing.figureIds.length === 0 ? 0 : Infinity
+  for (const id of listing.figureIds) {
+    const entry = catalogue.byKey.get(id)
+    if (!entry || entry.overListed) overListed = true
+    const mine = (entry?.copies ?? []).filter((view) => view.copy.bucket === 'for_sale' && (view.copy.status === 'in_hand' || view.copy.status === 'incoming'))
+    for (const view of mine) forSale.add(view.copy.id)
+    left = Math.min(left, mine.filter((view) => !view.copy.flaw || listing.copyIds.includes(view.copy.id)).length)
+  }
+  return { overListed, goneCopyIds: listing.copyIds.filter((id) => !forSale.has(id)), left }
+}
+
+/**
+ * The sentence on Home's card for a live listing, from how it stands TODAY, not from what
+ * the task recorded when it was made: the one open task of a listing can outlive its first
+ * reason (it steps aside while covered and comes back for another).
+ */
+export function takeDownReason(task: Pick<Task, 'copy_id'>, cover: ListingCover): string {
+  if (task.copy_id !== null && cover.goneCopyIds.includes(task.copy_id)) return 'The very same copy is on this listing, so it must come down.'
+  if (cover.goneCopyIds.length > 0) return 'A copy this listing names is no longer for sale. Take the listing down, or keep it up for another copy.'
+  if (cover.left === 0) return 'No copy is left to back this listing.'
+  return `You still have ${cover.left} ${cover.left === 1 ? 'copy' : 'copies'} that could back this listing, but more are listed than you have. Take down the listing you don’t need, and keep the one you do.`
+}
+
+/**
+ * The "take this down" tasks that still need doing: not ticked off, and with something
+ * left to do (`taskCovered`). Home's list, the number on the Home tab, the note on a sale
+ * and the export all use this rule, so they cannot disagree.
+ */
+export function tasksToDo(db: Pick<Db, 'tasks'>, catalogue: Pick<Catalogue, 'byKey' | 'listings'>): Task[] {
+  const open = db.tasks.filter((task) => task.done_at === null)
+  if (open.length === 0) return open
+  const listingById = new Map(catalogue.listings.map((view) => [view.listing.id, view]))
+  return open.filter((task) => !taskCovered(catalogue, task.listing_id ? (listingById.get(task.listing_id) ?? null) : null))
+}
+
 export type HomeReminders = {
-  /** "Take this down" tasks not ticked off yet, oldest first. */
+  /** "Take this down" tasks that still need doing (`tasksToDo`), oldest first. */
   tasks: OpenTask[]
   /** Sales waiting to be shipped, oldest first. */
   toShip: SaleRow[]
@@ -138,8 +214,7 @@ export type HomeReminders = {
 export function homeReminders(db: Db, catalogue: Catalogue, rows: SaleRow[], today: string, now: Date = new Date()): HomeReminders {
   const listingById = new Map(catalogue.listings.map((view) => [view.listing.id, view]))
   const saleById = new Map(rows.map((row) => [row.sale.id, row]))
-  const tasks = db.tasks
-    .filter((task) => task.done_at === null)
+  const tasks = tasksToDo(db, catalogue)
     .map((task) => ({
       task,
       listing: task.listing_id ? (listingById.get(task.listing_id) ?? null) : null,

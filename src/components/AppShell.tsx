@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode, type CSSProperties } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { useData } from '../data/store'
+import { tasksToDo } from '../lib/sales/summary'
 import { IconClose, IconHome, IconList, IconMore, IconPlusCircle, IconSearch, IconTag } from './icons'
 import { Logo } from './ui'
 import { UpdateBanner, useUpdateReady } from './update'
@@ -22,7 +23,7 @@ const NAV: NavItem[] = [
 
 export function AppShell() {
   const { pathname, search } = useLocation()
-  const { behind, refreshing, reload, db, status } = useData()
+  const { behind, refreshing, reload, db, catalogue, status } = useData()
   const isActive = (item: NavItem) => (item.end ? pathname === item.to : (item.match ?? [item.to]).some((prefix) => pathname.startsWith(prefix)))
 
   // A new screen always opens at its top. (Changing only the search or filters keeps your place.)
@@ -32,8 +33,8 @@ export function AppShell() {
     window.scrollTo(0, 0)
   }, [screen])
 
-  // The number on the Home tab: listings to take down, plus sales waiting to be shipped.
-  const toDo = status === 'ready' ? db.tasks.filter((task) => task.done_at === null).length + db.sales.filter((sale) => sale.status === 'to_ship').length : 0
+  // The number on the Home tab: listings to take down (the ones Home shows), plus sales waiting to be shipped.
+  const toDo = status === 'ready' ? tasksToDo(db, catalogue).length + db.sales.filter((sale) => sale.status === 'to_ship').length : 0
 
   // The picture-led screens, and Money with its chart and table side by side, get a wider page on a computer; forms and lists stay narrow so they are easy to read.
   const wide = pathname === '/' || pathname === '/catalogue' || pathname === '/money' || pathname.startsWith('/collections')
