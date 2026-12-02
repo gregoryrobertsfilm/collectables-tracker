@@ -13,9 +13,9 @@ import { applyFilter, emptyFilter } from '../lib/catalogue/filter'
 import { dateProblem, moneyText, readMoney, todayIso } from '../lib/form-values'
 import { listingName } from '../lib/listings/check'
 import { bpToPercentText, estimateFee, formatCents, formatCentsOrUnknown, saleNet, saleProfit, timesCents } from '../lib/money'
-import { planSale, saleChoices } from '../lib/sales/plan'
+import { planSale, pulledCopies, saleChoices } from '../lib/sales/plan'
 import { inSplitOrder, splitView, type TypedShares } from '../lib/sales/split'
-import { costGapText } from '../lib/sales/summary'
+import { costGapText, justSoldState } from '../lib/sales/summary'
 
 const NEW_SITE = '__new_site__'
 /**
@@ -249,10 +249,12 @@ function SaleDetails({ listing, figureIds }: { listing: ListingView | null; figu
     if (splitting && split.custom && (split.problem || !split.shares)) return setError(split.problem ?? 'Check the amounts under “How the price is split”.')
     setBusy(true)
     const text = (value: string) => (value.trim() === '' ? null : value.trim())
+    // What is being sold and where each copy is stored, as this screen shows it now: once saved, the copies are no longer offered here.
+    const pulled = pulledCopies(choices, chosen)
     try {
       const platformId = platform === NEW_SITE ? (await actions.addPlatform(newSite)).id : platform
       if (platform === NEW_SITE) setPlatform(platformId)
-      await actions.recordSale({
+      const saleId = await actions.recordSale({
         new_id: newId,
         platform_id: platformId,
         listing_id: listing?.listing.id ?? null,
@@ -271,8 +273,9 @@ function SaleDetails({ listing, figureIds }: { listing: ListingView | null; figu
         today: todayIso(),
         price_shares: splitting && split.custom ? split.shares : null,
       })
-      // Home is where the take-down task and "waiting to ship" now show. Stays busy: the screen is about to change.
-      navigate('/')
+      // Home is where the take-down task and "waiting to ship" now show, under a note saying what sold and where it was stored.
+      // Stays busy: the screen is about to change.
+      navigate('/', { state: justSoldState(saleId, status, pulled) })
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'The sale could not be saved.')
       setBusy(false)

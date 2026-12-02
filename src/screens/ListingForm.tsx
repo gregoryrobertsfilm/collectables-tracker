@@ -2,10 +2,11 @@ import { useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { Chip, VariantChip } from '../components/catalogue-ui'
 import { Labeled, SelectBox, TextBox } from '../components/forms'
-import { IconChevronLeft, IconClose, IconExternal } from '../components/icons'
+import { IconChevronLeft, IconChevronRight, IconClose, IconExternal } from '../components/icons'
 import { ListingTextSummary, listingTextPath } from '../components/ListingTextCard'
 import { FigurePhoto } from '../components/Photo'
 import { Button, Card, LinkButton, Notice, PageHeader, StickyBar, inputClass } from '../components/ui'
+import { listingFigureLinks, openPageWords, wayBack } from '../components/way-back'
 import { useData, type ListingFields } from '../data/store'
 import { BUCKET_SHORT, type ListingStatus } from '../data/types'
 import { entryLabel, type ListingView } from '../lib/catalogue/build'
@@ -52,7 +53,9 @@ function Form({ existing }: { existing: ListingView | undefined }) {
   const navigate = useNavigate()
   const location = useLocation()
   const [params] = useSearchParams()
-  const back = (location.state as { back?: string } | null)?.back ?? '/listings'
+  // Where Back (and a finished Save) goes, and the state that screen is handed again: the
+  // Listings list gets the row he left, a figure's page its own way back.
+  const { to: back, state: backState } = wayBack(location.state, '/listings')
   const l = existing?.listing
   // The listing as it was when this screen opened. Only what differs from this is saved, so
   // a change made on another device to something not touched here is never undone.
@@ -156,6 +159,8 @@ function Form({ existing }: { existing: ListingView | undefined }) {
   const here = l
     ? `/listing/${encodeURIComponent(l.id)}`
     : `/listing/new?${new URLSearchParams([...figureIds.map((figureId) => ['figure', figureId]), ...(platformId ? [['site', platformId]] : [])]).toString()}`
+  // The figures of the listing as it is SAVED (not as the boxes below may have been changed), each with a link to its own page.
+  const figurePages = existing ? listingFigureLinks(existing.listing.id, existing.figureIds, (figureId) => catalogue.byKey.has(figureId), location.state as unknown) : []
   const warnings = [...new Set(checks.flatMap((check) => check.warnings))]
   const reminders = [...new Set(checks.flatMap((check) => check.reminders))]
   // Compared the way a save compares, so the same copies in a different order are not "a change".
@@ -266,7 +271,7 @@ function Form({ existing }: { existing: ListingView | undefined }) {
       if (l && original) await actions.updateListing(l.id, listingChanges(original, fields))
       else await actions.createListing({ ...fields, new_id: newId })
       // Stays busy: the screen is about to change.
-      navigate(back)
+      navigate(back, { state: backState })
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'The listing could not be saved.')
       setBusy(false)
@@ -291,7 +296,8 @@ function Form({ existing }: { existing: ListingView | undefined }) {
     setError(null)
     try {
       await actions.deleteDraftListing(l.id)
-      navigate('/listings')
+      // Back to where he came from, like a finished Save: the Drafts tab (which opens at its top, the row being gone), or the figure's page.
+      navigate(back, { state: backState })
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'The draft could not be removed.')
       setBusy(false)
@@ -314,7 +320,7 @@ function Form({ existing }: { existing: ListingView | undefined }) {
   return (
     <div className="space-y-4">
       <div>
-        <Link to={back} className="-ml-1 inline-flex min-h-11 items-center gap-0.5 text-sm font-semibold text-accent">
+        <Link to={back} state={backState} className="-ml-1 inline-flex min-h-11 items-center gap-0.5 text-sm font-semibold text-accent">
           <IconChevronLeft size={18} />
           Back
         </Link>
@@ -324,6 +330,26 @@ function Form({ existing }: { existing: ListingView | undefined }) {
             Open it on {existing.platform}
             <IconExternal size={18} />
           </a>
+        ) : null}
+        {/* A saved listing: the way to each of its figures' own pages (to add photos, or change the figure's details). Back from there returns here. */}
+        {figurePages.length > 0 ? (
+          <>
+            <ul>
+              {figurePages.map(({ figureId, link }) => {
+                const entry = catalogue.byKey.get(figureId)
+                if (!entry) return null
+                return (
+                  <li key={figureId}>
+                    <Link {...link} className="inline-flex min-h-11 items-center gap-0.5 font-semibold text-accent active:opacity-70">
+                      {openPageWords(entryLabel(entry))}
+                      <IconChevronRight size={18} />
+                    </Link>
+                  </li>
+                )
+              })}
+            </ul>
+            <p className="text-sm text-ink-3">That opens another screen. Save this listing first if you have typed anything here.</p>
+          </>
         ) : null}
       </div>
       {changedElsewhere ? (

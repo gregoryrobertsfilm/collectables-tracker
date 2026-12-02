@@ -11,12 +11,13 @@ import { readSignature, SIGNATURE_NAME_MAX, signatureBoxes, signatureLine, type 
 import { changedFields, fromTri, moneyText, readMoney, toTri, type Tri } from '../lib/form-values'
 import { reserveFigure } from '../lib/inventory/stats'
 import { formatCents } from '../lib/money'
-import { purchaseByCopy } from '../lib/purchases/plan'
+import { boughtLine, purchaseByCopy } from '../lib/purchases/plan'
 import { Chip, TagLink } from './catalogue-ui'
 import { PhotoTile } from './Photo'
 import { reportSaveProblem, saveCopyAndSignature, signatureSave } from './copy-save'
 import { SelectBox, StoragePicker, TagEditor, TextBox, TriBox, type StorageChoice } from './forms'
 import { Button, Notice, Segmented } from './ui'
+import { handOn } from './way-back'
 
 const SEALED = '__sealed__'
 
@@ -97,22 +98,12 @@ function purchasesByCopy(db: Db): Map<string, Purchase> {
   return purchaseLookup.byCopy
 }
 
-/** "Bought 20 Nov 2026 at Target", with whichever of the date and the place is known. */
-function boughtLine(purchase: Purchase): string {
-  const place = purchase.source?.trim()
-  let day: string | null = null
-  if (purchase.bought_on) {
-    const [year, month, date] = purchase.bought_on.split('-').map(Number)
-    day = new Date(year, month - 1, date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
-  }
-  if (!day && !place) return 'From a purchase'
-  return `Bought${day ? ` ${day}` : ''}${place ? ` at ${place}` : ''}`
-}
-
 /** Under a copy's cost: a link to the purchase it came from, when it is on one. */
 function PurchaseLinks({ views }: { views: CopyView[] }) {
   const { db } = useData()
-  const { pathname } = useLocation()
+  // The purchase comes back to this page as it was opened, so the page's own Back still goes where he came from.
+  const { pathname, state } = useLocation()
+  const from = handOn(pathname, state as unknown)
   const byCopy = purchasesByCopy(db)
   const found = new Map<string, { purchase: Purchase; count: number }>()
   for (const view of views) {
@@ -128,7 +119,7 @@ function PurchaseLinks({ views }: { views: CopyView[] }) {
         const line = boughtLine(purchase)
         return (
           <p key={purchase.id}>
-            <Link to={`/purchase/${encodeURIComponent(purchase.id)}`} state={{ back: pathname }} className="-my-2 inline-flex min-h-11 items-center font-semibold text-accent active:opacity-70">
+            <Link to={`/purchase/${encodeURIComponent(purchase.id)}`} state={from} className="-my-2 inline-flex min-h-11 items-center font-semibold text-accent active:opacity-70">
               {/* In a group of identical copies, say so when only some of them are on this purchase. */}
               {count < views.length ? `${count} of ${views.length}: ${line.charAt(0).toLowerCase()}${line.slice(1)}` : line}
             </Link>

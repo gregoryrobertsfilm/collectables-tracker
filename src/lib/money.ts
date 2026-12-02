@@ -232,6 +232,25 @@ export function saleProfit(net: Cents, costs: Array<Cents | null | undefined>): 
   return net - sumCents(costs)
 }
 
+/**
+ * One amount as a percentage of another, to the nearest whole percent (a half rounds away
+ * from zero): a sale's profit as a share of its sale price.
+ *
+ *   wholePercent(840, 2000) -> 42      wholePercent(-500, 2000) -> -25
+ *
+ * null when there is nothing to measure against (the whole is zero or less). The division
+ * is done on whole numbers, so the answer never drifts.
+ */
+export function wholePercent(part: Cents, whole: Cents): number | null {
+  assertCents(part)
+  assertCents(whole)
+  if (whole <= 0) return null
+  const sign = part < 0 ? -1 : 1
+  const doubled = BigInt(Math.abs(part)) * 200n
+  // (2 x part x 100 + whole) / (2 x whole), rounded down, is part x 100 / whole rounded to the nearest.
+  return withSign(sign, Number((doubled + BigInt(whole)) / (2n * BigInt(whole))))
+}
+
 /** Reads a percentage typed by a person ("13.6", "7.5%", "0") as hundredths of a percent, or null if it is not one. */
 export function percentToBp(input: string): number | null {
   const text = input.trim().replace(/%$/, '').trim()

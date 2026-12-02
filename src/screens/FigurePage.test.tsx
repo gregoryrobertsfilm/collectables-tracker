@@ -98,6 +98,11 @@ describe('the link back to where he came from', () => {
     expect(backLink('/catalogue?q=draco')).toEqual({ to: '/catalogue?q=draco', says: 'Catalogue' })
     expect(backLink()).toEqual({ to: '/catalogue', says: 'Catalogue' })
   })
+  it('goes back to the listing, the Listings list or the sale he came from, and says which', () => {
+    expect(backLink('/listings?show=ended')).toEqual({ to: '/listings?show=ended', says: 'Listings' })
+    expect(backLink('/listing/l-1')).toEqual({ to: '/listing/l-1', says: 'Listing' })
+    expect(backLink('/sale/s-1')).toEqual({ to: '/sale/s-1', says: 'Sale' })
+  })
 })
 
 describe('the hunt list link on a figure he owns no copy of', () => {
@@ -266,8 +271,18 @@ describe('the details form', () => {
     expect(choices(html, 'Variant')).toEqual(['*Standard', 'Chase'])
     expect(box(html, 'Box number')).toBe('02')
     expect(text).toContain('Shown as “Aaron Burr #02”.')
-    expect(box(html, 'Pop line')).toBe('Pop! Broadway')
-    expect(box(html, 'Product type')).toBe('Pop! Vinyl')
+    // The two dropdowns open on what is saved, even an unusual value ("Pop! Vinyl" is no built-in type).
+    const lines = choices(html, 'Pop line')
+    expect(lines.slice(0, 3)).toEqual(['Not set', '*Pop! Broadway', 'Pop! Ad Icons'])
+    expect(lines.at(-1)).toBe('Something else…')
+    expect(lines.filter((line) => line.endsWith('Pop! Broadway'))).toHaveLength(1)
+    const types = choices(html, 'Product type')
+    expect(types.slice(0, 3)).toEqual(['Not set', '*Pop! Vinyl', '2-Pack'])
+    expect(types).toContain('Standard Pop')
+    expect(types.at(-1)).toBe('Something else…')
+    expect(hasBox(html, 'Pop line')).toBe(false)
+    expect(hasBox(html, 'Product type')).toBe(false)
+    expect(html).not.toContain('type your own')
     expect(box(html, 'Special feature')).toBe('Glow in the dark')
     expect(box(html, 'Stickers on the box')).toBe('Funko Shop Exclusive')
     expect(box(html, 'Sticker notes')).toBe('')
@@ -276,6 +291,37 @@ describe('the details form', () => {
     expect(hasBox(html, 'Exclusive to')).toBe(true)
     expect(hasBox(html, 'Official release name')).toBe(false)
     expect(hasBox(html, 'Edition size')).toBe(false)
+  })
+
+  it('a figure on its own with nothing saved opens on “Not set”: no “Standard Pop” is put there for him', () => {
+    // King George has no Pop line and no product type. Opening and saving must change nothing.
+    const { html } = form('r-king', 'f-king', withCodes)
+    expect(choices(html, 'Pop line').slice(0, 2)).toEqual(['*Not set', 'Pop! Broadway'])
+    const types = choices(html, 'Product type')
+    expect(types[0]).toBe('*Not set')
+    expect(types.filter((type) => type.startsWith('*'))).toEqual(['*Not set'])
+    expect(types).toContain('Standard Pop')
+  })
+
+  it('a value the list spells with other capitals is shown, and chosen, exactly as it is saved', () => {
+    const small: Db = { ...withCodes, figures: withCodes.figures.map((f) => (f.id === 'f-king' ? { ...f, pop_line: 'pop! broadway', product_type: 'standard pop' } : f)) }
+    const { html } = form('r-king', 'f-king', small)
+    expect(choices(html, 'Pop line')).toContain('*pop! broadway')
+    expect(choices(html, 'Pop line')).not.toContain('Pop! Broadway')
+    expect(choices(html, 'Product type')).toContain('*standard pop')
+    expect(choices(html, 'Product type')).not.toContain('Standard Pop')
+  })
+
+  it('a figure on its own of another brand gets only that brand’s own values', () => {
+    const other: Db = {
+      ...withCodes,
+      brands: [...withCodes.brands, { id: 'youtooz', name: 'Youtooz', sort_order: 3 }],
+      releases: [...withCodes.releases, release('r-cow', 'Cow Plant', { code: 'AR-003', brand_id: 'youtooz', standalone: true })],
+      figures: [...withCodes.figures, figure('f-cow', 'r-cow', 'Cow Plant', 'Standard', { code: 'AF-003', label: 'Cow Plant', product_type: 'Vinyl figure' })],
+    }
+    const { html } = form('r-cow', 'f-cow', other)
+    expect(choices(html, 'Pop line')).toEqual(['*Not set', 'Something else…'])
+    expect(choices(html, 'Product type')).toEqual(['Not set', '*Vinyl figure', 'Something else…'])
   })
 
   it('says when the title was written by hand and so does not follow the name', () => {

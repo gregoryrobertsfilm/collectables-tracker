@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'reac
 import { Labeled, SelectBox, TextArea, TextBox } from '../components/forms'
 import { IconChevronLeft } from '../components/icons'
 import { Button, Card, inputClass, Notice, StickyBar } from '../components/ui'
+import { wayBack } from '../components/way-back'
 import { useData, type HuntFields } from '../data/store'
 import type { HuntItem } from '../data/types'
 import { entryLabel } from '../lib/catalogue/build'
@@ -45,7 +46,8 @@ function Form({ id, figureId }: { id: string | null; figureId: string | null }) 
   const { db, catalogue, actions } = useData()
   const navigate = useNavigate()
   const location = useLocation()
-  const back = (location.state as { back?: string } | null)?.back ?? HUNT
+  // Where Back (and a finished Save) goes, and the state that screen is handed again: a figure's page gets its own way back.
+  const { to: back, state: backState } = wayBack(location.state, HUNT)
   const current = id === null ? null : (db.huntItems.find((item) => item.id === id) ?? null)
   // The item as this screen first showed it: only what differs from this is saved.
   const [original] = useState(() => (current ? fieldsOf(current) : null))
@@ -113,7 +115,7 @@ function Form({ id, figureId }: { id: string | null; figureId: string | null }) 
     const patch = original ? changedFields(original, read.fields) : null
     // Nothing was changed: there is nothing to save.
     if (patch && Object.keys(patch).length === 0) {
-      navigate(back, { replace: true })
+      navigate(back, { replace: true, state: backState })
       return
     }
     working.current = true
@@ -121,7 +123,7 @@ function Form({ id, figureId }: { id: string | null; figureId: string | null }) 
     try {
       if (id !== null && patch) await actions.updateHuntItem(id, patch)
       else await actions.addHuntItem({ ...read.fields, new_id: newId })
-      if (mounted.current) navigate(back, { replace: true })
+      if (mounted.current) navigate(back, { replace: true, state: backState })
     } catch (problem) {
       working.current = false
       if (!mounted.current) return
@@ -149,7 +151,7 @@ function Form({ id, figureId }: { id: string | null; figureId: string | null }) 
   return (
     <div className="space-y-4">
       <header>
-        <Link to={back} className="-ml-1 inline-flex min-h-11 items-center gap-0.5 text-sm font-semibold text-accent">
+        <Link to={back} state={backState} className="-ml-1 inline-flex min-h-11 items-center gap-0.5 text-sm font-semibold text-accent">
           <IconChevronLeft size={18} />
           Back
         </Link>

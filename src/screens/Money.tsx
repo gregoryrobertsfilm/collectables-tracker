@@ -47,6 +47,7 @@ import {
   type StockValue,
 } from '../lib/ledger/ledger'
 import { formatCents, type Cents } from '../lib/money'
+import { NO_COST_ADDRESS } from '../lib/sales/summary'
 
 /**
  * The Money screen (brief, section 9): the six lines for a month, a year or all time, the
@@ -229,6 +230,19 @@ function Line({ label, amount, detail, amountClass = '' }: { label: string; amou
   )
 }
 
+/**
+ * The way from "N copies with no cost entered" to the sales still missing what he paid (the
+ * Sales log's "No cost" list). That list is every such sale, whatever period or filter is on here.
+ */
+function NoCostLink() {
+  return (
+    <Link to={NO_COST_ADDRESS} className="flex min-h-11 items-center gap-0.5 font-semibold text-accent active:opacity-70">
+      Add what you paid
+      <IconChevronRight size={18} />
+    </Link>
+  )
+}
+
 function SummaryCard({
   summary,
   coverage,
@@ -300,7 +314,12 @@ function SummaryCard({
           label="Proceeds, cost unknown"
           amount={formatCents(summary.proceedsUnknown)}
           amountClass={lossClass(summary.proceedsUnknown)}
-          detail={unknownFrom.length > 0 ? `from ${unknownFrom.join(' and ')}: proceeds, not profit` : nothingSold ? 'Net from copies with no cost entered: proceeds, not profit' : 'Every copy sold has a cost entered'}
+          detail={
+            <>
+              {unknownFrom.length > 0 ? `from ${unknownFrom.join(' and ')}: proceeds, not profit` : nothingSold ? 'Net from copies with no cost entered: proceeds, not profit' : 'Every copy sold has a cost entered'}
+              {summary.copiesWithoutCost > 0 ? <NoCostLink /> : null}
+            </>
+          }
         />
         {summary.supplies !== null && summary.bottomLine !== null ? (
           <>
@@ -350,6 +369,7 @@ function SummaryCard({
               {summary.copiesWithCost.toLocaleString('en-US')} of {summary.copiesSold.toLocaleString('en-US')}
             </span>{' '}
             {summary.copiesSold === 1 ? 'copy' : 'copies'} sold{inPeriod} had a cost.
+            {summary.copiesWithoutCost > 0 ? <NoCostLink /> : null}
           </p>
         ) : null}
         <p className="mt-1 text-sm text-ink-3">Costs are optional. A blank cost stays “unknown” and is never counted as $0.</p>

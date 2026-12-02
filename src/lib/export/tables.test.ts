@@ -536,6 +536,29 @@ describe('the full export', () => {
     expect(perCopy.rows.map((row) => `${row.Sale}/${row.Copy}`)).toEqual(['S-003/C-0010', 'S-004/C-0011', 'S-001/C-0002', 'S-001/C-0003', 'S-002/'])
   })
 
+  it('says in sale-copies.csv where each sold copy was stored, and leaves the year\'s sales file as it was', () => {
+    // The made-up sold copies have no place: the column is there, after "Status" and before the ids, and empty.
+    const perCopy = read('sale-copies.csv')
+    expect(perCopy.headers.slice(-4)).toEqual(['Status', 'Was stored in', 'Sale id', 'Copy id'])
+    expect(perCopy.rows.every((row) => row['Was stored in'] === '')).toBe(true)
+    // The same shop with places on three of them: a sold copy keeps its place, and so does a refunded one that is back in stock.
+    const places: Record<string, string> = { 'C-0002': 'st-1', 'C-0011': 'st-2', 'C-0010': 'st-1' }
+    const stored: Db = { ...db, copies: db.copies.map((item) => (places[item.id] ? { ...item, storage_location_id: places[item.id] } : item)) }
+    const withPlaces = table(named(exportEverything(stored, buildCatalogue(stored), '2026-11-30'), 'sale-copies.csv'))
+    expect(withPlaces.rows.map((row) => `${row.Sale}/${row.Copy}: ${row['Was stored in']}`)).toEqual([
+      'S-003/C-0010: Thrilljoy Selling Bag 01',
+      'S-004/C-0011: Shelf',
+      'S-001/C-0002: Thrilljoy Selling Bag 01',
+      'S-001/C-0003: ',
+      'S-002/: ',
+    ])
+    // Nothing else in the file moves.
+    expect(withPlaces.rows.map(({ 'Was stored in': _place, ...rest }) => rest)).toEqual(perCopy.rows.map(({ 'Was stored in': _place, ...rest }) => rest))
+    // The year's sales file (the tax record) does not get the column.
+    expect(table(salesFile(stored, '2026')).headers).not.toContain('Was stored in')
+    expect(table(salesFile(stored, '2026')).headers.at(-1)).toBe('Status')
+  })
+
   it('shows a purchase, what is on its copies and what is not', () => {
     expect(read('purchases.csv').rows[0]).toMatchObject({
       Code: 'AP-001',

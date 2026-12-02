@@ -286,9 +286,17 @@ describe('the links card', () => {
       const { html, text } = card({ suggestions: [stitch] })
       expect(text).toContain('The file has no special feature for it, so “Flocked” will be cleared. Put it in the file first, or untick this row.')
       expect(text).toContain('The file has no stickers on the box for it, so “Hot Topic Exclusive” will be cleared. Put it in the file first, or untick this row.')
-      expect(text).toContain('What you typed for sticker notes, “corner lifted”, becomes the file’s “Not mentioned, assumed none”.')
+      expect(text).toContain('For sticker notes, “corner lifted” becomes the file’s “Not mentioned, assumed none”.')
       // Each warning stands out from the grey text of the row.
       expect(html.match(/bg-warn-soft[^"]*text-warn/g)).toHaveLength(3)
+    })
+
+    it('never says he typed a value: the Add form fills in a new Pop’s product type by itself', () => {
+      // A big Pop added by hand and left on the form's own "Standard Pop"; the file calls it "Oversized".
+      const big = suggestion({ fileLabel: 'Bugs Bunny #2072', appLabel: 'Bugs Bunny #2072', cleared: [{ field: 'product type', typed: 'Standard Pop', file: 'Oversized' }] })
+      const { text } = card({ suggestions: [big] })
+      expect(text).toContain('For product type, “Standard Pop” becomes the file’s “Oversized”.')
+      expect(text).not.toContain('What you typed for')
     })
 
     it('says nothing of the kind when nothing typed would be lost', () => {

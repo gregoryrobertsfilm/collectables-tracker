@@ -1,4 +1,5 @@
 import type { Bucket, Copy, Db, Figure, Release } from '../../data/types'
+import { USUAL_PRODUCT_TYPE } from '../figures/pop-choices'
 import { boxKey, labelStem, nameKey, namesVariant } from '../figures/standalone'
 import type { ImportCopy, ImportData, ImportFigure, ImportRelease } from './model'
 import { returningCopies, storageNameMap } from './sync'
@@ -667,13 +668,24 @@ const FILE_WINS: Array<[keyof Pick<Figure, 'pop_line' | 'product_type' | 'specia
   ['sticker_info', 'sticker notes'],
 ]
 
-/** What he typed on a hand-made figure that the file's figure lacks or words differently (capitals and spaces at the ends aside). */
+/**
+ * What a hand-made figure holds that the file's figure lacks or words differently (capitals
+ * and spaces at the ends aside): the sync writes the file's over each of these.
+ *
+ * One thing is left out. The Add form starts a new Funko Pop's product type on "Standard
+ * Pop" by itself, so that value is not something he worded. Against a file figure with no
+ * product type at all, losing it is no loss and gets no "will be cleared" warning. (When
+ * the file HAS another type, the change is still listed: the row should say what changes.)
+ * This is about the words on the screen only; the sync does the same either way.
+ */
 function clearedDetails(file: ImportFigure, app: Figure): ClearedDetail[] {
   const out: ClearedDetail[] = []
   for (const [key, field] of FILE_WINS) {
     const typed = (app[key] ?? '').trim()
     const inFile = (file[key] ?? '').trim()
-    if (typed !== '' && typed.toLowerCase() !== inFile.toLowerCase()) out.push({ field, typed, file: inFile === '' ? null : inFile })
+    if (typed === '' || typed.toLowerCase() === inFile.toLowerCase()) continue
+    if (key === 'product_type' && inFile === '' && typed.toLowerCase() === USUAL_PRODUCT_TYPE.toLowerCase()) continue
+    out.push({ field, typed, file: inFile === '' ? null : inFile })
   }
   return out
 }

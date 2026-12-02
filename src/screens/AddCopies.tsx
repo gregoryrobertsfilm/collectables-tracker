@@ -4,7 +4,7 @@ import { VariantChip } from '../components/catalogue-ui'
 import { IconChevronLeft, IconChevronRight } from '../components/icons'
 import { FigurePhoto } from '../components/Photo'
 import { resolveStorage } from '../lib/catalogue/copies'
-import { Labeled, SelectBox, StoragePicker, TextBox, TriBox, type StorageChoice } from '../components/forms'
+import { ChoiceBox, Labeled, SelectBox, StoragePicker, TextBox, TriBox, type StorageChoice } from '../components/forms'
 import { boxConditionChoices, NO_GRADE, readBoxCondition, startingSleeve } from '../lib/copies/box-condition'
 import { fromTri, readMoney, type Tri } from '../lib/form-values'
 import { Button, Card, inputClass, LinkButton, Notice, PageHeader, Segmented, StickyBar } from '../components/ui'
@@ -12,6 +12,7 @@ import { useData } from '../data/store'
 import { BUCKET_LABEL, BUCKETS, type Bucket, type Brand, type CopyStatus, type Db, type Figure, type Release } from '../data/types'
 import { figureLabel, sealedKey } from '../lib/catalogue/build'
 import { applyFilter, emptyFilter } from '../lib/catalogue/filter'
+import { popChoices, productTypeOnForm } from '../lib/figures/pop-choices'
 import { brandIsStandalone, buildStandalone, emptyStandaloneForm, POP_NAME_MAX, popAlreadyHere, popLabel, tidyBox, usedValues, type StandaloneForm } from '../lib/figures/standalone'
 import { listedVariant, nextVariant, variantChoices } from '../lib/settings-lists'
 
@@ -455,8 +456,13 @@ export function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; 
   ])
   // The boxes only a figure on its own has.
   const [pop, setPop] = useState<StandaloneForm>(() => emptyStandaloneForm(''))
-  const setPopBox = (box: 'name' | 'box_number' | 'pop_line' | 'product_type' | 'special_feature' | 'stickers' | 'sticker_info') => (value: string) =>
+  const setPopBox = (box: 'name' | 'box_number' | 'pop_line' | 'special_feature' | 'stickers' | 'sticker_info') => (value: string) =>
     setPop((current) => ({ ...current, [box]: value }))
+  // "Product type" is his own choice once he has touched the box ("Not set" counts). Until then it follows the
+  // brand: "Standard Pop" for his Funko Pops, nothing for any other brand. The brand can still move after the
+  // form has opened (it opens on the first brand), which is why the start is not fixed when the form opens.
+  const [chosenType, setChosenType] = useState<string | null>(null)
+  const productType = productTypeOnForm(chosenType, db, brand)
   // The figure already in the catalogue that he has been warned about; a second tap then adds the new one anyway.
   const [warnedAbout, setWarnedAbout] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -464,9 +470,10 @@ export function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; 
 
   const blank = (text: string) => (text.trim() === '' ? null : text.trim())
   const alone = kind === 'alone'
-  // What his data already uses for these boxes, most used first, within the chosen brand.
+  // The two dropdowns' choices (what his figures of the chosen brand already use, most used first, then for his
+  // Funko Pops the usual ones he has not used yet), and the licenses his data already uses, offered as he types.
   const used = useMemo(
-    () => ({ pop_line: usedValues(db, 'pop_line', brand), product_type: usedValues(db, 'product_type', brand), license: usedValues(db, 'license', brand) }),
+    () => ({ pop_line: popChoices(db, 'pop_line', brand), product_type: popChoices(db, 'product_type', brand), license: usedValues(db, 'license', brand) }),
     [db, brand],
   )
   // The Chase tick is part of what is saved (a Chase is shown as "Aaron Burr (Chase) #02"), so the check for one
@@ -532,7 +539,7 @@ export function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; 
 
   /** A figure on its own: one release that is only its container, and the one figure in it. */
   async function saveAlone() {
-    const built = buildStandalone({ ...pop, brand_id: brand, license, edition_size: edition, exclusive, barcode, url })
+    const built = buildStandalone({ ...pop, product_type: productType, brand_id: brand, license, edition_size: edition, exclusive, barcode, url })
     if (!built.ok) {
       setError(built.message)
       return
@@ -585,9 +592,9 @@ export function NewReleaseForm({ onCancel, onCreated }: { onCancel: () => void; 
               It will be shown as “{label}”{brands.length > 1 && brandName !== '' ? `, under ${brandName}` : ''}.
             </p>
           ) : null}
-          <SuggestBox label="Pop line" value={pop.pop_line} onChange={setPopBox('pop_line')} suggestions={used.pop_line} placeholder="For example Pop! Movies" />
+          <ChoiceBox label="Pop line" value={pop.pop_line} onChange={setPopBox('pop_line')} choices={used.pop_line} placeholder="For example Pop! Basketball" />
           <SuggestBox label="License" value={license} onChange={setLicense} suggestions={used.license} placeholder="For example Hamilton" />
-          <SuggestBox label="Product type" value={pop.product_type} onChange={setPopBox('product_type')} suggestions={used.product_type} placeholder="For example Standard Pop" />
+          <ChoiceBox label="Product type" value={productType} onChange={setChosenType} choices={used.product_type} placeholder="For example Keychain" />
           <TextBox label="Special feature" value={pop.special_feature} onChange={setPopBox('special_feature')} placeholder="For example Glow in the dark" />
           <TextBox label="Stickers on the box" value={pop.stickers} onChange={setPopBox('stickers')} placeholder="Leave blank if none" />
           <TextBox label="Sticker notes" value={pop.sticker_info} onChange={setPopBox('sticker_info')} placeholder="Optional" />

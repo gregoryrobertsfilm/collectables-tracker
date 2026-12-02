@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode, type CSSProperties } from 'react'
-import { NavLink, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router'
+import { NavLink, Outlet, useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router'
 import { useData } from '../data/store'
 import { tasksToDo } from '../lib/sales/summary'
 import { IconClose, IconHome, IconList, IconMore, IconPlusCircle, IconSearch, IconTag } from './icons'
 import { Logo } from './ui'
 import { UpdateBanner, useUpdateReady } from './update'
+import { placesItself } from './way-back'
 
 /**
  * The frame around every signed-in screen: a title bar with the search box, the page, and
@@ -22,16 +23,24 @@ const NAV: NavItem[] = [
 ]
 
 export function AppShell() {
-  const { pathname, search } = useLocation()
+  const { pathname, search, state } = useLocation()
+  // A tap inside the app, or the browser's own back / forward / reload: only the first can come back to a row.
+  const arrivedBy = useNavigationType()
   const { behind, refreshing, reload, db, catalogue, status } = useData()
   const isActive = (item: NavItem) => (item.end ? pathname === item.to : (item.match ?? [item.to]).some((prefix) => pathname.startsWith(prefix)))
 
   // A new screen always opens at its top. (Changing only the search or filters keeps your place.)
   // Mark sold's steps share one address and differ only after the "?", so each step counts as a screen.
+  // The one exception: the Listings list when he comes Back to the row he left by a tap in the app. It puts
+  // that row in view itself (or opens at its top when the row is gone), so it is not sent to the top here
+  // afterwards. Reached by the browser's back or forward, a swipe or a reload, it opens at its top like the rest.
   const screen = pathname === '/sell' ? pathname + search : pathname
+  // Noted once for each new screen, as it stands when that screen opens, so that nothing but a NEW screen runs the effect.
+  const [opened, setOpened] = useState(() => ({ screen, ownPlace: placesItself(pathname, state, arrivedBy) }))
+  if (opened.screen !== screen) setOpened({ screen, ownPlace: placesItself(pathname, state, arrivedBy) })
   useEffect(() => {
-    window.scrollTo(0, 0)
-  }, [screen])
+    if (!opened.ownPlace) window.scrollTo(0, 0)
+  }, [opened])
 
   // The number on the Home tab: listings to take down (the ones Home shows), plus sales waiting to be shipped.
   const toDo = status === 'ready' ? tasksToDo(db, catalogue).length + db.sales.filter((sale) => sale.status === 'to_ship').length : 0

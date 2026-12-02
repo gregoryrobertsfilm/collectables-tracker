@@ -1,7 +1,8 @@
-import { useMemo, useState, type ReactNode } from 'react'
-import { Link } from 'react-router'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router'
 import { IconAlert, IconBell, IconBox, IconCheck, IconChevronRight, IconClipboard, IconClock, IconExternal, IconPlusCircle, IconReceipt, IconSold, IconTag, IconTruck } from '../components/icons'
 import { FigurePhoto, PhotoStack } from '../components/Photo'
+import { SoldPlace } from '../components/SoldPlace'
 import { Button, Card, CountBadge, EmptyState, LinkButton, Notice, PageHeader, SectionHeader, SkeletonList } from '../components/ui'
 import { useData } from '../data/store'
 import { sealedKey, type Catalogue, type Entry, type ListingView } from '../lib/catalogue/build'
@@ -9,7 +10,7 @@ import { isInstalledToHomeScreen } from '../lib/device'
 import { todayIso } from '../lib/form-values'
 import { listingLink, listingName } from '../lib/listings/check'
 import { formatCents, formatCentsOrUnknown } from '../lib/money'
-import { homeReminders, listingCover, monthFigures, monthName, saleRows, takeDownReason, type HomeReminders, type MonthFigures, type OpenTask, type SaleRow } from '../lib/sales/summary'
+import { NO_COST_ADDRESS, carriesSoldNote, homeReminders, listingCover, monthFigures, monthName, saleRows, saleWasIn, soldNote, takeDownReason, type HomeReminders, type MonthFigures, type OpenTask, type SaleRow, type SoldNote } from '../lib/sales/summary'
 
 /**
  * Home (brief, sections 7 and 11), laid out as a dashboard: the quick actions, what needs
@@ -85,14 +86,27 @@ function entriesOfSale(catalogue: Catalogue, row: SaleRow): Array<Entry | undefi
 
 function Dashboard({ today }: { today: string }) {
   const { db, catalogue, stats } = useData()
+  const location = useLocation()
   const month = today.slice(0, 7)
   const rows = useMemo(() => saleRows(db, catalogue), [db, catalogue])
+  // Straight after Mark sold: what sold and where it was. What Mark sold handed over is kept here from
+  // the arrival and then taken off the history entry, so the note shows for this visit only: "Update now",
+  // a reload or a swipe Back to Home opens it without the old note. The words are still worked out on
+  // every draw, so they follow the sale once it is in memory, and a sale refunded since shows nothing.
+  const navigate = useNavigate()
+  const [arrival] = useState<unknown>(location.state)
+  const sold = soldNote(arrival, rows)
+  const carried = carriesSoldNote(location.state)
+  useEffect(() => {
+    if (carried) navigate('/', { replace: true, state: null })
+  }, [carried, navigate])
   const home = useMemo(() => homeReminders(db, catalogue, rows, today), [db, catalogue, rows, today])
   const figures = useMemo(() => monthFigures(db, month), [db, month])
   const listingsToReview = catalogue.listings.filter((view) => view.listing.needs_review && view.listing.status === 'live').length
 
   return (
     <>
+      {sold ? <SoldNotice note={sold} /> : null}
       <QuickActions toList={stats.forSaleNotListed} />
       <NeedsDoing home={home} listingsToReview={listingsToReview} />
       <MonthCard name={monthName(month, false)} month={figures} />
@@ -100,6 +114,29 @@ function Dashboard({ today }: { today: string }) {
       <ListNext />
       <CollectionCards />
     </>
+  )
+}
+
+/* ---------- 0. Just sold ---------- */
+
+/**
+ * The note at the top of Home right after Mark sold: what sold, where it was stored, and a
+ * link to the sale. He no longer has to remember to look at the storage place before the tap.
+ */
+function SoldNotice({ note }: { note: SoldNote }) {
+  return (
+    <Notice tone="good">
+      <p className="flex items-start gap-1.5">
+        <IconCheck size={18} className="mt-px" />
+        <span className="min-w-0">Sold: {note.name}</span>
+      </p>
+      {note.place ? <p className="mt-1 text-base font-bold">{note.place}</p> : null}
+      {note.saleId ? (
+        <Link to={`/sale/${encodeURIComponent(note.saleId)}`} state={{ back: '/' }} className="-mb-2 inline-flex min-h-11 items-center font-bold underline">
+          Open the sale
+        </Link>
+      ) : null}
+    </Notice>
   )
 }
 
@@ -194,6 +231,8 @@ function NeedsDoing({ home, listingsToReview }: { home: HomeReminders; listingsT
                       {row.platform} · sold {row.sale.sold_on ?? 'date not recorded'}
                       {row.sale.buyer ? ` · ${row.sale.buyer}` : ''}
                     </span>
+                    {/* Where to fetch it from: a sale still waiting to ship always says, even "not recorded". */}
+                    <SoldPlace text={saleWasIn(row)} className="mt-0.5" />
                   </span>
                   <IconChevronRight size={20} className="text-ink-3" />
                 </Link>
@@ -398,6 +437,13 @@ function MonthCard({ name, month }: { name: string; month: MonthFigures }) {
         <p className="mt-3 text-sm text-hero-ink-2">
           Another {formatCents(month.proceedsUnknown)} came from {unknownFrom.join(' and ')}: proceeds, not profit.
         </p>
+      ) : null}
+      {/* The way to the sales still missing what he paid: typing a cost there turns proceeds into profit. */}
+      {month.copiesWithoutCost > 0 ? (
+        <Link to={NO_COST_ADDRESS} className="mt-1 flex min-h-11 items-center gap-1 text-sm font-semibold text-hero-ink active:opacity-70">
+          Add what you paid
+          <IconChevronRight size={18} />
+        </Link>
       ) : null}
       <div className="mt-3 flex flex-wrap items-center justify-between gap-x-6 border-t border-hero-ink-2/25">
         <Link to="/sales" className="flex min-h-12 items-center gap-1 font-semibold text-hero-ink active:opacity-70">

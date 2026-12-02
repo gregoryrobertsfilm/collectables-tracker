@@ -11,9 +11,11 @@ import { AddCopies, brandForKind, brandKindWarning, makeFormIds, NewReleaseForm,
 
 /**
  * The Add screen drawn to text (no browser), for adding a figure on its own (a Pop) by
- * hand: which of the two new forms opens for a brand, the Pop form's boxes and the
- * suggestions it offers, the warning about one that is already there, and the copy form of
- * a figure on its own. What the Pop form saves is tested in src/lib/figures/standalone.test.ts.
+ * hand: which of the two new forms opens for a brand, the Pop form's boxes, its two
+ * dropdowns (Pop line, Product type) and the suggestions it offers for License, the warning
+ * about one that is already there, and the copy form of a figure on its own. What the Pop
+ * form saves is tested in src/lib/figures/standalone.test.ts; what the dropdowns list and
+ * what a pick does, in src/lib/figures/pop-choices.test.ts.
  */
 
 let current: Db = baseDb
@@ -51,6 +53,13 @@ function suggestions(html: string, label: string): string[] {
   if (!list) return []
   const options = new RegExp(`<datalist id="${list[1]}">(.*?)</datalist>`).exec(html)
   return [...(options?.[1] ?? '').matchAll(/<option value="([^"]*)"/g)].map((option) => option[1])
+}
+
+/** The choices of the dropdown with this label, the chosen one marked with a star. */
+function choices(html: string, label: string): string[] {
+  const select = new RegExp(`<span[^>]*>${label}</span><select[^>]*>(.*?)</select>`).exec(html)
+  if (!select) throw new Error(`no dropdown labelled ${label}`)
+  return [...select[1].matchAll(/<option value="[^"]*"( selected="")?>([^<]*)<\/option>/g)].map((option) => `${option[1] ? '*' : ''}${option[2]}`)
 }
 
 // Funko Pop first, as when he has been adding Pops; and a brand with nothing in it yet.
@@ -242,7 +251,7 @@ describe('the ids the form makes up once, so a tap repeated on a weak signal nev
   })
 })
 
-describe('the Pop form’s suggestions', () => {
+describe('the Pop form’s dropdowns and suggestions', () => {
   // Three Pops in "Pop! Movies", two in "Pop! Broadway"; licenses Hamilton x2, Terrifier x3.
   const more: Db = {
     ...funkoFirst,
@@ -252,12 +261,59 @@ describe('the Pop form’s suggestions', () => {
       ...['a', 'b', 'c'].map((id) => ({ ...funkoFirst.figures[0], id: `f-${id}`, code: `f-${id}`, release_id: `r-${id}`, name: `Art ${id}`, variant: 'Standard', label: `Art ${id}`, pop_line: 'Pop! Movies', product_type: id === 'a' ? 'Pop! Deluxe' : null })),
     ],
   }
+  // Youtooz first, holding one figure on its own with a type of its own; then Funko and Thrilljoy as they are.
+  const youtoozFirst: Db = {
+    ...baseDb,
+    brands: [{ id: 'youtooz', name: 'Youtooz', sort_order: 0 }, ...baseDb.brands],
+    releases: [...baseDb.releases, release('r-cow', 'Cow Plant', { brand_id: 'youtooz', standalone: true })],
+    figures: [...baseDb.figures, { ...baseDb.figures[0], id: 'f-cow', code: 'f-cow', release_id: 'r-cow', name: 'Cow Plant', variant: 'Standard', label: 'Cow Plant', product_type: 'Vinyl figure' }],
+  }
 
-  it('offers the Pop lines, licenses and product types already in his data, most used first', () => {
+  it('Pop line and Product type are real dropdowns, not text boxes', () => {
     const { html } = newForm(more)
-    expect(suggestions(html, 'Pop line')).toEqual(['Pop! Movies', 'Pop! Broadway'])
+    for (const label of ['Pop line', 'Product type']) {
+      expect(html).toMatch(new RegExp(`<span[^>]*>${label}</span><select`))
+      expect(html).not.toMatch(new RegExp(`<span[^>]*>${label}</span><input`))
+    }
+    expect(html).not.toContain('list="used-pop-line"')
+    expect(html).not.toContain('list="used-product-type"')
+  })
+
+  it('Pop line: “Not set” chosen, then the lines already in his data, most used first, then the usual ones A to Z, then “Something else…”', () => {
+    const list = choices(newForm(more).html, 'Pop line')
+    expect(list.slice(0, 5)).toEqual(['*Not set', 'Pop! Movies', 'Pop! Broadway', 'Pop! Ad Icons', 'Pop! Albums'])
+    expect(list.at(-2)).toBe('Pop! WWE')
+    expect(list.at(-1)).toBe('Something else…')
+    // Each once: the two he uses are not listed again among the usual ones.
+    expect(list.filter((line) => line === 'Pop! Movies' || line === 'Pop! Broadway')).toHaveLength(2)
+    expect(list).toContain('Pop! Star Wars')
+    expect(list).toContain('Pop! Rocks')
+    expect(list).toContain('Pop! Myths')
+    expect(list).toContain('Pop! Animation')
+  })
+
+  it('Product type: starts on “Standard Pop” for a Funko Pop, with his own types first and the sizes offered', () => {
+    const list = choices(newForm(more).html, 'Product type')
+    expect(list).toEqual(['Not set', 'Pop! Vinyl', 'Pop! Deluxe', '2-Pack', '6-inch', '10-inch', '18-inch', 'Art Series', 'Deluxe', 'Die-Cast', 'Digital', 'DIY', 'Moment', 'Oversized', 'Pop with pin', '*Standard Pop', 'Something else…'])
+  })
+
+  it('no box to type in is open until he picks “Something else…”', () => {
+    const { html, text } = newForm(more)
+    expect(html).not.toContain('type your own')
+    expect(text).not.toContain('It joins the list')
+  })
+
+  it('another brand of figures on their own gets only its own values and starts on “Not set”', () => {
+    const { html } = newForm(youtoozFirst)
+    expect(chosenKind(html)).toBe('A figure on its own (a Pop)')
+    expect(html).toContain('<option value="youtooz" selected="">Youtooz</option>')
+    expect(choices(html, 'Pop line')).toEqual(['*Not set', 'Something else…'])
+    expect(choices(html, 'Product type')).toEqual(['*Not set', 'Vinyl figure', 'Something else…'])
+  })
+
+  it('License is still a text box that offers the licenses already in his data, most used first', () => {
+    const { html } = newForm(more)
     expect(suggestions(html, 'License')).toEqual(['Terrifier', 'Hamilton'])
-    expect(suggestions(html, 'Product type')).toEqual(['Pop! Vinyl', 'Pop! Deluxe'])
   })
 
   it('counts only the chosen brand’s records', () => {
@@ -265,11 +321,13 @@ describe('the Pop form’s suggestions', () => {
     expect(suggestions(newForm(more).html, 'License')).not.toContain('Harry Potter')
   })
 
-  it('offers nothing where his data has nothing', () => {
-    const bare: Db = { ...funkoFirst, figures: funkoFirst.figures.map((f) => ({ ...f, pop_line: null, product_type: null })) }
+  it('where his data has nothing, a Funko Pop still gets the usual choices and License offers nothing', () => {
+    const bare: Db = { ...funkoFirst, releases: funkoFirst.releases.map((r) => ({ ...r, license: null })), figures: funkoFirst.figures.map((f) => ({ ...f, pop_line: null, product_type: null })) }
     const { html } = newForm(bare)
-    expect(suggestions(html, 'Pop line')).toEqual([])
-    expect(html).not.toContain('list="used-pop-line"')
+    expect(choices(html, 'Pop line').slice(0, 3)).toEqual(['*Not set', 'Pop! Ad Icons', 'Pop! Albums'])
+    expect(choices(html, 'Product type')).toContain('*Standard Pop')
+    expect(suggestions(html, 'License')).toEqual([])
+    expect(html).not.toContain('<datalist')
   })
 })
 

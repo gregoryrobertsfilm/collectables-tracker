@@ -3,6 +3,7 @@ import type { FigurePatch, ReleasePatch } from '../data/store'
 import type { Db, Figure } from '../data/types'
 import { baseDb, figure, release } from '../lib/listing-text/test-fixtures'
 import { friendlyDataError } from '../data/inventory'
+import { choicePicked, choiceShown, NOT_SET, popChoices, SOMETHING_ELSE } from '../lib/figures/pop-choices'
 import { afterFigureSaved, detailsBoxes, detailsChanges, detailsProblem, detailsVariants, fromDataFile, hasCustomLabel, labelAfterSave, movesLabel, saveDetails, shownAs } from './figure-details'
 
 /**
@@ -198,6 +199,73 @@ describe('a figure on its own (a Pop)', () => {
     const other = figure('f-burr-2', 'r-burr-2', 'Aaron Burr (Diamond)', 'Standard', { label: 'Aaron Burr (Diamond) #02', box_number: '02' })
     const form = { ...detailsBoxes(burrRelease, burr), figureName: 'Aaron Burr (Diamond)' }
     expect(sent(detailsChanges(burrRelease, burr, [burr, other], form)).figure.name).toBe('Aaron Burr (Diamond)')
+  })
+})
+
+describe('the Pop line and Product type dropdowns of a figure on its own', () => {
+  // Aaron Burr, with a Pop line the list spells with other capitals and a product type that is no built-in one.
+  const odd = { ...burr, pop_line: 'pop! broadway', product_type: 'Not a Funko Pop' }
+  const twin = figure('f-eliza', 'r-eliza', 'Eliza Hamilton', 'Standard', { code: 'FK-002', pop_line: 'Pop! Broadway', product_type: 'Standard Pop' })
+  const db: Pick<Db, 'brands' | 'releases' | 'figures'> = {
+    brands: [{ id: 'funko', name: 'Funko Pop', sort_order: 1 }],
+    releases: [burrRelease, release('r-eliza', 'Eliza Hamilton', { brand_id: 'funko', standalone: true }), release('r-angelica', 'Angelica', { brand_id: 'funko', standalone: true })],
+    // Two figures spell it "Pop! Broadway", so that is the list's spelling; `odd` alone says "pop! broadway".
+    figures: [odd, twin, { ...twin, id: 'f-angelica', release_id: 'r-angelica' }],
+  }
+  const opened = detailsBoxes(burrRelease, odd)
+  const lines = popChoices(db, 'pop_line', burrRelease.brand_id, odd.pop_line)
+  const types = popChoices(db, 'product_type', burrRelease.brand_id, odd.product_type)
+  const pick = (key: string) => choicePicked(key).value
+
+  it('opens on exactly what is saved, even an unusual value, and sends nothing when nothing was touched', () => {
+    expect(choiceShown(opened.popLine, lines, false)).toBe('pop! broadway')
+    expect(choiceShown(opened.productType, types, false)).toBe('Not a Funko Pop')
+    expect(sent(detailsChanges(burrRelease, odd, [odd], opened))).toEqual({ figure: {}, release: {} })
+  })
+
+  it('a blank one opens on “Not set” and sends nothing: no “Standard Pop” is put there for him', () => {
+    const bare = { ...burr, pop_line: null, product_type: null }
+    const boxes = detailsBoxes(burrRelease, bare)
+    expect(choiceShown(boxes.productType, popChoices(db, 'product_type', 'funko', bare.product_type), false)).toBe(NOT_SET)
+    expect(choiceShown(boxes.popLine, popChoices(db, 'pop_line', 'funko', bare.pop_line), false)).toBe(NOT_SET)
+    expect(sent(detailsChanges(burrRelease, bare, [bare], boxes))).toEqual({ figure: {}, release: {} })
+  })
+
+  it('picking another choice sends that one field, as the list spells it', () => {
+    expect(types).toContain('Standard Pop')
+    const form = { ...opened, productType: pick('Standard Pop') }
+    expect(sent(detailsChanges(burrRelease, odd, [odd], form))).toEqual({ figure: { product_type: 'Standard Pop' }, release: {} })
+  })
+
+  it('picking another choice and then the first one again sends nothing: the very text that was saved comes back', () => {
+    const away = { ...opened, popLine: pick('Pop! Movies'), productType: pick('Oversized') }
+    expect(Object.keys(sent(detailsChanges(burrRelease, odd, [odd], away)).figure).sort()).toEqual(['pop_line', 'product_type'])
+    const back = { ...away, popLine: pick(choiceShown('pop! broadway', lines, false)), productType: pick(choiceShown('Not a Funko Pop', types, false)) }
+    expect(sent(detailsChanges(burrRelease, odd, [odd], back))).toEqual({ figure: {}, release: {} })
+  })
+
+  it('“Not set” is saved as blank', () => {
+    const form = { ...opened, popLine: pick(NOT_SET), productType: pick(NOT_SET) }
+    expect(sent(detailsChanges(burrRelease, odd, [odd], form))).toEqual({ figure: { pop_line: null, product_type: null }, release: {} })
+  })
+
+  it('“Something else…” with his own words typed is saved exactly as typed, apart from stray spaces', () => {
+    // The pick empties the box; then he types.
+    expect(pick(SOMETHING_ELSE)).toBe('')
+    const form = { ...opened, popLine: '  Pop! Basketball ' }
+    expect(sent(detailsChanges(burrRelease, odd, [odd], form))).toEqual({ figure: { pop_line: 'Pop! Basketball' }, release: {} })
+  })
+
+  it('“Something else…” left empty is saved as blank, which the words under the box say', () => {
+    const form = { ...opened, productType: pick(SOMETHING_ELSE) }
+    expect(sent(detailsChanges(burrRelease, odd, [odd], form))).toEqual({ figure: { product_type: null }, release: {} })
+  })
+
+  it('neither dropdown moves the label or the release', () => {
+    const form = { ...opened, popLine: pick('Pop! Movies'), productType: pick('Deluxe') }
+    const changes = sent(detailsChanges(burrRelease, odd, [odd], form))
+    expect(changes.figure.label).toBeUndefined()
+    expect(changes.release).toEqual({})
   })
 })
 

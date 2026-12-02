@@ -2,13 +2,14 @@ import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import readXlsxFile from 'read-excel-file/node'
 import { beforeAll, describe, expect, it } from 'vitest'
-import type { Db } from '../../data/types'
+import type { Copy, Db } from '../../data/types'
 import { buildCatalogue, entryLabel, type Catalogue } from '../catalogue/build'
 import { dbFromImport } from '../catalogue/from-import'
 import type { SheetRows } from '../import/model'
 import { parseWorkbook } from '../import/parse'
-import { planSale, saleChoices } from './plan'
-import { homeReminders, listingCover, monthFigures, saleRows, takeDownReason, taskCovered, tasksToDo } from './summary'
+import { planSale, pulledCopies, saleChoices } from './plan'
+import { soldShop } from './test-fixtures'
+import { carriesSoldNote, homeReminders, justSoldState, listingCover, monthFigures, PLACE_NOT_RECORDED, saleRows, saleWasIn, soldName, soldNote, takeDownReason, taskCovered, tasksToDo, wasInText } from './summary'
 
 const FILE = fileURLToPath(new URL('../../../Thrilljoy Starting Data for Claude Code - Greg.xlsx', import.meta.url))
 const present = existsSync(FILE)
@@ -294,6 +295,30 @@ describe.skipIf(!present)("marking things sold, on Greg's real data", () => {
     expect(gone.net).toBe(before.net)
   })
 
+  it('still says which bag a copy was in once it is sold, and nothing for what sold before the app', () => {
+    // Everything sold before the app came in with no storage place: no line at all, never a guess.
+    const before = saleRows(db, catalogue)
+    expect(before.length).toBeGreaterThan(0)
+    expect(before.every((row) => row.places.length === row.copies.length)).toBe(true)
+    expect(before.filter((row) => row.copies.every((copy) => copy.code?.startsWith('SOLD-'))).every((row) => saleWasIn(row) === null)).toBe(true)
+    // A copy sold now: the copy is marked sold and nothing else about it changes, so its bag is still on the sale.
+    const view = figure('Kubo (Hero)').copies.find((c) => c.copy.bucket === 'for_sale' && c.storage !== null)!
+    const sold: Db = {
+      ...db,
+      copies: db.copies.map((copy) => (copy.id === view.copy.id ? { ...copy, status: 'sold' } : copy)),
+      sales: [...db.sales, { ...db.sales[0], id: 'now', code: 'AS-900', status: 'to_ship', sold_on: '2026-12-02' }],
+      saleCopies: [...db.saleCopies, { sale_id: 'now', copy_id: view.copy.id }],
+    }
+    const after = buildCatalogue(sold)
+    const row = saleRows(sold, after).find((item) => item.sale.id === 'now')!
+    expect(row.places).toEqual([view.storage])
+    expect(saleWasIn(row)).toBe(`Was in: ${view.storage}`)
+    // The figure's own page gets the same copies and places for its sale history.
+    const history = after.byKey.get(view.copy.figure_id!)!.sales.find((item) => item.sale.id === 'now')!
+    expect(history.units).toBe(1)
+    expect(wasInText(history.sale.status, history.copies)).toBe(`Was in: ${view.storage}`)
+  })
+
   it('finds what the home screen should remind him of', () => {
     const rows = saleRows(db, catalogue)
     const now = new Date(2026, 10, 27, 9, 0)
@@ -434,5 +459,172 @@ describe('taskCovered and tasksToDo, without the spreadsheet', () => {
     const tasks = [task('covered', 'L-fine'), task('short', 'L-over'), task('ended', 'L-ended'), task('unknown', 'L-nowhere'), task('no-listing', null), task('done', 'L-over', '2026-12-01T01:00:00Z')]
     expect(tasksToDo({ tasks }, { byKey, listings }).map((t) => t.id)).toEqual(['short', 'unknown', 'no-listing'])
     expect(tasksToDo({ tasks: [] }, { byKey, listings })).toEqual([])
+  })
+})
+
+describe('where a sold copy was stored, without the spreadsheet', () => {
+  const stored = (storage: string | null, status: Copy['status'] = 'sold') => ({ copy: { status }, storage })
+
+  it('says "Was in:" for one copy, and for several from the same place once', () => {
+    expect(wasInText('complete', [stored('Thrilljoy Selling Bag 03')])).toBe('Was in: Thrilljoy Selling Bag 03')
+    expect(wasInText('shipped', [stored('Bag 03', 'shipped'), stored('Bag 03', 'shipped')])).toBe('Was in: Bag 03')
+    expect(wasInText('to_ship', [stored('Bag 03')])).toBe('Was in: Bag 03')
+  })
+
+  it('names every place of a bundle, each once, in the order of the copies', () => {
+    expect(wasInText('complete', [stored('Bag 05'), stored('Bag 03')])).toBe('Was in: Bag 05 and Bag 03')
+    expect(wasInText('complete', [stored('Bag 05'), stored('Bag 03'), stored('Bag 05'), stored('Shelf')])).toBe('Was in: Bag 05, Bag 03 and Shelf')
+  })
+
+  it('says nothing when no place is recorded, except on a sale still waiting to ship', () => {
+    expect(wasInText('complete', [stored(null)])).toBeNull()
+    expect(wasInText('shipped', [stored(null), stored(null)])).toBeNull()
+    expect(wasInText('refunded', [stored(null, 'in_hand')])).toBeNull()
+    expect(wasInText('to_ship', [stored(null)])).toBe('Storage place not recorded')
+    expect(PLACE_NOT_RECORDED).toBe('Storage place not recorded')
+    // A sale with no copy recorded has nothing to fetch, so nothing is said about a place.
+    expect(wasInText('to_ship', [])).toBeNull()
+    expect(wasInText('complete', [])).toBeNull()
+  })
+
+  it('a bundle with one place missing names the place it has, and owns up to the other only while it waits to ship', () => {
+    expect(wasInText('complete', [stored('Bag 03'), stored(null)])).toBe('Was in: Bag 03')
+    expect(wasInText('to_ship', [stored('Bag 03'), stored(null)])).toBe('Was in: Bag 03 · storage place not recorded for 1 copy')
+    expect(wasInText('to_ship', [stored(null), stored('Bag 03'), stored(null)])).toBe('Was in: Bag 03 · storage place not recorded for 2 copies')
+  })
+
+  it('says "Now in:" for a refunded sale whose copy is back in stock, and "Was in:" if that copy has sold again', () => {
+    expect(wasInText('refunded', [stored('Bag 03', 'in_hand')])).toBe('Now in: Bag 03')
+    expect(wasInText('refunded', [stored('Bag 03', 'incoming')])).toBe('Now in: Bag 03')
+    expect(wasInText('refunded', [stored('Bag 03', 'sold')])).toBe('Was in: Bag 03')
+    expect(wasInText('refunded', [stored('Bag 03', 'in_hand'), stored('Bag 05', 'shipped')])).toBe('Now in: Bag 03 · Was in: Bag 05')
+    // Only a refund makes it "now": a sale that stands always says where it was.
+    expect(wasInText('complete', [stored('Bag 03', 'in_hand')])).toBe('Was in: Bag 03')
+  })
+
+  // A made-up shop (test-fixtures.ts): Draco in one bag, Bellatrix in another, Lucky Cat with no place, Aaron Burr refunded and back.
+  const shop = soldShop
+  const catalogue = buildCatalogue(shop)
+  const rows = saleRows(shop, catalogue)
+  const row = (id: string) => rows.find((item) => item.sale.id === id)!
+
+  it('puts each sold copy\'s place on its sale, in the order of the copies', () => {
+    expect(row('s-set').copies.map((item) => item.id)).toEqual(['c-draco', 'c-bella'])
+    expect(row('s-set').places).toEqual(['Thrilljoy Selling Bag 03', 'Thrilljoy Selling Bag 05'])
+    expect(row('s-cat').places).toEqual([null])
+    expect(row('s-empty').places).toEqual([])
+  })
+
+  it('words a whole sale for Home\'s "Waiting to ship" rows and the Sales log', () => {
+    expect(saleWasIn(row('s-set'))).toBe('Was in: Thrilljoy Selling Bag 03 and Thrilljoy Selling Bag 05')
+    expect(saleWasIn(row('s-cat'))).toBe('Storage place not recorded')
+    expect(saleWasIn(row('s-old-cat'))).toBeNull()
+    expect(saleWasIn(row('s-burr'))).toBe('Now in: Thrilljoy Selling Bag 05')
+    expect(saleWasIn(row('s-empty'))).toBeNull()
+    // The sales waiting to ship on Home are these same rows.
+    expect(homeReminders(shop, catalogue, rows, '2026-12-02').toShip.map((item) => [item.sale.id, saleWasIn(item)])).toEqual([
+      ['s-empty', null],
+      ['s-set', 'Was in: Thrilljoy Selling Bag 03 and Thrilljoy Selling Bag 05'],
+      ['s-cat', 'Storage place not recorded'],
+    ])
+  })
+
+  it('a renamed place shows under its name today', () => {
+    const renamed: Db = { ...shop, storageLocations: shop.storageLocations.map((place) => (place.id === 'bag3' ? { ...place, name: 'Blue tub' } : place)) }
+    const again = saleRows(renamed, buildCatalogue(renamed)).find((item) => item.sale.id === 's-set')!
+    expect(saleWasIn(again)).toBe('Was in: Blue tub and Thrilljoy Selling Bag 05')
+  })
+
+  it('gives the figure page each sale\'s copies of that figure with their places', () => {
+    const draco = catalogue.byKey.get('f-draco')!.sales
+    expect(draco.map((view) => [view.sale.id, view.units, wasInText(view.sale.status, view.copies)])).toEqual([['s-set', 1, 'Was in: Thrilljoy Selling Bag 03']])
+    const cat = catalogue.byKey.get('f-cat')!.sales
+    expect(cat.map((view) => [view.sale.id, wasInText(view.sale.status, view.copies)])).toEqual([
+      ['s-cat', 'Storage place not recorded'],
+      ['s-old-cat', null],
+    ])
+    expect(catalogue.byKey.get('f-burr')!.sales.map((view) => wasInText(view.sale.status, view.copies))).toEqual(['Now in: Thrilljoy Selling Bag 05'])
+  })
+
+  it('names a sale from what sold', () => {
+    expect(soldName(['Zak Bagans (Hero)'])).toBe('Zak Bagans (Hero)')
+    expect(soldName(['Zak Bagans (Hero)', 'Draco Malfoy (Chase)', 'Zak Bagans (Hero)'])).toBe('Zak Bagans (Hero) ×2 + Draco Malfoy (Chase)')
+    expect(soldName([])).toBe('No copy recorded')
+    expect(row('s-set').name).toBe('Draco Malfoy (Chase) + Bellatrix (Hero)')
+  })
+
+  describe('the note on Home right after Mark sold', () => {
+    // What the Mark sold screen holds at the tap: the copies still in stock, the ones he ticked.
+    const choices = saleChoices(catalogue, ['f-draco', 'f-burr', 'sealed:r-hp'], null)
+    const pulled = pulledCopies(choices, ['c-burr', 'c-draco-2', 'c-sealed', 'not-offered'])
+
+    it('takes what he ticked from the screen: its name and its storage place', () => {
+      expect(pulled.map((item) => [item.label, item.storage, item.copy.status])).toEqual([
+        ['Draco Malfoy (Chase)', 'Thrilljoy Selling Bag 03', 'in_hand'],
+        ['Aaron Burr #02', 'Thrilljoy Selling Bag 05', 'in_hand'],
+        ['Sealed blind box', 'Thrilljoy Selling Bag 05', 'in_hand'],
+      ])
+      expect(pulledCopies(choices, [])).toEqual([])
+    })
+
+    it('hands Home the new sale and the words worked out at the tap', () => {
+      expect(justSoldState('new-sale', 'to_ship', pulled)).toEqual({
+        sold: 'new-sale',
+        name: 'Draco Malfoy (Chase) + Aaron Burr #02 + Sealed blind box',
+        place: 'Was in: Thrilljoy Selling Bag 03 and Thrilljoy Selling Bag 05',
+      })
+      expect(justSoldState('new-sale', 'to_ship', [{ label: 'Lucky Cat (Hero)', copy: { status: 'in_hand' }, storage: null }]).place).toBe('Storage place not recorded')
+      expect(justSoldState('new-sale', 'shipped', [{ label: 'Lucky Cat (Hero)', copy: { status: 'in_hand' }, storage: null }]).place).toBeNull()
+    })
+
+    it('words the note from the sale in memory, with a sale to open', () => {
+      expect(soldNote({ sold: 's-set', name: 'something older', place: 'Was in: somewhere else' }, rows)).toEqual({
+        saleId: 's-set',
+        name: 'Draco Malfoy (Chase) + Bellatrix (Hero)',
+        place: 'Was in: Thrilljoy Selling Bag 03 and Thrilljoy Selling Bag 05',
+      })
+      expect(soldNote({ sold: 's-cat', name: 'Lucky Cat (Hero)', place: null }, rows)).toEqual({ saleId: 's-cat', name: 'Lucky Cat (Hero)', place: 'Storage place not recorded' })
+    })
+
+    it('falls back on the words from the tap when the sale could not be read back yet, with nothing to open', () => {
+      const state = justSoldState('not-read-yet', 'to_ship', pulled)
+      expect(soldNote(state, rows)).toEqual({ saleId: null, name: state.name, place: state.place })
+      expect(soldNote({ sold: 'not-read-yet', name: 'Lucky Cat (Hero)', place: null }, rows)).toEqual({ saleId: null, name: 'Lucky Cat (Hero)', place: null })
+      expect(soldNote({ sold: 'not-read-yet', name: 'Lucky Cat (Hero)', place: 7 }, rows)).toEqual({ saleId: null, name: 'Lucky Cat (Hero)', place: null })
+    })
+
+    it('shows no note on an ordinary visit to Home, for a sale refunded since, or for anything it cannot read', () => {
+      expect(soldNote(null, rows)).toBeNull()
+      expect(soldNote(undefined, rows)).toBeNull()
+      expect(soldNote({ back: '/' }, rows)).toBeNull()
+      expect(soldNote('s-set', rows)).toBeNull()
+      expect(soldNote({ sold: 7 }, rows)).toBeNull()
+      expect(soldNote({ sold: '' , name: 'x' }, rows)).toBeNull()
+      expect(soldNote({ sold: 'not-read-yet' }, rows)).toBeNull()
+      expect(soldNote({ sold: 'not-read-yet', name: '' }, rows)).toBeNull()
+      // "Sold" would no longer be true.
+      expect(soldNote({ sold: 's-burr', name: 'Aaron Burr #02', place: 'Was in: Thrilljoy Selling Bag 05' }, rows)).toBeNull()
+    })
+
+    it('knows what Mark sold handed over, so Home can show it once and take it off the address', () => {
+      expect(carriesSoldNote(justSoldState('new-sale', 'to_ship', pulled))).toBe(true)
+      expect(carriesSoldNote({ sold: 's-set' })).toBe(true)
+      // Home's own "nothing" after it has taken the note off, and every other way of arriving on Home.
+      expect(carriesSoldNote(null)).toBe(false)
+      expect(carriesSoldNote(undefined)).toBe(false)
+      expect(carriesSoldNote({ back: '/' })).toBe(false)
+      expect(carriesSoldNote({ sold: '' })).toBe(false)
+      expect(carriesSoldNote({ sold: 7 })).toBe(false)
+      expect(carriesSoldNote('s-set')).toBe(false)
+    })
+
+    it('the note kept from the arrival still follows the sale: Mark sold’s words first, the sale’s once it is read, nothing once refunded', () => {
+      // Home keeps the state it arrived with and asks again on every draw, with the sales as they are now.
+      const arrival = justSoldState('s-set', 'to_ship', pulled)
+      expect(soldNote(arrival, [])).toEqual({ saleId: null, name: arrival.name, place: arrival.place })
+      expect(soldNote(arrival, rows)?.saleId).toBe('s-set')
+      const refundedSince = rows.map((row) => (row.sale.id === 's-set' ? { ...row, sale: { ...row.sale, status: 'refunded' as const } } : row))
+      expect(soldNote(arrival, refundedSince)).toBeNull()
+    })
   })
 })

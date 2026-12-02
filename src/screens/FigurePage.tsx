@@ -1,24 +1,28 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router'
 import { Chip, ListedBadges, TagLink, VariantChip } from '../components/catalogue-ui'
 import { CopyCard, CopyGroup } from '../components/CopyCard'
 import { pageProblemAfter, type PageProblem } from '../components/copy-save'
 import { groupIdentical } from '../lib/catalogue/copies'
-import { SelectBox, TagEditor, TextBox } from '../components/forms'
+import { ChoiceBox, SelectBox, TagEditor, TextBox } from '../components/forms'
 import { bringIntoView } from '../components/into-view'
 import { IconChevronLeft, IconChevronRight, IconExternal, IconPlus } from '../components/icons'
 import { ListingTextCard } from '../components/ListingTextCard'
 import { MyPhotosCard } from '../components/MyPhotosCard'
 import { FigurePhoto } from '../components/Photo'
 import { PhotosCard } from '../components/PhotosCard'
+import { SoldPlace } from '../components/SoldPlace'
 import { moneyText, readMoney, todayIso } from '../lib/form-values'
 import { Button, buttonClass, Card, CountBadge, LinkButton, Notice, SectionHeader } from '../components/ui'
+import { figureBack, handOn, type Handed } from '../components/way-back'
 import { useData } from '../data/store'
 import { BUCKET_SHORT, BUCKETS, type Figure, type Release } from '../data/types'
 import type { Entry, Partner } from '../lib/catalogue/build'
+import { popChoices } from '../lib/figures/pop-choices'
 import { wantedItemFor } from '../lib/hunt/hunt'
 import { ageLabel } from '../lib/listings/check'
 import { formatCents, formatCentsOrUnknown } from '../lib/money'
+import { wasInText } from '../lib/sales/summary'
 import { afterFigureSaved, detailsBoxes, detailsChanges, detailsVariants, FROM_FILE_NOTICE, fromDataFile, hasCustomLabel, isAlone, movesLabel, saveDetails, shownAs, type DetailsBoxes, type OpenedDetails } from './figure-details'
 
 /** Everything about one figure (or one release's sealed blind boxes). */
@@ -28,8 +32,9 @@ export function FigurePage() {
   const { catalogue, db } = useData()
   const location = useLocation()
   const entry = catalogue.byKey.get(key)
-  // Go back to the list he came from, with its search and filters, when we know it.
-  const back = (location.state as { back?: string } | null)?.back ?? '/catalogue'
+  // Go back to where he came from (a list with its search and filters, a listing, a sale) when we know it.
+  // That screen is handed its own state again, so it opens as he left it: the Listings list at the row he tapped.
+  const back = figureBack(location.state)
   // A copy's Save that failed after its editor had left the page (the first half of the save regrouped the copies).
   // Kept with the figure it is about: it is not shown on another figure's page.
   const [copyProblem, setCopyProblem] = useState<PageProblem | null>(null)
@@ -50,6 +55,9 @@ export function FigurePage() {
   const figures = db.figures.filter((f) => f.release_id === release.id).sort((a, b) => a.variant.localeCompare(b.variant))
   const groups = groupIdentical(entry.copies)
   const here = `/figure/${encodeURIComponent(entry.key)}`
+  // A listing, a sale or the hunt form opened from here comes back to this page as it is now, so this page's
+  // own Back still goes where he came from (the Listings list still gets the row he left).
+  const fromHere = handOn(here, location.state as unknown)
   // A Save that went through takes the notice down only when it was a Save of the copy the notice is about.
   const onCopyProblem = (text: string | null, copyIds: string[]) => setCopyProblem((current) => pageProblemAfter(current, entry.key, text, copyIds))
 
@@ -57,9 +65,9 @@ export function FigurePage() {
     // The key makes every figure start with fresh forms: nothing typed on one page can be saved onto another.
     <div className="space-y-4" key={entry.key}>
       <div className="space-y-1">
-        <Link to={back} className="-ml-1.5 inline-flex min-h-11 items-center gap-0.5 pr-2 text-sm font-semibold text-accent active:opacity-70">
+        <Link to={back.to} state={back.state} className="-ml-1.5 inline-flex min-h-11 items-center gap-0.5 pr-2 text-sm font-semibold text-accent active:opacity-70">
           <IconChevronLeft size={20} />
-          {back.startsWith('/collections') ? 'Collections' : back.startsWith('/not-listed') ? 'Not listed' : back.startsWith('/listing') ? 'Listings' : back.startsWith('/hunt') ? 'Hunt list' : back.startsWith('/scan') ? 'Scan' : back.startsWith('/photos') ? 'Your photos' : 'Catalogue'}
+          {back.label}
         </Link>
 
         {/* The picture, the name, and the numbers at a glance. From 640px the picture sits on the left. */}
@@ -131,7 +139,7 @@ export function FigurePage() {
             {/* Something he does not have: one tap puts it on the hunt list (or shows that it is on it). */}
             {figure ? (
               <div className="-mb-2 mt-1">
-                <HuntLink figureId={figure.id} back={here} />
+                <HuntLink figureId={figure.id} from={fromHere} />
               </div>
             ) : null}
           </Card>
@@ -158,7 +166,7 @@ export function FigurePage() {
             <ul className="-mx-4 mt-3 divide-y divide-line border-y border-line">
               {entry.live.map((view) => (
                 <li key={view.listing.id}>
-                  <Link to={`/listing/${encodeURIComponent(view.listing.id)}`} state={{ back: here }} className="press flex min-h-14 items-center gap-3 px-4 py-3">
+                  <Link to={`/listing/${encodeURIComponent(view.listing.id)}`} state={fromHere} className="press flex min-h-14 items-center gap-3 px-4 py-3">
                     <span className="min-w-0 flex-1">
                       <span className="flex flex-wrap items-center gap-1.5">
                         <Chip tone="good">{view.platform}</Chip>
@@ -181,7 +189,7 @@ export function FigurePage() {
           )}
           <div className="mt-3 grid gap-2 sm:flex sm:flex-wrap">
             {/* The main thing to do here when a for-sale copy is not listed yet; otherwise just one of the options. */}
-            <LinkButton to={`/listing/new?figure=${encodeURIComponent(entry.key)}`} state={{ back: here }} variant={entry.notListed > 0 ? 'primary' : 'secondary'}>
+            <LinkButton to={`/listing/new?figure=${encodeURIComponent(entry.key)}`} state={fromHere} variant={entry.notListed > 0 ? 'primary' : 'secondary'}>
               Create a listing for this figure
             </LinkButton>
             {entry.counts.for_sale > 0 ? (
@@ -220,7 +228,7 @@ export function FigurePage() {
             <ul className="-mx-4 -mb-4 mt-3 divide-y divide-line border-t border-line">
               {entry.sales.map((view) => (
                 <li key={view.sale.id}>
-                  <Link to={`/sale/${encodeURIComponent(view.sale.id)}`} state={{ back: here }} className="press flex min-h-14 items-center gap-3 px-4 py-3">
+                  <Link to={`/sale/${encodeURIComponent(view.sale.id)}`} state={fromHere} className="press flex min-h-14 items-center gap-3 px-4 py-3">
                     <span className="min-w-0 flex-1">
                       <span className="block font-medium">
                         {view.sale.sold_on ?? 'Date not recorded'} · {view.platform}
@@ -230,6 +238,8 @@ export function FigurePage() {
                         Sold for {formatCents(view.sale.sale_price_cents)}
                         {view.sale.status === 'refunded' ? ' · refunded' : view.sale.status === 'to_ship' ? ' · waiting to ship' : ''}
                       </span>
+                      {/* Where the copy that sold was stored: a sold copy keeps its place, so it can still be found. */}
+                      <SoldPlace text={wasInText(view.sale.status, view.copies)} className="mt-0.5" />
                     </span>
                     <span className="shrink-0 text-right">
                       <span className={`block text-headline tabular-nums ${view.sale.status === 'refunded' ? 'text-ink-3 line-through' : ''}`}>{formatCents(view.net)}</span>
@@ -249,7 +259,7 @@ export function FigurePage() {
           <h2 className="text-headline">{entry.kind === 'sealed' ? 'What could be inside' : 'Its partner in this release'}</h2>
           <ul className="-mx-4 -mb-4 mt-3 divide-y divide-line border-t border-line">
             {entry.partners.map((partner) => (
-              <PartnerRow key={partner.figure.id} partner={partner} picture={catalogue.byKey.get(partner.figure.id)} back={here} />
+              <PartnerRow key={partner.figure.id} partner={partner} picture={catalogue.byKey.get(partner.figure.id)} from={fromHere} />
             ))}
           </ul>
         </Card>
@@ -320,7 +330,7 @@ function Detail({ label, value }: { label: string; value: string }) {
   )
 }
 
-function PartnerRow({ partner, picture, back }: { partner: Partner; picture: Entry | undefined; back: string }) {
+function PartnerRow({ partner, picture, from }: { partner: Partner; picture: Entry | undefined; from: Handed }) {
   const words = { for_sale: 'for sale', greg: 'Greg’s', kaitlyn: 'Kaitlyn’s' }
   const held = BUCKETS.filter((bucket) => partner.byBucket[bucket] > 0).map((bucket) => `${partner.byBucket[bucket]} ${words[bucket]}`)
   return (
@@ -336,7 +346,7 @@ function PartnerRow({ partner, picture, back }: { partner: Partner; picture: Ent
       {/* Under the row, lined up with the name (a link cannot sit inside the row, which is a link itself). */}
       {partner.owned === 0 ? (
         <div className="-mt-2 pb-1 pl-[5.25rem] pr-4">
-          <HuntLink figureId={partner.figure.id} back={back} />
+          <HuntLink figureId={partner.figure.id} from={from} />
         </div>
       ) : null}
     </li>
@@ -346,10 +356,11 @@ function PartnerRow({ partner, picture, back }: { partner: Partner; picture: Ent
 /**
  * For a figure he owns no copy of: a quiet link that starts a hunt list entry for it, or,
  * when it is already on the list and not found yet, a chip that opens the list (where the
- * entry has its Got it, Edit and Remove). `back` is the page this is shown on: the hunt
- * form returns there after Save or Back.
+ * entry has its Got it, Edit and Remove). `from` is the page this is shown on, with the
+ * state it was opened with: the hunt form returns there after Save or Back, and the page
+ * still knows its own way back.
  */
-function HuntLink({ figureId, back }: { figureId: string; back: string }) {
+function HuntLink({ figureId, from }: { figureId: string; from: Handed }) {
   const { db } = useData()
   if (wantedItemFor(db, figureId)) {
     return (
@@ -359,7 +370,7 @@ function HuntLink({ figureId, back }: { figureId: string; back: string }) {
     )
   }
   return (
-    <Link to={`/hunt/new?figure=${encodeURIComponent(figureId)}`} state={{ back }} className="inline-flex min-h-11 items-center text-sm font-semibold text-accent active:opacity-70">
+    <Link to={`/hunt/new?figure=${encodeURIComponent(figureId)}`} state={from} className="inline-flex min-h-11 items-center text-sm font-semibold text-accent active:opacity-70">
       Add to hunt list
     </Link>
   )
@@ -555,6 +566,15 @@ export function DetailsForm({ release, figure, onDone }: { release: Release; fig
   // touched counts as the figure has it now, not as the form opened with it (see shownAs).
   const newLabel = alone && opened.figure ? shownAs(opened.figure, figure, form) : ''
   const variants = detailsVariants(db, opened.release, opened.figure)
+  // The two dropdowns of a figure on its own. What the figure held when the form opened is always one of the
+  // choices, exactly as saved, so opening the form changes nothing and an untouched box sends nothing.
+  const lists = useMemo(
+    () => ({
+      popLine: popChoices(db, 'pop_line', opened.release.brand_id, opened.figure?.pop_line),
+      productType: popChoices(db, 'product_type', opened.release.brand_id, opened.figure?.product_type),
+    }),
+    [db, opened],
+  )
 
   async function save() {
     if (busy) return
@@ -600,8 +620,8 @@ export function DetailsForm({ release, figure, onDone }: { release: Release; fig
               ) : newLabel !== '' ? (
                 <p className="text-sm text-ink-2">Shown as “{newLabel}”.</p>
               ) : null}
-              <TextBox label="Pop line" value={form.popLine} onChange={set('popLine')} placeholder="For example Pop! Movies" />
-              <TextBox label="Product type" value={form.productType} onChange={set('productType')} placeholder="For example Standard Pop" />
+              <ChoiceBox label="Pop line" value={form.popLine} onChange={set('popLine')} choices={lists.popLine} placeholder="For example Pop! Basketball" />
+              <ChoiceBox label="Product type" value={form.productType} onChange={set('productType')} choices={lists.productType} placeholder="For example Keychain" />
               <TextBox label="Special feature" value={form.specialFeature} onChange={set('specialFeature')} placeholder="For example Glow in the dark" />
               <TextBox label="Stickers on the box" value={form.stickers} onChange={set('stickers')} placeholder="Leave blank if none" />
               <TextBox label="Sticker notes" value={form.stickerInfo} onChange={set('stickerInfo')} />

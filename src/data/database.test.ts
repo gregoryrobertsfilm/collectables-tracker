@@ -1164,6 +1164,18 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     }
     ok('the cases left the places as they were', (await ltPlaces()) === ltPlacesBefore && (await ltWhere(ltKept)) === ltBag1, await ltPlaces())
 
+    // A sale never moves a copy: it keeps its storage place through the sale, being shipped and a refund.
+    // The app's "Was in: <place>" on a sold copy rests on this, so it is pinned here. (Undone again: the removals below count this copy as in stock.)
+    await db.exec('begin')
+    const ltSale = '10000000-0000-4000-8000-0000000000c7'
+    await sell({ new_id: ltSale, code: 'S-870', platform_id: vinted, listing_id: null, sold_on: '2026-12-01', today: '2026-12-01', sale_price_cents: 1000, status: 'to_ship', copy_ids: [ltKept], take_down_listing_ids: [] })
+    ok('a sold copy keeps its storage place', (await copyStatus(ltKept)) === 'sold' && (await ltWhere(ltKept)) === ltBag1)
+    await change({ id: ltSale, status: 'shipped' })
+    ok('and keeps it once the sale is shipped', (await copyStatus(ltKept)) === 'shipped' && (await ltWhere(ltKept)) === ltBag1)
+    await q('select public.refund_sale($1)', [ltSale])
+    ok('and a refund puts it back in stock in the same place', (await copyStatus(ltKept)) === 'in_hand' && (await ltWhere(ltKept)) === ltBag1)
+    await db.exec('rollback')
+
     // Removing a storage place: only one that holds no copies.
     await raises('a place with one copy cannot be removed', () => ltRemove(ltBag1), /1 copy is stored there\. Move it first\./)
     await q(`update public.copies set storage_location_id = $1, status = 'sold' where id = $2`, [ltBag1, ltKept2])

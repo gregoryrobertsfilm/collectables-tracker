@@ -104,6 +104,18 @@ export function purchaseByCopy(db: Db): Map<string, Purchase> {
   return out
 }
 
+/** "Bought 20 Nov 2026 at Target", with whichever of the date and the place is known: the words of a link to a copy's purchase. */
+export function boughtLine(purchase: Pick<Purchase, 'bought_on' | 'source'>): string {
+  const place = purchase.source?.trim()
+  let day: string | null = null
+  if (purchase.bought_on) {
+    const [year, month, date] = purchase.bought_on.split('-').map(Number)
+    day = new Date(year, month - 1, date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+  }
+  if (!day && !place) return 'From a purchase'
+  return `Bought${day ? ` ${day}` : ''}${place ? ` at ${place}` : ''}`
+}
+
 /** Newest first by date, then by when it was entered; undated purchases go last. */
 function newestFirst(aDate: string | null, bDate: string | null, aMade: string, bMade: string): number {
   if (aDate !== bDate) {

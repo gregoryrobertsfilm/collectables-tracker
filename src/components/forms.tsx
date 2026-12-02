@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { useData } from '../data/store'
 import { filterFor, toQuery } from '../lib/catalogue/filter'
+import { choiceOptions, choicePicked, choiceShown, typingHint } from '../lib/figures/pop-choices'
 import { type Tri } from '../lib/form-values'
 import { IconClose } from './icons'
 import { buttonClass, inputClass } from './ui'
@@ -166,6 +167,88 @@ export function StoragePicker({ value, onChange, label = 'Storage location' }: {
             onChange={(e) => onChange({ id: null, newName: e.target.value })}
           />
           <span className="mt-1.5 block text-sm text-ink-3">It is added to your list when you save.</span>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+/**
+ * A real dropdown for a text value that is nearly always one of a few: first "Not set"
+ * (saved as blank), then the choices, last "Something else…", which opens a box underneath
+ * to type a value that is not in the list. The form's value stays plain text, so what is
+ * saved is exactly what was picked or typed.
+ *
+ * Whether the "type your own" box is open is remembered here, not worked out from the
+ * text, so the box does not vanish when what he types happens to match a choice. What the
+ * dropdown shows and what a pick does are in lib/figures/pop-choices.ts, with tests.
+ */
+export function ChoiceBox({
+  label,
+  value,
+  onChange,
+  choices,
+  placeholder,
+}: {
+  label: string
+  value: string
+  onChange: (value: string) => void
+  /** The choices between "Not set" and "Something else…". The value held now is added when it is none of them. */
+  choices: readonly string[]
+  /** Shown in the empty "type your own" box. */
+  placeholder?: string
+}) {
+  const [typing, setTyping] = useState(false)
+  return (
+    <ChoiceBoxView
+      label={label}
+      value={value}
+      choices={choices}
+      placeholder={placeholder}
+      typing={typing}
+      onPick={(key) => {
+        const next = choicePicked(key)
+        setTyping(next.typing)
+        onChange(next.value)
+      }}
+      onType={onChange}
+    />
+  )
+}
+
+/** ChoiceBox as drawn, for a given "typing his own" state. */
+export function ChoiceBoxView({
+  label,
+  value,
+  choices,
+  placeholder,
+  typing,
+  onPick,
+  onType,
+}: {
+  label: string
+  value: string
+  choices: readonly string[]
+  placeholder?: string
+  typing: boolean
+  onPick: (key: string) => void
+  onType: (value: string) => void
+}) {
+  return (
+    <div>
+      <SelectBox label={label} value={choiceShown(value, choices, typing)} onChange={onPick} options={choiceOptions(choices, value, typing)} />
+      {typing ? (
+        <div className="mt-2">
+          <input
+            className={inputClass}
+            value={value}
+            placeholder={placeholder}
+            aria-label={`${label}: type your own`}
+            maxLength={80}
+            autoComplete="off"
+            onChange={(e) => onType(e.target.value)}
+          />
+          <span className="mt-1.5 block text-sm text-ink-3">{typingHint(value)}</span>
         </div>
       ) : null}
     </div>

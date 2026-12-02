@@ -2,6 +2,7 @@ import type { Catalogue, CopyView, Entry, ListingView } from '../catalogue/build
 import { entryLabel } from '../catalogue/build'
 import { reserveFigure } from '../inventory/stats'
 import { listingName } from '../listings/check'
+import { SEALED_BOX, type StoredCopy } from './summary'
 
 /**
  * Working out a sale before it is saved (brief, section 7): which copies could have
@@ -36,6 +37,20 @@ export function saleChoices(catalogue: Catalogue, figureIds: string[], listing: 
     const preselected = own.length > 0 ? own[0].copy.id : copies.length === 1 && !copies[0].copy.flaw ? copies[0].copy.id : null
     return [{ entry, copies, preselected }]
   })
+}
+
+/**
+ * The copies he ticked, each with what it is called and where it is stored, as the Mark
+ * sold screen shows them at the tap. Home's "Sold" note is worded from this when the new
+ * sale cannot be read back straight away. A copy that is no longer offered is left out,
+ * as it is from the sale itself.
+ */
+export function pulledCopies(choices: SaleChoice[], copyIds: string[]): Array<StoredCopy & { label: string }> {
+  return choices.flatMap((choice) =>
+    choice.copies
+      .filter((view) => copyIds.includes(view.copy.id))
+      .map((view) => ({ label: choice.entry.kind === 'sealed' ? SEALED_BOX : entryLabel(choice.entry), copy: view.copy, storage: view.storage })),
+  )
 }
 
 /** Another live listing that will need attention once this sale is saved. */

@@ -1,13 +1,14 @@
 import { useMemo } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { Chip } from '../components/catalogue-ui'
-import { IconSold, IconTruck } from '../components/icons'
+import { IconCheck, IconSold, IconTruck } from '../components/icons'
 import { FigurePhoto, PhotoTile } from '../components/Photo'
+import { SoldPlace } from '../components/SoldPlace'
 import { Card, EmptyState, LinkButton, Notice, PageHeader, Segmented } from '../components/ui'
 import { useData } from '../data/store'
 import type { SaleStatus } from '../data/types'
 import { formatCents, sumCents } from '../lib/money'
-import { monthName, saleRows, type SaleRow } from '../lib/sales/summary'
+import { copiesMissingCost, monthName, saleRows, salesAddress, salesMissingCost, salesView, saleWasIn, type SaleRow } from '../lib/sales/summary'
 
 // oxlint-disable-next-line react/only-export-components -- shared wording for a sale's status
 export const SALE_STATUS_LABEL: Record<SaleStatus, string> = { to_ship: 'To ship', shipped: 'Shipped', complete: 'Complete', refunded: 'Refunded' }
@@ -22,11 +23,14 @@ const STICKY_HEADING = 'sticky top-[var(--header-h,calc(3.5rem_+_env(safe-area-i
 export function Sales() {
   const { db, catalogue } = useData()
   const [params] = useSearchParams()
-  const onlyToShip = params.get('show') === 'to-ship'
+  // All of them, those waiting to ship, or those still missing what he paid (/sales?show=no-cost).
+  const view = salesView(params.get('show'))
   const rows = useMemo(() => saleRows(db, catalogue), [db, catalogue])
   const toShip = rows.filter((row) => row.sale.status === 'to_ship')
+  const noCost = useMemo(() => salesMissingCost(rows), [rows])
+  const copiesNoCost = copiesMissingCost(rows)
   const toReview = rows.filter((row) => row.sale.needs_review).length
-  const shown = onlyToShip ? toShip : rows
+  const shown = view === 'to-ship' ? toShip : view === 'no-cost' ? noCost : rows
 
   // Group by month, keeping the newest-first order; sales with no date go in their own group at the end.
   const groups: Array<{ key: string; title: string; rows: SaleRow[] }> = []
@@ -63,16 +67,28 @@ export function Sales() {
 
       <Segmented
         label="Which sales"
-        value={onlyToShip ? 'to-ship' : 'all'}
+        value={view}
         options={[
-          { value: 'all', label: `All (${rows.length})`, to: '/sales' },
-          { value: 'to-ship', label: `To ship (${toShip.length})`, to: '/sales?show=to-ship' },
+          { value: 'all', label: `All (${rows.length})`, to: salesAddress('all') },
+          { value: 'to-ship', label: `To ship (${toShip.length})`, to: salesAddress('to-ship') },
+          { value: 'no-cost', label: `No cost (${noCost.length})`, to: salesAddress('no-cost') },
         ]}
       />
 
+      {view === 'no-cost' && noCost.length > 0 ? (
+        <p className="text-sm text-ink-2">
+          {copiesNoCost} {copiesNoCost === 1 ? 'copy you sold has' : 'copies you sold have'} no cost entered. Open a sale, type what you paid, and its profit is worked out for you. Costs
+          are optional.
+        </p>
+      ) : null}
+
       {shown.length === 0 ? (
-        onlyToShip ? (
+        view === 'to-ship' ? (
           <EmptyState icon={<IconTruck />} title="Nothing is waiting to ship." />
+        ) : view === 'no-cost' && rows.length > 0 ? (
+          <EmptyState icon={<IconCheck />} title="Nothing is missing a cost.">
+            Every copy you sold has what you paid entered, so each sale shows its profit.
+          </EmptyState>
         ) : (
           <EmptyState icon={<IconSold />} title="No sales yet." />
         )
@@ -90,7 +106,7 @@ export function Sales() {
                   <ul className="divide-y divide-line">
                     {group.rows.map((row) => (
                       <li key={row.sale.id}>
-                        <SaleLine row={row} back={onlyToShip ? '/sales?show=to-ship' : '/sales'} />
+                        <SaleLine row={row} back={salesAddress(view)} />
                       </li>
                     ))}
                   </ul>
@@ -140,6 +156,8 @@ export function SaleLine({ row, back }: { row: SaleRow; back: string }) {
           {row.sale.needs_review ? <Chip tone="warn">To check</Chip> : null}
           {refunded ? null : <span className="text-sm text-ink-2">{profitText(row)}</span>}
         </div>
+        {/* Where it was stored: still shown after the sale, so he can find it to pack. */}
+        <SoldPlace text={saleWasIn(row)} className="mt-1" />
       </div>
     </Link>
   )

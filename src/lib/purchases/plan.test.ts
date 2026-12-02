@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { EMPTY_DB, type Copy, type Db, type Figure, type Purchase, type Release } from '../../data/types'
 import { buildCatalogue } from '../catalogue/build'
 import { sumCents } from '../money'
-import { byMonth, checkShares, copyChoices, expenseRows, knownExpenseNames, knownSources, monthSpend, purchaseByCopy, purchaseRows, shareOut, type Share } from './plan'
+import { boughtLine, byMonth, checkShares, copyChoices, expenseRows, knownExpenseNames, knownSources, monthSpend, purchaseByCopy, purchaseRows, shareOut, type Share } from './plan'
 
 const release = (id: string, name: string): Release => ({
   id, brand_id: 'b1', code: id, name, license: null, edition_size: null, exclusive: null, barcode: null, box_number: null, url: null, notes: null, standalone: false,
@@ -163,5 +163,14 @@ describe('suggestions', () => {
   })
   it('suggests expense descriptions already typed', () => {
     expect(knownExpenseNames(db)).toEqual(['Bubble wrap', 'Pop protectors'])
+  })
+})
+
+describe('the words of the link to a copy’s purchase', () => {
+  it('says the day and the place, or whichever is known', () => {
+    expect(boughtLine({ bought_on: '2026-11-20', source: 'Target' })).toBe('Bought 20 Nov 2026 at Target')
+    expect(boughtLine({ bought_on: '2026-11-20', source: null })).toBe('Bought 20 Nov 2026')
+    expect(boughtLine({ bought_on: null, source: ' Target ' })).toBe('Bought at Target')
+    expect(boughtLine({ bought_on: null, source: '  ' })).toBe('From a purchase')
   })
 })

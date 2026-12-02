@@ -4,6 +4,7 @@ import {
   MOST_NEW_COPIES,
   OVER_MESSAGE,
   addCopies,
+  afterNewPurchase,
   asSaved,
   buildChange,
   buildNew,
@@ -491,5 +492,36 @@ describe('changing a purchase', () => {
   it('refuses copies that add up to more than a lowered total, and a slipped year', () => {
     expect(buildChange(snapshot, typed('5'), start)).toEqual({ ok: false, message: OVER_MESSAGE })
     expect(buildChange(snapshot, typed('7', { boughtOn: '0026-11-20' }), start)).toEqual({ ok: false, message: 'Check the year of the date.' })
+  })
+})
+
+describe('where a new purchase goes once it is saved', () => {
+  it('is the purchases log, as before, when nothing asked otherwise', () => {
+    const log = { to: '/purchases', state: null }
+    expect(afterNewPurchase(null, '/purchases')).toEqual(log)
+    expect(afterNewPurchase({ back: '/figure/f-1' }, '/purchases')).toEqual(log)
+    // A way back with its own state changes nothing: only `after` asks to be come back to.
+    expect(afterNewPurchase({ back: '/figure/f-1', backState: { back: '/listings', backState: { at: 'l-1' } } }, '/purchases')).toEqual(log)
+  })
+
+  it('is the screen that asked to be come back to: the sale it was opened from', () => {
+    expect(afterNewPurchase({ back: '/sale/s-1', after: '/sale/s-1?back=%2Fsales%3Fshow%3Dno-cost' }, '/purchases')).toEqual({ to: '/sale/s-1?back=%2Fsales%3Fshow%3Dno-cost', state: null })
+  })
+
+  it('hands that screen its own state again when it is where Back would go, as Back does', () => {
+    // The sale was opened from a figure's page that was opened from the Listings list: it still knows that afterwards.
+    const saleOpenedWith = { back: '/figure/f-1', backState: { back: '/listings?show=ended', backState: { at: 'l-1' } } }
+    const sale = '/sale/s-1?back=%2Ffigure%2Ff-1'
+    expect(afterNewPurchase({ back: sale, backState: saleOpenedWith, after: sale }, '/purchases')).toEqual({ to: sale, state: saleOpenedWith })
+    // Somewhere other than where Back goes was never promised that state.
+    expect(afterNewPurchase({ back: '/sales', backState: saleOpenedWith, after: sale }, '/purchases')).toEqual({ to: sale, state: null })
+  })
+
+  it('follows nothing that is not a place inside the app', () => {
+    const log = { to: '/purchases', state: null }
+    expect(afterNewPurchase({ after: 'https://example.com' }, '/purchases')).toEqual(log)
+    expect(afterNewPurchase({ after: '//example.com' }, '/purchases')).toEqual(log)
+    expect(afterNewPurchase({ after: 7 }, '/purchases')).toEqual(log)
+    expect(afterNewPurchase('after', '/purchases')).toEqual(log)
   })
 })

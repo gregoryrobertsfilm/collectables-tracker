@@ -222,11 +222,15 @@ const boxesText = (count: number) => `${count} sealed blind ${count === 1 ? 'box
 /** Said on every ticked figure row: what the file's values replace on the linked record, and what is kept. A link cannot be undone after the sync. */
 const FILE_REPLACES = 'The file’s name, box details, owner and storage place replace what you typed. Your costs and pictures are kept, and so are your notes where the file has none.'
 
-/** One detail typed by hand that linking this row would lose, in plain words. */
+/**
+ * One detail of a hand-made figure that linking this row would lose, in plain words. It never
+ * says he typed it: a value can be one the Add form filled in by itself (a new Funko Pop's
+ * product type starts on "Standard Pop") or one picked from a list.
+ */
 function clearedText(detail: ClearedDetail): string {
   return detail.file === null
     ? `The file has no ${detail.field} for it, so “${detail.typed}” will be cleared. Put it in the file first, or untick this row.`
-    : `What you typed for ${detail.field}, “${detail.typed}”, becomes the file’s “${detail.file}”.`
+    : `For ${detail.field}, “${detail.typed}” becomes the file’s “${detail.file}”.`
 }
 
 /** What is said about the sealed blind boxes of a ticked row's release. */

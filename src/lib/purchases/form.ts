@@ -428,3 +428,21 @@ export function buildChange(snapshot: Snapshot, typed: Typed, copies: FormCopy[]
   if (read.value.new_copies.length > 0) patch.new_copies = read.value.new_copies
   return { ok: true, value: patch }
 }
+
+/**
+ * Where the form goes once a NEW purchase is saved: the purchases log (`log`), unless the
+ * screen that opened the form asked to be come back to. A sale's "Have the receipt? Log
+ * the purchase instead" does (`state.after`), so he lands on the sale again with its profit
+ * worked out. `state` is whatever the address carries: only a place inside the app (a path
+ * that starts with one slash) is followed.
+ *
+ * When that place is the very one Back would go to (`state.back`), it is handed its own
+ * state again (`state.backState`), exactly as Back would hand it: the sale then still
+ * knows where IT was opened from. Anywhere else gets no state.
+ */
+export function afterNewPurchase(state: unknown, log: string): { to: string; state: unknown } {
+  const handed = typeof state === 'object' && state !== null ? (state as { after?: unknown; back?: unknown; backState?: unknown }) : {}
+  const after = handed.after
+  if (typeof after !== 'string' || !after.startsWith('/') || after.startsWith('//')) return { to: log, state: null }
+  return { to: after, state: handed.back === after ? (handed.backState ?? null) : null }
+}

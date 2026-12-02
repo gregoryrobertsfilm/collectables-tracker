@@ -1082,6 +1082,28 @@ describe('what he typed on a hand-made Pop that the file would take away', () =>
     ])
   })
 
+  it('a product type left on the Add form’s own "Standard Pop" is no loss when the file has none', () => {
+    // The form starts a new Funko Pop on "Standard Pop" by itself; he worded nothing. No "will be cleared" warning for it.
+    const none = file({ pops: [filePop('FK-400', 'Stitch', '1045', {})] })
+    const usual = app({ pops: [handPop(1, 'Stitch', '1045', { product_type: 'Standard Pop' })] })
+    const quiet = only(suggestLinks(none, usual))
+    expect('cleared' in quiet).toBe(false)
+    // Capitals and spaces at the ends aside, like every other comparison here.
+    expect('cleared' in only(suggestLinks(none, app({ pops: [handPop(1, 'Stitch', '1045', { product_type: ' standard pop ' })] })))).toBe(false)
+    // Any other type against a file with none is still a loss, and still listed.
+    expect(only(suggestLinks(none, app({ pops: [handPop(1, 'Stitch', '1045', { product_type: 'Keychain' })] }))).cleared).toEqual([{ field: 'product type', typed: 'Keychain', file: null }])
+    // And the rest of the row is still judged: a special feature beside the usual type is listed alone.
+    expect(only(suggestLinks(none, app({ pops: [handPop(1, 'Stitch', '1045', { product_type: 'Standard Pop', special_feature: 'Flocked' })] }))).cleared).toEqual([
+      { field: 'special feature', typed: 'Flocked', file: null },
+    ])
+  })
+
+  it('a product type left on "Standard Pop" is still listed when the file has ANOTHER type: the row says what changes', () => {
+    const oversized = file({ pops: [filePop('FK-400', 'Bugs Bunny', '2072', { product_type: 'Oversized' })] })
+    const usual = app({ pops: [handPop(1, 'Bugs Bunny', '2072', { product_type: 'Standard Pop' })] })
+    expect(only(suggestLinks(oversized, usual)).cleared).toEqual([{ field: 'product type', typed: 'Standard Pop', file: 'Oversized' }])
+  })
+
   it('is left out when nothing typed is lost: the file says the same, or he typed nothing there', () => {
     const data = file({ pops: [filePop('FK-400', 'Stitch', '1045', { pop_line: 'Pop! Disney', special_feature: 'Flocked' })] })
     const same = app({ pops: [handPop(1, 'Stitch', '1045', { special_feature: 'flocked' })] })

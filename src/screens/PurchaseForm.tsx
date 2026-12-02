@@ -5,6 +5,7 @@ import { Labeled, StoragePicker, TextBox, type StorageChoice } from '../componen
 import { IconChevronLeft, IconClose } from '../components/icons'
 import { FigurePhoto, PhotoTile } from '../components/Photo'
 import { Button, Card, Notice, PageHeader, Segmented, StickyBar, inputClass } from '../components/ui'
+import { wayBack } from '../components/way-back'
 import { DataError } from '../data/inventory'
 import { useData, type NewPurchase, type PurchasePatch } from '../data/store'
 import { BUCKETS, BUCKET_SHORT, type Bucket, type Copy, type Release } from '../data/types'
@@ -15,6 +16,7 @@ import { moneyText, todayIso } from '../lib/form-values'
 import { formatCents, formatCentsOrUnknown } from '../lib/money'
 import {
   addCopies,
+  afterNewPurchase,
   asSaved,
   buildChange,
   buildNew,
@@ -129,7 +131,8 @@ function Form({ id }: { id: string | null }) {
   const navigate = useNavigate()
   const location = useLocation()
   const [params] = useSearchParams()
-  const back = (location.state as { back?: string } | null)?.back ?? PURCHASES
+  // Where Back (and a finished Save) goes, and the state that screen is handed again: a figure's page or a sale gets its own way back.
+  const { to: back, state: backState } = wayBack(location.state, PURCHASES)
   const current = id === null ? null : (db.purchases.find((purchase) => purchase.id === id) ?? null)
   // The purchase as this screen first showed it, with its copies and their costs. Only what
   // differs from this is saved, and a refresh in the background never replaces what is typed.
@@ -321,7 +324,8 @@ function Form({ id }: { id: string | null }) {
       if (what.kind === 'change') await actions.updatePurchase(what.id, what.patch)
       else await actions.createPurchase(what.input)
       // Stays busy: the screen is about to change.
-      if (mounted.current) navigate(original ? back : PURCHASES, { replace: true })
+      const next = original ? { to: back, state: backState } : afterNewPurchase(location.state, PURCHASES)
+      if (mounted.current) navigate(next.to, { replace: true, state: next.state })
     } catch (problem) {
       working.current = false
       if (!mounted.current) return
@@ -367,7 +371,7 @@ function Form({ id }: { id: string | null }) {
     }
     // Nothing was changed: there is nothing to save.
     if (original && Object.keys(trial.value).length === 0) {
-      navigate(back, { replace: true })
+      navigate(back, { replace: true, state: backState })
       return
     }
     working.current = true
@@ -446,7 +450,7 @@ function Form({ id }: { id: string | null }) {
   return (
     <div className="space-y-4">
       <div>
-        <Link to={back} className="-ml-1 inline-flex min-h-11 items-center gap-0.5 text-sm font-semibold text-accent">
+        <Link to={back} state={backState} className="-ml-1 inline-flex min-h-11 items-center gap-0.5 text-sm font-semibold text-accent">
           <IconChevronLeft size={18} />
           Back
         </Link>

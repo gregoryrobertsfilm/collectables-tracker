@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { allocate, bpToPercentText, estimateFee, formatCents, formatCentsOrUnknown, percentOf, percentToBp, profit, saleNet, saleProfit, splitEvenly, sumCents, timesCents, toCents, type FeePreset } from './money'
+import { allocate, bpToPercentText, estimateFee, formatCents, formatCentsOrUnknown, percentOf, percentToBp, profit, saleNet, saleProfit, splitEvenly, sumCents, timesCents, toCents, wholePercent, type FeePreset } from './money'
 
 describe('toCents: reading dollar amounts exactly', () => {
   it('reads ordinary amounts', () => {
@@ -389,5 +389,40 @@ describe('allocate: sharing an amount in proportion', () => {
     expect(() => allocate(1000, [1, 0.5])).toThrow()
     expect(() => allocate(1000, [1, Number.NaN])).toThrow()
     expect(() => allocate(10.5, [1, 1])).toThrow()
+  })
+})
+
+describe('wholePercent: profit as a share of the sale price', () => {
+  it('gives the nearest whole percent', () => {
+    expect(wholePercent(840, 2000)).toBe(42)
+    expect(wholePercent(2000, 2000)).toBe(100)
+    expect(wholePercent(0, 2000)).toBe(0)
+    // 1/3 and 2/3.
+    expect(wholePercent(1000, 3000)).toBe(33)
+    expect(wholePercent(2000, 3000)).toBe(67)
+    // More than the sale price (shipping the buyer paid can make the net bigger than the price).
+    expect(wholePercent(2500, 2000)).toBe(125)
+  })
+
+  it('rounds a half away from zero, both ways', () => {
+    expect(wholePercent(125, 1000)).toBe(13)
+    expect(wholePercent(-125, 1000)).toBe(-13)
+    expect(wholePercent(124, 1000)).toBe(12)
+  })
+
+  it('shows a loss as a negative percentage, and never as minus zero', () => {
+    expect(wholePercent(-500, 2000)).toBe(-25)
+    expect(Object.is(wholePercent(-1, 2000), 0)).toBe(true)
+  })
+
+  it('is null when there is no sale price to measure against', () => {
+    expect(wholePercent(500, 0)).toBeNull()
+    expect(wholePercent(500, -100)).toBeNull()
+  })
+
+  it('stays exact for very large amounts and refuses fractions of a cent', () => {
+    expect(wholePercent(9007199254740991, 9007199254740991)).toBe(100)
+    expect(() => wholePercent(10.5, 100)).toThrow()
+    expect(() => wholePercent(10, 99.5)).toThrow()
   })
 })

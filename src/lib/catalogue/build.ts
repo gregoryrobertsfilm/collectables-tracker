@@ -50,6 +50,11 @@ export type SaleView = {
   platform: string
   /** How many copies of THIS entry's figure the sale covered. */
   units: number
+  /**
+   * Those copies, each with the name of the place it is kept in (null = none recorded). A
+   * sold copy keeps its storage place, so for a sale that stands this is where it was.
+   */
+  copies: Array<{ copy: Copy; storage: string | null }>
   /** Net for the whole sale (it may cover other figures too). */
   net: Cents
 }
@@ -175,13 +180,13 @@ export function buildCatalogue(db: Db): Catalogue {
   // Sales, by the figure of each copy they covered.
   const copyById = new Map(db.copies.map((c) => [c.id, c]))
   const saleById = new Map(db.sales.map((s) => [s.id, s]))
-  const salesByFigure = new Map<string, Map<string, number>>()
+  const salesByFigure = new Map<string, Map<string, Copy[]>>()
   for (const row of db.saleCopies) {
-    const figureId = copyById.get(row.copy_id)?.figure_id
-    if (!figureId) continue
-    const perSale = salesByFigure.get(figureId) ?? new Map<string, number>()
-    perSale.set(row.sale_id, (perSale.get(row.sale_id) ?? 0) + 1)
-    salesByFigure.set(figureId, perSale)
+    const copy = copyById.get(row.copy_id)
+    if (!copy?.figure_id) continue
+    const perSale = salesByFigure.get(copy.figure_id) ?? new Map<string, Copy[]>()
+    perSale.set(row.sale_id, [...(perSale.get(row.sale_id) ?? []), copy])
+    salesByFigure.set(copy.figure_id, perSale)
   }
 
   // His own photos, in order (main first), by figure and by the copy each is said to show.
@@ -248,14 +253,15 @@ export function buildCatalogue(db: Db): Catalogue {
       owned.filter((c) => c.bucket === 'for_sale'),
       live.map((view) => ({ quantity: view.listing.quantity, copyIds: view.copyIds })),
     )
-    const sales: SaleView[] = [...(salesByFigure.get(figure.id) ?? new Map<string, number>())]
-      .map(([saleId, units]) => {
+    const sales: SaleView[] = [...(salesByFigure.get(figure.id) ?? new Map<string, Copy[]>())]
+      .map(([saleId, sold]) => {
         const sale = saleById.get(saleId)
         if (!sale) return null
         return {
           sale,
           platform: platformName.get(sale.platform_id) ?? 'Unknown',
-          units,
+          units: sold.length,
+          copies: sold.map((copy) => ({ copy, storage: copy.storage_location_id === null ? null : (storageName.get(copy.storage_location_id) ?? null) })),
           net: saleNet({
             salePrice: sale.sale_price_cents,
             shippingCharged: sale.shipping_charged_cents,

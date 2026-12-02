@@ -713,12 +713,18 @@ function salesSummaryFile(look: Lookup): ExportFile {
   )
 }
 
+/**
+ * sale-copies.csv: the per-copy sales rows, plus where each sold copy was stored and the
+ * two ids. "Was stored in" is the copy's storage place (a sold copy keeps it); empty when
+ * none is recorded. It sits after "Status" and before the ids, so the columns the year's
+ * sales file shares keep their places. The year's sales file does not have it.
+ */
 function saleCopiesFile(look: Lookup, lines: SaleLine[]): ExportFile {
   const rows = saleCopyRows(look, lines, look.db.sales)
   return csvFile(
     'sale-copies.csv',
-    [...SALE_COPY_HEADERS, 'Sale id', 'Copy id'],
-    rows.map((row) => [...row.cells, row.sale.id, row.copy?.id ?? '']),
+    [...SALE_COPY_HEADERS, 'Was stored in', 'Sale id', 'Copy id'],
+    rows.map((row) => [...row.cells, look.storage(row.copy?.storage_location_id), row.sale.id, row.copy?.id ?? '']),
   )
 }
 
@@ -1190,7 +1196,7 @@ const ABOUT: Record<string, [string, string]> = {
   'copies.csv': ['Every single copy, sold ones included: owner, where it is stored, condition, cost.', 'Also the purchase it came with, whether a live listing covers it, and the sale it went in. Which site a listing is on is in listings.csv; a copy names its site only when that exact copy was attached to the listing. A signed copy says who signed it, who authenticated it and how many were signed; those three cells are empty for a copy that is not signed.'],
   'listings.csv': ['Every listing on every site: drafts, live, ended and sold.', 'What it offers, quantity, price, floor price, item number, link, dates and notes.'],
   'sales.csv': ['Every sale, one row per sale: the amounts, the net, the buyer and the order number.', 'A refunded sale is listed and marked; it counts for nothing in any total.'],
-  'sale-copies.csv': ['Every sale again, one row per sold copy, with that copy\'s share of the price and of the net.', 'Add up the shares, not the "(whole sale)" columns. Profit only where a cost was entered.'],
+  'sale-copies.csv': ['Every sale again, one row per sold copy, with that copy\'s share of the price and of the net.', 'Add up the shares, not the "(whole sale)" columns. Profit only where a cost was entered. "Was stored in" is the place the copy was kept in when it sold (for a refunded sale whose copy is back in stock, where it is now); empty when no place was recorded.'],
   'purchases.csv': ['Every purchase (one receipt): date, where, total paid and how much of it is on copies.', 'What a copy cost is in copies.csv; this file is the receipts.'],
   'purchase-copies.csv': ['Which copies each purchase covered, one row per copy, with the cost put on it.', 'A copy is on one purchase at most.'],
   'supplies.csv': ['Every supply expense: protectors, boxes, bubble wrap, tape.', 'Date, description, amount and note.'],

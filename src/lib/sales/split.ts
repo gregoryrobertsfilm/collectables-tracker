@@ -116,7 +116,7 @@ export function typedFromStored(price: Cents, copyIds: string[], stored: Map<str
  * share for every copy. Only a split he touched is ever sent, so a device with older data
  * cannot undo a split made on the other one.
  */
-export function splitChange(view: SplitView, stored: Map<string, Cents> | null, touched: boolean): SaleShare[] | null {
+export function splitChange(view: Pick<SplitView, 'custom' | 'shares'>, stored: Map<string, Cents> | null, touched: boolean): SaleShare[] | null {
   if (!touched) return null
   if (!view.custom) return stored ? [] : null
   if (!view.shares) return null
