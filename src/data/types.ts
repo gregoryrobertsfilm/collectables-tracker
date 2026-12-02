@@ -310,6 +310,25 @@ export type MyPhoto = {
   created_at: string
 }
 
+/**
+ * A picture of a receipt: a photo of a till receipt, or a screenshot of an order email. It is
+ * on a purchase (`purchase_id`), or on a supply expense (`expense_id`), or on neither yet
+ * ("Not attached yet"); never on both. Files are in the private bucket at
+ * `<user id>/receipts/<id>.jpg` and `<id>_t.jpg` (the thumbnail).
+ */
+export type Receipt = {
+  id: string
+  purchase_id: string | null
+  expense_id: string | null
+  path: string
+  thumb_path: string
+  width: number | null
+  height: number | null
+  /** The full picture plus its thumbnail, in bytes (for "storage used"). */
+  bytes: number
+  created_at: string
+}
+
 /** Everything the app holds in memory: one array per table. */
 export type Db = {
   brands: Brand[]
@@ -342,6 +361,7 @@ export type Db = {
   huntItems: HuntItem[]
   copySignatures: CopySignature[]
   myPhotos: MyPhoto[]
+  receipts: Receipt[]
 }
 
 export const EMPTY_DB: Db = {
@@ -375,4 +395,5 @@ export const EMPTY_DB: Db = {
   huntItems: [],
   copySignatures: [],
   myPhotos: [],
+  receipts: [],
 }

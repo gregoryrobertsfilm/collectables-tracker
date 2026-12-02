@@ -5,7 +5,7 @@ import { BUCKET_SHORT, type MyPhoto } from '../data/types'
 import { entryLabel, type CopyView, type Entry } from '../lib/catalogue/build'
 import { saveFile, savesByShareSheet } from '../lib/export/save'
 import { zipFiles } from '../lib/export/zip'
-import { chosenPictures, failedUploads, moveChoices, moved, sizeText, uploadProgress, zipFileName, zipNames, type MoveDirection, type UploadItem } from '../lib/photos/mine'
+import { chosenPictures, failedUploads, moveChoices, moved, PHOTO_WORDS, sizeText, uploadProgress, zipFileName, zipNames, type MoveDirection, type PictureWords, type UploadItem } from '../lib/photos/mine'
 import { COULD_NOT_ADD, photoUploads, type UploadPlace } from '../lib/photos/uploads'
 import { usePhotoUrl } from '../lib/photos/urls'
 import { Labeled } from './forms'
@@ -38,6 +38,7 @@ function useUploads(): UploadItem[] {
  * The progress of the photos being added and the list of any that failed. Drawn from the
  * list alone, so it shows the same on a figure's page and on the Photos screen.
  * `where` gives a few words about where a failed photo was headed ("for Draco Malfoy (Chase)").
+ * `words` is what the pictures are called (his photos when left out; the receipt pictures' list passes its own).
  */
 export function UploadList({
   items,
@@ -45,15 +46,17 @@ export function UploadList({
   onRetry,
   onDismiss,
   onClear,
+  words = PHOTO_WORDS,
 }: {
   items: UploadItem[]
   where?: (id: string) => string | null
   onRetry: (ids: string[]) => void
   onDismiss: (ids: string[]) => void
   onClear: () => void
+  words?: PictureWords
 }) {
   if (items.length === 0) return null
-  const progress = uploadProgress(items)
+  const progress = uploadProgress(items, words)
   const failed = failedUploads(items)
   const retryable = failed.filter((item) => item.canRetry)
   const settled = progress.done + progress.failed
@@ -94,7 +97,7 @@ export function UploadList({
                     {item.name}
                     {headed ? <span className="font-normal text-ink-2"> · {headed}</span> : null}
                   </p>
-                  <p className="text-sm text-bad">{item.message ?? COULD_NOT_ADD}</p>
+                  <p className="text-sm text-bad">{item.message ?? (words === PHOTO_WORDS ? COULD_NOT_ADD : `That ${words.one} could not be added. Check your connection, then tap Try again.`)}</p>
                   <div className="mt-1.5 flex flex-wrap gap-2">
                     {item.canRetry ? (
                       <Button variant="secondary" className="min-h-11! px-3.5! text-sm!" disabled={progress.busy} onClick={() => onRetry([item.id])}>
@@ -114,7 +117,7 @@ export function UploadList({
               Try all {retryable.length} again
             </Button>
           ) : null}
-          {retryable.length > 0 ? <p className="mt-2 text-sm text-ink-3">Trying again sends the very same photo, so it can never be added twice.</p> : null}
+          {retryable.length > 0 ? <p className="mt-2 text-sm text-ink-3">Trying again sends the very same {words.one}, so it can never be added twice.</p> : null}
         </div>
       ) : null}
     </div>
@@ -167,6 +170,9 @@ const STOPPED = 'The download was stopped.'
 
 export type ReadyFile = { name: string; content: Uint8Array<ArrayBuffer>; mime: string }
 
+/** Anything kept as a picture file in his private folder that can be downloaded: one of his own photos, or a receipt picture. */
+export type StoredPicture = { id: string; path: string }
+
 /**
  * Fetches the photos one at a time and makes the file to save: one photo as it is (a JPEG
  * under its own name), several as one .zip. `fetched` remembers what has been fetched, so
@@ -176,10 +182,10 @@ export type ReadyFile = { name: string; content: Uint8Array<ArrayBuffer>; mime: 
  * is fetched and no file is made, so an abandoned download does not go on using his data.
  */
 // oxlint-disable-next-line react/only-export-components -- the work behind the download button, kept with it
-export async function gatherPhotos(
-  files: Array<{ photo: MyPhoto; name: string }>,
+export async function gatherPhotos<Picture extends StoredPicture>(
+  files: Array<{ photo: Picture; name: string }>,
   zipName: string,
-  fetchOne: (photo: MyPhoto) => Promise<Uint8Array<ArrayBuffer>>,
+  fetchOne: (photo: Picture) => Promise<Uint8Array<ArrayBuffer>>,
   fetched: Map<string, Uint8Array<ArrayBuffer>>,
   onNumber: (number: number) => void = () => {},
   when: Date = new Date(),
@@ -208,8 +214,23 @@ type DownloadStep = { at: 'idle' } | { at: 'getting'; number: number } | { at: '
  *
  * Give it a `key` made from the photos, so a changed set starts afresh. When that happens,
  * or the button leaves the screen, a download still under way stops fetching.
+ *
+ * `words` is what the pictures are called on the button (his photos when left out; receipt
+ * pictures pass their own).
  */
-export function DownloadPhotos({ files, zipName, idle, disabled = false }: { files: Array<{ photo: MyPhoto; name: string }>; zipName: string; idle: string; disabled?: boolean }) {
+export function DownloadPhotos({
+  files,
+  zipName,
+  idle,
+  disabled = false,
+  words = PHOTO_WORDS,
+}: {
+  files: Array<{ photo: StoredPicture; name: string }>
+  zipName: string
+  idle: string
+  disabled?: boolean
+  words?: PictureWords
+}) {
   const { actions } = useData()
   const [step, setStep] = useState<DownloadStep>({ at: 'idle' })
   const [note, setNote] = useState<{ tone: 'good' | 'info' | 'bad'; text: string } | null>(null)
@@ -233,7 +254,8 @@ export function DownloadPhotos({ files, zipName, idle, disabled = false }: { fil
       const file = await gatherPhotos(
         files,
         zipName,
-        actions.fetchMyPhoto,
+        // A picture that cannot be fetched is called what this button calls it.
+        words === PHOTO_WORDS ? actions.fetchMyPhoto : (picture: StoredPicture) => actions.fetchMyPhoto(picture, words.one),
         fetched,
         (number) => {
           if (alive.current) setStep({ at: 'getting', number })
@@ -246,7 +268,7 @@ export function DownloadPhotos({ files, zipName, idle, disabled = false }: { fil
     } catch (problem) {
       if (!alive.current) return
       setStep({ at: 'idle' })
-      const reason = problem instanceof Error && problem.message.trim() !== '' ? problem.message : 'The photos could not be fetched. Check your connection.'
+      const reason = problem instanceof Error && problem.message.trim() !== '' ? problem.message : `The ${words.many} could not be fetched. Check your connection.`
       setNote({ tone: 'bad', text: `${reason} Nothing was changed. Tap the button to try again.` })
     } finally {
       working.current = false
@@ -283,15 +305,15 @@ export function DownloadPhotos({ files, zipName, idle, disabled = false }: { fil
     <div className="space-y-2">
       {step.at === 'ready' ? (
         <Button className="w-full" onClick={save}>
-          <IconDownload size={20} /> {one ? 'Save the photo' : `Save ${files.length} photos (.zip, ${sizeText(bytes)})`}
+          <IconDownload size={20} /> {one ? `Save the ${words.one}` : `Save ${files.length} ${words.many} (.zip, ${sizeText(bytes)})`}
         </Button>
       ) : (
         <Button variant="secondary" className="w-full" busy={step.at === 'getting'} disabled={disabled || files.length === 0} onClick={get}>
           {step.at === 'getting' ? (
             one ? (
-              'Getting the photo…'
+              `Getting the ${words.one}…`
             ) : (
-              `Getting photo ${step.number} of ${files.length}…`
+              `Getting ${words.one} ${step.number} of ${files.length}…`
             )
           ) : (
             <>

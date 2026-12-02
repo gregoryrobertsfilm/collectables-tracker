@@ -6,6 +6,7 @@ import { targetName, type Target } from '../listing-text/targets'
 import { bpToPercentText, saleProfit, sumCents } from '../money'
 import { byPhotoOrder } from '../photos/mine'
 import { purchaseRows } from '../purchases/plan'
+import { receiptGroups, unattachedReceipts } from '../receipts/receipts'
 import { netOf, tasksToDo } from '../sales/summary'
 import { dollars, toCsv, type Cell } from './csv'
 import { zipFiles } from './zip'
@@ -46,6 +47,7 @@ const SEALED = 'Sealed blind box'
 const NO_COPY = 'No copy recorded'
 /** What the Figure cell says for one of his own photos that is not on a figure yet. */
 const UNSORTED = 'Unsorted'
+const NOT_ATTACHED = 'Not attached yet'
 
 // ---------------------------------------------------------------------------------------
 // Small helpers
@@ -306,6 +308,8 @@ export type ExportCounts = {
   pictures: number
   /** His own photos of his items, sorted onto a figure or not. */
   myPhotos: number
+  /** Pictures of receipts, attached or not. */
+  receipts: number
   /** Everything on the hunt list, found or not. */
   hunt: number
 }
@@ -324,6 +328,7 @@ export function exportCounts(db: Db): ExportCounts {
     supplies: db.expenses.length,
     pictures: db.photos.length,
     myPhotos: db.myPhotos.length,
+    receipts: db.receipts.length,
     hunt: db.huntItems.length,
   }
 }
@@ -365,6 +370,7 @@ export function exportEverything(db: Db, catalogue: Catalogue, today: string): E
     sitesFile(look),
     picturesFile(look),
     myPhotosFile(look),
+    receiptsFile(look),
     savedFiltersFile(look),
     listingTextFile(look),
     listingPricesFile(look),
@@ -986,6 +992,51 @@ function myPhotosFile(look: Lookup): ExportFile {
   )
 }
 
+/**
+ * The pictures of receipts, one row per picture: the ones on a purchase or a supply expense
+ * first, oldest purchase or expense first (purchases with no date after the dated ones), the
+ * pictures of one receipt together in the order they were added; then the ones not attached
+ * to anything yet, oldest first. Each row says where its file is kept in the app's private
+ * storage; the files are not in the export.
+ */
+function receiptsFile(look: Lookup): ExportFile {
+  const { db } = look
+  const purchaseCode = new Map(db.purchases.map((purchase) => [purchase.id, purchase.code]))
+  const rows: Cell[][] = []
+  // Newest first on the screen; oldest first here, like purchases.csv and supplies.csv.
+  const groups = receiptGroups(db).sort((a, b) => byDate(a.date, b.date) || byText(a.title, b.title) || byText(a.key, b.key))
+  for (const group of groups) {
+    group.receipts.forEach((receipt, index) => {
+      rows.push([
+        group.date ?? '',
+        group.kind === 'purchase' ? 'Purchase' : 'Supply expense',
+        group.kind === 'purchase' ? (purchaseCode.get(group.recordId) ?? '') : '',
+        group.title,
+        dollars(group.cents),
+        index + 1,
+        group.receipts.length,
+        receipt.bytes,
+        receipt.width,
+        receipt.height,
+        receipt.path,
+        dayOf(receipt.created_at),
+        receipt.id,
+        receipt.purchase_id ?? '',
+        receipt.expense_id ?? '',
+      ])
+    })
+  }
+  const waiting = unattachedReceipts(db).sort((a, b) => byDate(a.created_at, b.created_at) || byCode(a, b))
+  for (const receipt of waiting) {
+    rows.push(['', NOT_ATTACHED, '', '', null, 1, 1, receipt.bytes, receipt.width, receipt.height, receipt.path, dayOf(receipt.created_at), receipt.id, '', ''])
+  }
+  return csvFile(
+    'receipts.csv',
+    ['Date', 'Belongs to', 'Purchase', 'Where or what', 'Total paid', 'Picture', 'Pictures of this receipt', 'Size (bytes)', 'Width', 'Height', 'File', 'Added on', 'Receipt id', 'Purchase id', 'Expense id'],
+    rows,
+  )
+}
+
 function savedFiltersFile(look: Lookup): ExportFile {
   const rows = [...look.db.savedFilters].sort((a, b) => a.sort_order - b.sort_order || byText(a.name, b.name))
   return csvFile(
@@ -1197,7 +1248,7 @@ const ABOUT: Record<string, [string, string]> = {
   'listings.csv': ['Every listing on every site: drafts, live, ended and sold.', 'What it offers, quantity, price, floor price, item number, link, dates and notes.'],
   'sales.csv': ['Every sale, one row per sale: the amounts, the net, the buyer and the order number.', 'A refunded sale is listed and marked; it counts for nothing in any total.'],
   'sale-copies.csv': ['Every sale again, one row per sold copy, with that copy\'s share of the price and of the net.', 'Add up the shares, not the "(whole sale)" columns. Profit only where a cost was entered. "Was stored in" is the place the copy was kept in when it sold (for a refunded sale whose copy is back in stock, where it is now); empty when no place was recorded.'],
-  'purchases.csv': ['Every purchase (one receipt): date, where, total paid and how much of it is on copies.', 'What a copy cost is in copies.csv; this file is the receipts.'],
+  'purchases.csv': ['Every purchase (one receipt): date, where, total paid and how much of it is on copies.', 'What a copy cost is in copies.csv; this file is one row per purchase. Pictures of the receipts are listed in receipts.csv.'],
   'purchase-copies.csv': ['Which copies each purchase covered, one row per copy, with the cost put on it.', 'A copy is on one purchase at most.'],
   'supplies.csv': ['Every supply expense: protectors, boxes, bubble wrap, tape.', 'Date, description, amount and note.'],
   'tags.csv': ['Your own tags, one row for each figure or copy a tag is on.', 'A tag that is on nothing yet has one row saying so.'],
@@ -1208,6 +1259,10 @@ const ABOUT: Record<string, [string, string]> = {
   'my-photos.csv': [
     'Your own photos of your items, one row per photo: the figure it is on, the copy it shows if you said which, whether it is the main photo, its place in the order, and its size.',
     'The photo files themselves are NOT in this export: to save them, open a figure in the app and choose Download all. "Unsorted" means the photo is not on a figure yet. "File" is where the photo is kept in the app\'s private storage.',
+  ],
+  'receipts.csv': [
+    'Your pictures of receipts, one row per picture: the purchase or supply expense it is on, with its date, where you bought (or what it was for) and the total paid.',
+    'The picture files themselves are NOT in this export: to save them, open Receipts in the app and choose Download receipts. "Not attached yet" means the picture is not on a purchase or an expense yet. "File" is where the picture is kept in the app\'s private storage.',
   ],
   'saved-filters.csv': ['The catalogue filters you saved.', 'The filter is written the way it appears in the address bar.'],
   'listing-text.csv': ['The listing text you saved, one row per figure or set: eBay title and description, Vinted title and description.', 'Also the package it ships in: the preset\'s weight (in ounces) and size (in inches), or the ones typed by hand. An empty text means "not written": the app uses the brand\'s template.'],
@@ -1271,6 +1326,10 @@ function readMe(db: Db, files: ExportFile[], today: string): ExportFile {
     '- Your own photo files (my-photos.csv only lists them). To save a figure\'s photos, open the',
     '  figure in the app and choose Download all. Photos you chose from your phone\'s library still',
     '  have their originals there; a photo taken inside the app is normally only in the app.',
+    '- Your receipt picture files (receipts.csv only lists them). To save them, open Receipts in',
+    '  the app and choose Download receipts. A picture you chose from your phone\'s library, or a',
+    '  screenshot, is still on your phone; one taken inside the app is normally only in the app.',
+    '- The app\'s nightly backup holds your records, never the picture, photo or receipt files.',
     '- Your sign-in details.',
     '',
   )

@@ -17,7 +17,7 @@ export const STORAGE_LIMIT_BYTES = 1_000_000_000
 export const STORAGE_WARN_SHARE = 0.8
 
 /** What the "storage used" number does and does not count, for the line under it. */
-export const STORAGE_NOTE = 'This adds up the sizes recorded for your own photos. Reference pictures are small and not counted.'
+export const STORAGE_NOTE = 'This adds up the sizes recorded for your own photos and your receipt pictures. Reference pictures are small and not counted.'
 
 // ---- Where the files live ----
 
@@ -105,13 +105,17 @@ export function moveChoices(photos: MyPhoto[], id: string): { earlier: boolean; 
 // ---- Storage used ----
 
 export type StorageUsed = {
-  /** The recorded sizes of his own photos added up (each is the full picture plus its thumbnail). */
+  /** Everything counted, in bytes: his own photos plus his receipt pictures (each is the full picture plus its thumbnail). */
   bytes: number
   /** How many photos of his own there are, sorted or not. */
   count: number
+  /** The receipt pictures' part of `bytes`. */
+  receiptBytes: number
+  /** How many receipt pictures there are, attached or not. */
+  receiptCount: number
   /** The share of the free storage in use, from 0 to 1 (1 when over). */
   share: number
-  /** "Your photos use about 120 MB of the 1 GB that is free." */
+  /** "Your photos use about 120 MB of the 1 GB that is free." With receipt pictures: "Your photos and receipt pictures use …". */
   text: string
   tone: 'plain' | 'warn'
 }
@@ -126,19 +130,31 @@ export function sizeText(bytes: number): string {
   return `about ${gigabytes} GB`
 }
 
-/** How much of the free storage his own photos take, with the sentence and its tone. */
-export function storageUsed(db: Photos): StorageUsed {
-  const bytes = db.myPhotos.reduce((sum, photo) => sum + (photo.bytes > 0 ? photo.bytes : 0), 0)
+/** Everything that takes room in the free file storage and has its size recorded: his own photos and his receipt pictures. */
+type Stored = Photos & { receipts?: Array<{ bytes: number }> }
+
+/**
+ * How much of the free storage his own photos and his receipt pictures take together (they
+ * share the one free gigabyte), with the sentence and its tone. The sentence names receipt
+ * pictures only when there are some.
+ */
+export function storageUsed(db: Stored): StorageUsed {
+  const sum = (rows: Array<{ bytes: number }>) => rows.reduce((total, row) => total + (row.bytes > 0 ? row.bytes : 0), 0)
+  const receipts = db.receipts ?? []
+  const receiptBytes = sum(receipts)
+  const bytes = sum(db.myPhotos) + receiptBytes
   const count = db.myPhotos.length
   const share = Math.min(1, bytes / STORAGE_LIMIT_BYTES)
   const over = bytes > STORAGE_LIMIT_BYTES
   const tone = bytes / STORAGE_LIMIT_BYTES > STORAGE_WARN_SHARE ? 'warn' : 'plain'
+  const who = receipts.length > 0 ? 'Your photos and receipt pictures' : 'Your photos'
+  const more = receipts.length > 0 ? 'New photos and receipt pictures' : 'New photos'
   let text: string
-  if (bytes === 0) text = 'Your photos use none of the 1 GB that is free.'
-  else if (over) text = `Your photos use ${sizeText(bytes)}, more than the 1 GB that is free. New photos may not save until some are removed.`
-  else if (tone === 'warn') text = `Your photos use ${sizeText(bytes)} of the 1 GB that is free. That is nearly full.`
-  else text = `Your photos use ${sizeText(bytes)} of the 1 GB that is free.`
-  return { bytes, count, share, text, tone }
+  if (bytes === 0) text = `${who} use none of the 1 GB that is free.`
+  else if (over) text = `${who} use ${sizeText(bytes)}, more than the 1 GB that is free. ${more} may not save until some are removed.`
+  else if (tone === 'warn') text = `${who} use ${sizeText(bytes)} of the 1 GB that is free. That is nearly full.`
+  else text = `${who} use ${sizeText(bytes)} of the 1 GB that is free.`
+  return { bytes, count, receiptBytes, receiptCount: receipts.length, share, text, tone }
 }
 
 // ---- File names for downloads ----
@@ -325,8 +341,13 @@ export type UploadProgress = {
   text: string
 }
 
-/** Where the batch stands, with the line the screen shows. */
-export function uploadProgress(items: UploadItem[]): UploadProgress {
+/** What the pictures in a list are called in its lines: "photo" / "photos" for his own, "receipt picture" / "receipt pictures" for receipts. */
+export type PictureWords = { one: string; many: string }
+
+export const PHOTO_WORDS: PictureWords = { one: 'photo', many: 'photos' }
+
+/** Where the batch stands, with the line the screen shows. `words` is what the pictures are called (his photos when left out). */
+export function uploadProgress(items: UploadItem[], words: PictureWords = PHOTO_WORDS): UploadProgress {
   const total = items.length
   const done = items.filter((item) => item.state === 'done').length
   const failed = items.filter((item) => item.state === 'failed').length
@@ -339,9 +360,9 @@ export function uploadProgress(items: UploadItem[]): UploadProgress {
     const position = Math.min(total, working > 0 ? total - waiting : total - waiting + 1)
     text = `Adding ${position} of ${total}…`
   } else if (total > 0) {
-    if (failed === 0) text = `${done} ${done === 1 ? 'photo' : 'photos'} added.`
-    else if (done === 0) text = total === 1 ? 'That photo could not be added.' : `None of the ${total} photos could be added.`
-    else text = `${done} of ${total} photos added. ${failed} could not be added.`
+    if (failed === 0) text = `${done} ${done === 1 ? words.one : words.many} added.`
+    else if (done === 0) text = total === 1 ? `That ${words.one} could not be added.` : `None of the ${total} ${words.many} could be added.`
+    else text = `${done} of ${total} ${words.many} added. ${failed} could not be added.`
   }
   return { total, done, failed, left, busy: left > 0, text }
 }

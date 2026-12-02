@@ -1,15 +1,17 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
-import { IconChart, IconChevronRight, IconDownload, IconGear, IconHeart, IconImage, IconReceipt, IconSearch, IconSold, IconSync, IconTag } from '../components/icons'
+import { IconCamera, IconChart, IconChevronRight, IconDownload, IconGear, IconHeart, IconImage, IconReceipt, IconSearch, IconSold, IconSync, IconTag } from '../components/icons'
 import { Card, PageHeader } from '../components/ui'
 import { useData } from '../data/store'
 import { todayIso } from '../lib/form-values'
 import { wantedCount } from '../lib/hunt/hunt'
 import { formatCents } from '../lib/money'
 import { unsortedPhotos } from '../lib/photos/mine'
+import { useReceiptUploads } from '../lib/photos/uploads'
+import { receiptSummary, uploadsLine } from '../lib/receipts/receipts'
 import { monthFigures, monthName } from '../lib/sales/summary'
 
-type Row = { to: string; title: string; detail: string; icon: ReactNode }
+type Row = { to: string; title: string; detail: string; icon: ReactNode; /** The detail is something that needs him (shown in the warning colour). */ warn?: boolean }
 
 /**
  * Everything that does not have its own tab on the phone. Drawn even when the data could
@@ -39,6 +41,11 @@ export function More() {
       : photoCount > 0
         ? `${photoCount} ${photoCount === 1 ? 'photo' : 'photos'} · none unsorted`
         : 'Your own photos of your items, for listings'
+  // Pictures of receipts: how many, and how many still wait to be put on a purchase or an expense.
+  // While receipt pictures are being added, or after one could not be added, the row says that instead: the
+  // screen he added it on may be long gone, and until it is added its only copy may be in this open app.
+  const adding = uploadsLine(useReceiptUploads())
+  const receipts = adding?.text ?? (ready ? receiptSummary(db) : null) ?? 'Pictures of your receipts, for purchases and supplies'
   const groups: Array<{ label: string; rows: Row[] }> = [
     {
       label: 'Selling',
@@ -52,6 +59,7 @@ export function More() {
       rows: [
         { to: '/money', title: 'Money', detail: money, icon: <IconChart size={22} /> },
         { to: '/purchases', title: 'Purchases and supplies', detail: spending, icon: <IconReceipt size={22} /> },
+        { to: '/receipts', title: 'Receipts', detail: receipts, icon: <IconCamera size={22} />, warn: adding?.failed },
       ],
     },
     {
@@ -90,7 +98,7 @@ export function More() {
                     <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-surface-2 text-ink-2">{row.icon}</span>
                     <span className="min-w-0 flex-1">
                       <span className="block text-headline">{row.title}</span>
-                      <span className="block text-sm text-ink-2">{row.detail}</span>
+                      <span className={`block text-sm ${row.warn ? 'font-medium text-warn' : 'text-ink-2'}`}>{row.detail}</span>
                     </span>
                     <IconChevronRight size={20} className="text-ink-3" />
                   </Link>

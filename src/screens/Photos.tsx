@@ -385,8 +385,12 @@ export function Photos({ start }: { start?: PhotosStart }) {
   )
 }
 
-/** How much of the free file storage his own photos take: the sentence, a bar, and what the number counts. */
-export function StorageCard({ db }: { db: Pick<Db, 'myPhotos'> }) {
+/**
+ * How much of the free file storage his own photos and his receipt pictures take together:
+ * the sentence, a bar, and what the number counts. `note` is one more line under the
+ * sentence (the Receipts screen says how much of it the receipt pictures are).
+ */
+export function StorageCard({ db, note = null }: { db: Pick<Db, 'myPhotos'> & Partial<Pick<Db, 'receipts'>>; note?: string | null }) {
   const used = storageUsed(db)
   const warn = used.tone === 'warn'
   const percent = Math.round(used.share * 100)
@@ -394,6 +398,7 @@ export function StorageCard({ db }: { db: Pick<Db, 'myPhotos'> }) {
     <Card className="space-y-2.5">
       <h2 className="text-headline">Storage used</h2>
       <p className={warn ? 'font-medium text-warn' : 'text-ink-2'}>{used.text}</p>
+      {note ? <p className="text-ink-2">{note}</p> : null}
       <div className="h-2.5 overflow-hidden rounded-full bg-track" role="img" aria-label={`${percent} percent of the free storage is used`}>
         {/* A sliver even when it rounds to nothing, so "some" never looks like "none". */}
         <div className={`h-full rounded-full ${warn ? 'bg-warn' : 'bg-accent'}`} style={{ width: `${used.bytes > 0 ? Math.max(2, percent) : 0}%` }} />

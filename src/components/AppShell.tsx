@@ -19,7 +19,7 @@ const NAV: NavItem[] = [
   { to: '/catalogue', label: 'Catalogue', icon: IconList, end: false, match: ['/catalogue', '/figure'] },
   { to: '/listings', label: 'Listings', icon: IconTag, end: false, match: ['/listing', '/not-listed'] },
   { to: '/quick', label: 'Quick', icon: IconPlusCircle, end: false, match: ['/quick', '/add', '/sell', '/scan'] },
-  { to: '/more', label: 'More', icon: IconMore, end: false, match: ['/more', '/collections', '/settings', '/import', '/check', '/sale', '/purchase', '/expense', '/money', '/export', '/hunt', '/photos'] },
+  { to: '/more', label: 'More', icon: IconMore, end: false, match: ['/more', '/collections', '/settings', '/import', '/check', '/sale', '/purchase', '/expense', '/money', '/export', '/hunt', '/photos', '/receipts'] },
 ]
 
 export function AppShell() {

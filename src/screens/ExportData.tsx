@@ -24,6 +24,7 @@ function countsSentence(counts: ExportCounts): string {
     counts.sales > 0 ? plural(counts.sales, 'sale', 'sales') : null,
     counts.purchases > 0 ? plural(counts.purchases, 'purchase', 'purchases') : null,
     counts.supplies > 0 ? plural(counts.supplies, 'supply expense', 'supply expenses') : null,
+    counts.receipts > 0 ? plural(counts.receipts, 'receipt picture', 'receipt pictures') : null,
     counts.hunt > 0 ? plural(counts.hunt, 'figure on your hunt list', 'figures on your hunt list') : null,
   ].filter((part): part is string => part !== null)
   if (parts.length === 0) return 'There is nothing in the app yet, so the files would hold headings only.'
@@ -127,7 +128,12 @@ export function ExportData() {
             <Notice tone={result.tone}>{result.text}</Notice>
           </div>
         ) : null}
-        {counts.myPhotos > 0 ? (
+        {counts.receipts > 0 ? (
+          <p className="mt-3 text-sm text-ink-3">
+            Picture, photo and receipt files are not included; the export lists them. To save your receipt pictures, use “Download receipts” on the Receipts screen
+            {counts.myPhotos > 0 ? '; to save your own photos of a figure, use “Download all” on its page' : ''}.
+          </p>
+        ) : counts.myPhotos > 0 ? (
           <p className="mt-3 text-sm text-ink-3">Picture and photo files are not included; the export lists them. To save your own photos of a figure, use “Download all” on its page.</p>
         ) : counts.pictures > 0 ? (
           <p className="mt-3 text-sm text-ink-3">Pictures are not included; the export lists which figures have one.</p>

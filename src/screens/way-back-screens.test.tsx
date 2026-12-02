@@ -30,6 +30,7 @@ vi.mock('../data/store', () => ({
 vi.mock('../components/Photo', () => ({ FigurePhoto: () => null, PhotoTile: () => null, PhotoStack: () => null }))
 vi.mock('../components/PhotosCard', () => ({ PhotosCard: () => null }))
 vi.mock('../components/MyPhotosCard', () => ({ MyPhotosCard: () => null }))
+vi.mock('../components/ReceiptsCard', () => ({ ReceiptsCard: () => null }))
 vi.mock('../components/ListingTextCard', () => ({ ListingTextCard: () => null, ListingTextSummary: () => null, listingTextPath: () => '/text' }))
 // A link is drawn with the state it carries, which plain HTML would not show.
 vi.mock('react-router', async (original) => {

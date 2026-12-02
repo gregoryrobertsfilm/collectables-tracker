@@ -261,6 +261,15 @@ const db: Db = {
     // The Pop's one photo, of its one copy.
     { id: 'mp-5', figure_id: 'FK-001', copy_id: 'FKC-001', path: 'u-1/mine/mp-5.jpg', thumb_path: 'u-1/mine/mp-5_t.jpg', width: 1600, height: 1600, bytes: 512000, is_main: true, sort_order: 1, created_at: '2026-11-29T12:00:00Z' },
   ],
+  receipts: [
+    // Not on anything yet, and added first: it still comes last. Its pixel size was never recorded: empty cells, not 0.
+    { id: 'rc-4', purchase_id: null, expense_id: null, path: 'u-1/receipts/rc-4.jpg', thumb_path: 'u-1/receipts/rc-4_t.jpg', width: null, height: null, bytes: 198000, created_at: '2026-10-29T12:00:00Z' },
+    // The purchase's long receipt in two shots: the second shot is listed here first, and comes out second.
+    { id: 'rc-2', purchase_id: 'pu-1', expense_id: null, path: 'u-1/receipts/rc-2.jpg', thumb_path: 'u-1/receipts/rc-2_t.jpg', width: 800, height: 2400, bytes: 612345, created_at: '2026-11-01T13:00:00Z' },
+    { id: 'rc-1', purchase_id: 'pu-1', expense_id: null, path: 'u-1/receipts/rc-1.jpg', thumb_path: 'u-1/receipts/rc-1_t.jpg', width: 800, height: 2400, bytes: 598000, created_at: '2026-11-01T12:30:00Z' },
+    // A screenshot of the order email for the supplies.
+    { id: 'rc-3', purchase_id: null, expense_id: 'ex-1', path: 'u-1/receipts/rc-3.jpg', thumb_path: 'u-1/receipts/rc-3_t.jpg', width: 1170, height: 2400, bytes: 402000, created_at: '2026-11-10T12:05:00Z' },
+  ],
 }
 const catalogue = buildCatalogue(db)
 
@@ -313,6 +322,7 @@ describe('the full export', () => {
       'selling-sites.csv',
       'pictures.csv',
       'my-photos.csv',
+      'receipts.csv',
       'saved-filters.csv',
       'listing-text.csv',
       'listing-prices.csv',
@@ -345,6 +355,7 @@ describe('the full export', () => {
       'selling-sites.csv': 2,
       'pictures.csv': 1,
       'my-photos.csv': 5,
+      'receipts.csv': 4,
       'saved-filters.csv': 1,
       'listing-text.csv': 3,
       'listing-prices.csv': 3,
@@ -372,6 +383,11 @@ describe('the full export', () => {
     // It does not promise an original on the phone for a photo that was taken inside the app.
     expect(notHere.replace(/\r\n\s*/g, ' ')).toContain("Photos you chose from your phone's library still have their originals there; a photo taken inside the app is normally only in the app.")
     expect(text).not.toContain('The photos on your phone are the originals')
+    // The receipt picture files are not in the export either, it says how to get them, and it promises no original on the phone.
+    expect(notHere).toContain('- Your receipt picture files (receipts.csv only lists them).')
+    expect(notHere.replace(/\r\n\s*/g, ' ')).toContain("To save them, open Receipts in the app and choose Download receipts. A picture you chose from your phone's library, or a screenshot, is still on your phone; one taken inside the app is normally only in the app.")
+    // The nightly backup holds records, never files: still true, and now said once for every kind of file.
+    expect(notHere).toContain("- The app's nightly backup holds your records, never the picture, photo or receipt files.")
     for (const file of files.slice(1)) {
       const at = text.indexOf(`\r\n${file.name} `)
       expect(at, file.name).toBeGreaterThan(-1)
@@ -608,6 +624,60 @@ describe('the full export', () => {
     // Where a picture is stored is not part of the export.
     expect(named(files, 'pictures.csv').text).not.toContain('a.jpg')
     expect(read('saved-filters.csv').rows[0]).toMatchObject({ Name: 'Chases for sale', Filter: 'f=variant:Chase&f=owner:for_sale' })
+  })
+
+  it('lists his receipt pictures: each purchase’s or expense’s together, oldest record first, the ones not attached yet last', () => {
+    const receipts = read('receipts.csv')
+    expect(receipts.headers).toEqual(['Date', 'Belongs to', 'Purchase', 'Where or what', 'Total paid', 'Picture', 'Pictures of this receipt', 'Size (bytes)', 'Width', 'Height', 'File', 'Added on', 'Receipt id', 'Purchase id', 'Expense id'])
+    expect(receipts.rows.map((row) => [row.Date, row['Belongs to'], row.Purchase, row['Where or what'], row['Total paid'], row.Picture, row['Pictures of this receipt'], row['Receipt id']])).toEqual([
+      ['2026-11-01', 'Purchase', 'AP-001', 'Target', '20.00', '1', '2', 'rc-1'],
+      ['2026-11-01', 'Purchase', 'AP-001', 'Target', '20.00', '2', '2', 'rc-2'],
+      ['2026-11-10', 'Supply expense', '', 'Bubble wrap, large', '7.99', '1', '1', 'rc-3'],
+      ['', 'Not attached yet', '', '', '', '1', '1', 'rc-4'],
+    ])
+    expect(rowWhere(receipts, 'Receipt id', 'rc-2')).toEqual({
+      Date: '2026-11-01',
+      'Belongs to': 'Purchase',
+      Purchase: 'AP-001',
+      'Where or what': 'Target',
+      'Total paid': '20.00',
+      Picture: '2',
+      'Pictures of this receipt': '2',
+      'Size (bytes)': '612345',
+      Width: '800',
+      Height: '2400',
+      File: 'u-1/receipts/rc-2.jpg',
+      'Added on': '2026-11-01',
+      'Receipt id': 'rc-2',
+      'Purchase id': 'pu-1',
+      'Expense id': '',
+    })
+    // On an expense: its own id, and no purchase. Not attached: neither, and no amount (an empty cell, never 0.00).
+    expect(rowWhere(receipts, 'Receipt id', 'rc-3')).toMatchObject({ 'Purchase id': '', 'Expense id': 'ex-1', File: 'u-1/receipts/rc-3.jpg' })
+    expect(rowWhere(receipts, 'Receipt id', 'rc-4')).toMatchObject({ 'Total paid': '', Width: '', Height: '', 'Size (bytes)': '198000', 'Added on': '2026-10-29', 'Purchase id': '', 'Expense id': '' })
+    // The thumbnails are not listed: one row, one file, per picture.
+    expect(named(files, 'receipts.csv').text).not.toContain('_t.jpg')
+    // The READ-ME says what the file is, and that the picture files are not in the export.
+    const readMe = named(files, 'READ-ME.txt').text
+    expect(readMe).toContain('receipts.csv')
+    expect(readMe).toContain('Your pictures of receipts, one row per picture')
+    expect(readMe).toContain('The picture files themselves are NOT in this export: to save them, open Receipts in the app and choose Download receipts.')
+  })
+
+  it('a receipt on a purchase with no date comes after the dated ones, and a place that looks like a formula is made safe', () => {
+    const odd: Db = {
+      ...db,
+      purchases: [...db.purchases, { id: 'pu-2', code: null, bought_on: null, source: '=SUM(A1)', total_cents: 500, note: null, created_at: '2026-11-02T12:00:00Z' }],
+      receipts: [{ ...db.receipts[1], id: 'rc-9', purchase_id: 'pu-2' }, ...db.receipts],
+    }
+    const made = table(named(exportEverything(odd, buildCatalogue(odd), '2026-11-30'), 'receipts.csv'))
+    expect(made.rows.map((row) => [row.Date, row['Belongs to'], row.Purchase, row['Where or what'], row['Receipt id']])).toEqual([
+      ['2026-11-01', 'Purchase', 'AP-001', 'Target', 'rc-1'],
+      ['2026-11-01', 'Purchase', 'AP-001', 'Target', 'rc-2'],
+      ['2026-11-10', 'Supply expense', '', 'Bubble wrap, large', 'rc-3'],
+      ['', 'Purchase', '', "'=SUM(A1)", 'rc-9'],
+      ['', 'Not attached yet', '', '', 'rc-4'],
+    ])
   })
 
   it('lists his own photos: each figure’s together in the order shown, the unsorted ones last', () => {
@@ -860,7 +930,7 @@ describe('the full export', () => {
 
   it('still makes every file, headings only, when the app is empty', () => {
     const empty = exportEverything(EMPTY_DB, buildCatalogue(EMPTY_DB), '2026-11-30')
-    expect(empty).toHaveLength(23)
+    expect(empty).toHaveLength(24)
     for (const file of empty.slice(1)) {
       expect(file.rows).toBe(0)
       expect(parseCsv(file.text)).toHaveLength(1)
@@ -881,7 +951,7 @@ describe('the full export', () => {
   })
 
   it('counts what there is to export', () => {
-    expect(exportCounts(db)).toEqual({ releases: 3, figures: 3, copiesOwned: 4, copiesSold: 3, listings: 2, sales: 4, purchases: 1, supplies: 1, pictures: 1, myPhotos: 5, hunt: 3 })
+    expect(exportCounts(db)).toEqual({ releases: 3, figures: 3, copiesOwned: 4, copiesSold: 3, listings: 2, sales: 4, purchases: 1, supplies: 1, pictures: 1, myPhotos: 5, receipts: 4, hunt: 3 })
   })
 })
 

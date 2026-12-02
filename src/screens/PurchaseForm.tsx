@@ -4,6 +4,8 @@ import { Chip, VariantChip } from '../components/catalogue-ui'
 import { Labeled, StoragePicker, TextBox, type StorageChoice } from '../components/forms'
 import { IconChevronLeft, IconClose } from '../components/icons'
 import { FigurePhoto, PhotoTile } from '../components/Photo'
+import { RECEIPTS_OF_GONE_RECORD, receiptsKeptNote } from '../components/photo-words'
+import { ReceiptsCard } from '../components/ReceiptsCard'
 import { Button, Card, Notice, PageHeader, Segmented, StickyBar, inputClass } from '../components/ui'
 import { wayBack } from '../components/way-back'
 import { DataError } from '../data/inventory'
@@ -14,6 +16,7 @@ import { resolveStorage } from '../lib/catalogue/copies'
 import { applyFilter, emptyFilter } from '../lib/catalogue/filter'
 import { moneyText, todayIso } from '../lib/form-values'
 import { formatCents, formatCentsOrUnknown } from '../lib/money'
+import { receiptUploads } from '../lib/photos/uploads'
 import {
   addCopies,
   afterNewPurchase,
@@ -47,6 +50,8 @@ import {
   type Typed,
 } from '../lib/purchases/form'
 import { copyChoices, knownSources, type CopyChoice } from '../lib/purchases/plan'
+import { holdsRecord, onPurchase, receiptIdsFromAddress, receiptsOn } from '../lib/receipts/receipts'
+import { receiptsAfterSave, receiptsStillComing } from './receipt-save'
 
 const PURCHASES = '/purchases'
 /** The most new copies one tap of "Add to purchase" can add. */
@@ -118,7 +123,8 @@ type Sent = { kind: 'new'; input: NewPurchase } | { kind: 'change'; id: string; 
 
 /**
  * One purchase: a receipt that covers one or many copies. Log a new one, or correct one.
- * Routes: /purchase/new (optionally ?copies=<copy id>,<copy id>) and /purchase/<id>.
+ * Routes: /purchase/new (optionally ?copies=<copy id>,<copy id>, and ?receipts=<receipt id>,<receipt id>
+ * for "Log a purchase with these" on the Receipts screen) and /purchase/<id>.
  */
 export function PurchaseForm() {
   const { id } = useParams()
@@ -127,7 +133,7 @@ export function PurchaseForm() {
 }
 
 function Form({ id }: { id: string | null }) {
-  const { db, catalogue, actions, reload } = useData()
+  const { db, catalogue, actions } = useData()
   const navigate = useNavigate()
   const location = useLocation()
   const [params] = useSearchParams()
@@ -152,6 +158,19 @@ function Form({ id }: { id: string | null }) {
           db,
         ),
   )
+  /**
+   * A NEW purchase only: the receipt pictures chosen on this form (or handed to it by "Log a
+   * purchase with these"). Each is kept the moment it is added, on nothing; once the purchase
+   * is saved they are put on it. A saved purchase's pictures are simply the ones on it.
+   */
+  const [receiptIds, setReceiptIds] = useState<string[]>(() => (id === null ? receiptIdsFromAddress(params.get('receipts')) : []))
+  // The same list, for a Save that is already on its way: a picture can be chosen while it is (the Receipt card
+  // is not switched off by a Save), and the Save must put that one on the purchase too.
+  const receiptIdsNow = useRef(receiptIds)
+  function changeReceiptIds(change: (list: string[]) => string[]) {
+    receiptIdsNow.current = change(receiptIdsNow.current)
+    setReceiptIds(receiptIdsNow.current)
+  }
   /** The figures whose copies are opened up for adjusting. */
   const [openKeys, setOpenKeys] = useState<string[]>([])
   const [search, setSearch] = useState('')
@@ -229,7 +248,7 @@ function Form({ id }: { id: string | null }) {
     return (
       <Card>
         <h1 className="text-title">This purchase is no longer here</h1>
-        <p className="mt-1 text-ink-2">It may have been removed on your other device. Its copies are still in the app.</p>
+        <p className="mt-1 text-ink-2">It may have been removed on your other device. Its copies are still in the app. {RECEIPTS_OF_GONE_RECORD}</p>
         <Link to={PURCHASES} replace className="mt-2 inline-flex min-h-11 items-center font-semibold text-accent">
           Back to purchases
         </Link>
@@ -318,13 +337,27 @@ function Form({ id }: { id: string | null }) {
     setCopies((list) => putBack(original, list, copy))
   }
 
+  /**
+   * The purchase is saved; its receipt pictures come second (see receiptsAfterSave). A new
+   * purchase's pictures are put on it: the ones chosen on this form as they are NOW, so one
+   * chosen while the Save was on its way is included. Sent twice (a second try of the save)
+   * that changes nothing more. Gives what to hand to the Receipts screen when that could not
+   * be done, or when a picture of this purchase is still being added or could not be added
+   * (nothing is lost, and that screen shows where each one is); null when there is nothing to say.
+   */
+  function receiptsNext(isNew: boolean): Promise<string | null> {
+    return receiptsAfterSave({ record: 'purchase', home: onPurchase(id ?? newId), isNew, chosen: () => receiptIdsNow.current, attach: actions.attachReceipts, uploads: receiptUploads })
+  }
+
   /** Sends a save, the first time or again. The same thing sent twice is saved once. */
   async function send(what: Sent, again: boolean) {
     try {
       if (what.kind === 'change') await actions.updatePurchase(what.id, what.patch)
       else await actions.createPurchase(what.input)
+      // The purchase is saved. Its receipt pictures come second: if one cannot be put on it, or is not added yet, nothing is lost and the Receipts screen shows where each one is.
+      const receiptsSaid = await receiptsNext(what.kind === 'new')
       // Stays busy: the screen is about to change.
-      const next = original ? { to: back, state: backState } : afterNewPurchase(location.state, PURCHASES)
+      const next = receiptsSaid !== null ? { to: '/receipts', state: { said: receiptsSaid } } : original ? { to: back, state: backState } : afterNewPurchase(location.state, PURCHASES)
       if (mounted.current) navigate(next.to, { replace: true, state: next.state })
     } catch (problem) {
       working.current = false
@@ -347,9 +380,18 @@ function Form({ id }: { id: string | null }) {
   async function leave() {
     if (leaving) return
     setLeaving(true)
-    // Never throws. If it cannot read either, the "may be out of date" notice stays up with "Refresh now".
-    await reload()
-    if (mounted.current) navigate(PURCHASES, { replace: true })
+    // If it cannot be read, the "may be out of date" notice (up since the save got no answer) stays, with "Refresh now".
+    const fresh = await actions.readAgain().catch(() => null)
+    const home = onPurchase(newId)
+    let receiptsSaid: string | null = null
+    if (id === null && fresh !== null && holdsRecord(fresh, home)) {
+      // The new purchase did get saved: its receipt pictures are put on it, and one that is not added yet is not left without a word.
+      receiptsSaid = await receiptsNext(true)
+    } else if (id === null && receiptIdsNow.current.length > 0) {
+      // Not known to be saved. If it was, its pictures are put on it; if it was not, nothing is changed and they wait in Receipts under "Not attached yet".
+      await actions.attachReceipts(receiptIdsNow.current, home, { ifThere: true }).catch(() => {})
+    }
+    if (mounted.current) navigate(receiptsSaid !== null ? '/receipts' : PURCHASES, { replace: true, state: receiptsSaid !== null ? { said: receiptsSaid } : null })
   }
 
   async function save() {
@@ -370,8 +412,11 @@ function Form({ id }: { id: string | null }) {
       return
     }
     // Nothing was changed: there is nothing to save.
-    if (original && Object.keys(trial.value).length === 0) {
-      navigate(back, { replace: true, state: backState })
+    if (original && id !== null && Object.keys(trial.value).length === 0) {
+      // A receipt picture of this purchase that is still being added (or could not be) is shown on the Receipts screen, not left behind.
+      const receiptsSaid = receiptsStillComing('purchase', onPurchase(id), [], receiptUploads)
+      if (receiptsSaid !== null) navigate('/receipts', { replace: true, state: { said: receiptsSaid } })
+      else navigate(back, { replace: true, state: backState })
       return
     }
     working.current = true
@@ -435,6 +480,8 @@ function Form({ id }: { id: string | null }) {
     }
   }
 
+  // "Remove this purchase?" says what happens to its receipt pictures (they are kept), when it has any.
+  const keptReceipts = id === null ? null : receiptsKeptNote(receiptsOn(db, onPurchase(id)).length)
   const headline = original ? [original.fields.bought_on ? longDate(original.fields.bought_on) : 'Date not recorded', original.fields.source].filter(Boolean).join(' · ') : undefined
   const locked = unsure || busy !== null
 
@@ -488,7 +535,19 @@ function Form({ id }: { id: string | null }) {
           <TextBox label="Total paid" value={total} onChange={setTotal} inputMode="decimal" placeholder="0.00" hint="Everything you paid, tax and shipping included." />
           <TextBox label="Note" value={note} onChange={setNote} placeholder="Optional" />
         </Card>
+      </fieldset>
 
+      {/* Outside the part that is switched off while a Save is on its way: a receipt picture has its own saves. */}
+      <ReceiptsCard
+        kind="purchase"
+        recordId={id ?? newId}
+        saved={id !== null}
+        pending={receiptIds}
+        onChosen={(ids) => changeReceiptIds((list) => [...list, ...ids.filter((item) => !list.includes(item))])}
+        onLeaveOut={(receiptId) => changeReceiptIds((list) => list.filter((item) => item !== receiptId))}
+      />
+
+      <fieldset disabled={locked} className={`min-w-0 space-y-4 transition-opacity ${unsure ? 'opacity-60 [&_button]:opacity-100!' : ''}`}>
         <Card className="space-y-3">
           <h2 className="eyebrow">What it covered</h2>
           {copies.length === 0 ? (
@@ -692,8 +751,8 @@ function Form({ id }: { id: string | null }) {
             <Card className="space-y-2">
               <p className="text-headline">Remove this purchase?</p>
               <p className="text-sm text-ink-2">
-                {original.copies.length > 0 ? 'The copies stay in the app. Their costs go back to unknown.' : 'It has no copies on it, so nothing else changes.'} This can’t be undone; if it was a mistake, log
-                it again.
+                {original.copies.length > 0 ? 'The copies stay in the app. Their costs go back to unknown.' : 'It has no copies on it, so nothing else changes.'}{' '}
+                {keptReceipts !== null ? `${keptReceipts} ` : ''}This can’t be undone; if it was a mistake, log it again.
               </p>
               {removeError ? <Notice tone="bad">{removeError}</Notice> : null}
               <div className="flex flex-wrap gap-2">

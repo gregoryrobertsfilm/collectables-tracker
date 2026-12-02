@@ -222,7 +222,23 @@ describe('storageUsed: how much room his photos take', () => {
     expect(used.text).toBe('Your photos use about 4 MB of the 1 GB that is free.')
   })
   it('says none when there are no photos', () => {
-    expect(storageUsed({ myPhotos: [] })).toEqual({ bytes: 0, count: 0, share: 0, text: 'Your photos use none of the 1 GB that is free.', tone: 'plain' })
+    expect(storageUsed({ myPhotos: [] })).toEqual({ bytes: 0, count: 0, receiptBytes: 0, receiptCount: 0, share: 0, text: 'Your photos use none of the 1 GB that is free.', tone: 'plain' })
+  })
+  it('counts his receipt pictures too: they share the one free gigabyte, and the sentence then names them', () => {
+    const receipts = [{ bytes: 30_000_000 }, { bytes: 10_000_000 }]
+    const used = storageUsed({ ...many(300, 400_000), receipts })
+    expect(used).toMatchObject({ bytes: 160_000_000, count: 300, receiptBytes: 40_000_000, receiptCount: 2, tone: 'plain' })
+    expect(used.share).toBeCloseTo(0.16, 10)
+    expect(used.text).toBe('Your photos and receipt pictures use about 160 MB of the 1 GB that is free.')
+    // Receipt pictures alone can fill it, and tip it into the warning.
+    expect(storageUsed({ myPhotos: [], receipts: [{ bytes: 900_000_000 }] })).toMatchObject({ bytes: 900_000_000, count: 0, receiptCount: 1, tone: 'warn', text: 'Your photos and receipt pictures use about 900 MB of the 1 GB that is free. That is nearly full.' })
+    expect(storageUsed({ ...many(2000, 400_000), receipts: [{ bytes: 300_000_000 }] }).text).toBe(
+      'Your photos and receipt pictures use about 1.1 GB, more than the 1 GB that is free. New photos and receipt pictures may not save until some are removed.',
+    )
+    // No receipt pictures (or none handed over): the sentence is about his photos, as it always was.
+    expect(storageUsed({ ...many(300, 400_000), receipts: [] }).text).toBe('Your photos use about 120 MB of the 1 GB that is free.')
+    // A receipt whose size makes no sense does not spoil the total, and one with a size of nothing still counts as a picture.
+    expect(storageUsed({ myPhotos: [], receipts: [{ bytes: Number.NaN }, { bytes: 0 }] })).toMatchObject({ bytes: 0, receiptBytes: 0, receiptCount: 2, text: 'Your photos and receipt pictures use none of the 1 GB that is free.' })
   })
   it('does not pretend a few small photos take a whole megabyte', () => {
     expect(storageUsed(many(2, 300_000)).text).toBe('Your photos use less than 1 MB of the 1 GB that is free.')
@@ -566,6 +582,34 @@ describe('uploadQueue: the pictures being added', () => {
       expect(uploadProgress(items).text).toBe('Adding 12 of 12…')
       items = uploadQueue(items, { type: 'done', id: 'p12' })
       expect(uploadProgress(items)).toEqual({ total: 12, done: 12, failed: 0, left: 0, busy: false, text: '12 photos added.' })
+    })
+
+    it('calls the pictures what it is told to: receipt pictures have their own words, and the counting is the same', () => {
+      const words = { one: 'receipt picture', many: 'receipt pictures' }
+      const one = run([{ type: 'add', items: chosen('a') }, { type: 'start', id: 'id-a' }])
+      expect(uploadProgress(one, words).text).toBe('Adding 1 of 1…')
+      expect(uploadProgress(run([{ type: 'add', items: chosen('a') }, { type: 'start', id: 'id-a' }, { type: 'done', id: 'id-a' }]), words).text).toBe('1 receipt picture added.')
+      const failedOne = run([{ type: 'add', items: chosen('a') }, { type: 'start', id: 'id-a' }, { type: 'failed', id: 'id-a', message: 'No signal.' }])
+      expect(uploadProgress(failedOne, words).text).toBe('That receipt picture could not be added.')
+      expect(uploadProgress(failedOne).text).toBe('That photo could not be added.')
+      const mixed = run([
+        { type: 'add', items: chosen('a', 'b', 'c') },
+        { type: 'start', id: 'id-a' },
+        { type: 'done', id: 'id-a' },
+        { type: 'start', id: 'id-b' },
+        { type: 'failed', id: 'id-b', message: 'No signal.' },
+        { type: 'start', id: 'id-c' },
+        { type: 'done', id: 'id-c' },
+      ])
+      expect(uploadProgress(mixed, words)).toEqual({ total: 3, done: 2, failed: 1, left: 0, busy: false, text: '2 of 3 receipt pictures added. 1 could not be added.' })
+      const none = run([
+        { type: 'add', items: chosen('a', 'b') },
+        { type: 'start', id: 'id-a' },
+        { type: 'failed', id: 'id-a', message: 'No signal.' },
+        { type: 'start', id: 'id-b' },
+        { type: 'failed', id: 'id-b', message: 'No signal.' },
+      ])
+      expect(uploadProgress(none, words).text).toBe('None of the 2 receipt pictures could be added.')
     })
 
     it('says one photo as one', () => {

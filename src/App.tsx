@@ -31,6 +31,7 @@ import { Photos } from './screens/Photos'
 import { PurchaseForm } from './screens/PurchaseForm'
 import { Purchases } from './screens/Purchases'
 import { Quick } from './screens/Quick'
+import { Receipts } from './screens/Receipts'
 import { SaleForm } from './screens/SaleForm'
 import { Sales } from './screens/Sales'
 import { Scan } from './screens/Scan'
@@ -98,6 +99,7 @@ function AuthGate() {
               <Route path="purchase/:id" element={<Loaded><PurchaseForm /></Loaded>} />
               <Route path="expense/new" element={<Loaded><ExpenseForm /></Loaded>} />
               <Route path="expense/:id" element={<Loaded><ExpenseForm /></Loaded>} />
+              <Route path="receipts" element={<Loaded><Receipts /></Loaded>} />
               <Route path="hunt" element={<Loaded><Hunt /></Loaded>} />
               <Route path="hunt/new" element={<Loaded><HuntForm /></Loaded>} />
               <Route path="hunt/:id" element={<Loaded><HuntForm /></Loaded>} />

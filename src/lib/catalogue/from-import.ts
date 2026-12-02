@@ -137,5 +137,6 @@ export function dbFromImport(data: ImportData): Db {
     copySignatures: [],
     // His own photos are added in the app, never from a data file.
     myPhotos: [],
+    receipts: [],
   }
 }

@@ -4,7 +4,8 @@ import type { Links } from '../lib/import/links'
 import type { Snapshot } from '../lib/inventory/stats'
 import { plainDate } from '../lib/ledger/ledger'
 import { myPhotoPaths } from '../lib/photos/mine'
-import { DEFAULT_SETTINGS, type AppSettings, type CopySignature, type Db, type Figure, type ListingText, type MyPhoto, type PackagePreset, type Release } from './types'
+import { homeOf, isAttached, NOT_ATTACHED, receiptPaths, sameHome, shouldPutOn, type ReceiptHome } from '../lib/receipts/receipts'
+import { DEFAULT_SETTINGS, type AppSettings, type CopySignature, type Db, type Figure, type ListingText, type MyPhoto, type PackagePreset, type Receipt, type Release } from './types'
 // Types only: nothing of the store is loaded here.
 import type { FigurePatch, HuntFields, ListingTextPatch, ListingTextTarget, NewRelease, SignatureFields, StandaloneFigureFields } from './store'
 
@@ -45,6 +46,8 @@ export const HUNT_COLUMNS = 'id, name, brand_id, figure_id, target_price_cents, 
 export const COPY_SIGNATURE_COLUMNS = 'copy_id, signed_by, authenticated_by, signed_count'
 // His own photos of his items (migration 0014).
 export const MY_PHOTO_COLUMNS = 'id, figure_id, copy_id, path, thumb_path, width, height, bytes, is_main, sort_order, created_at'
+// Pictures of receipts (migration 0015).
+export const RECEIPT_COLUMNS = 'id, purchase_id, expense_id, path, thumb_path, width, height, bytes, created_at'
 
 /** A weight or a size as a number. The database may hand a decimal over as text ("9.50"); null stays null (not set). */
 function numberOrNull(value: unknown): number | null {
@@ -72,6 +75,11 @@ export function packagePresetFromRow(row: PackagePreset): PackagePreset {
 /** One of his own photos as read from the database, with its pixel size, its size in bytes and its place in the order as numbers. */
 export function myPhotoFromRow(row: MyPhoto): MyPhoto {
   return { ...row, width: numberOrNull(row.width), height: numberOrNull(row.height), bytes: numberOrNull(row.bytes) ?? 0, sort_order: numberOrNull(row.sort_order) ?? 0 }
+}
+
+/** A receipt picture as read from the database, with its pixel size and its size in bytes as numbers. */
+export function receiptFromRow(row: Receipt): Receipt {
+  return { ...row, width: numberOrNull(row.width), height: numberOrNull(row.height), bytes: numberOrNull(row.bytes) ?? 0 }
 }
 
 /**
@@ -601,6 +609,7 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     huntItems,
     copySignatures,
     myPhotos,
+    receipts,
   ] = await Promise.all([
     fetchAll<Db['brands'][number]>(client, 'brands', named, ['sort_order', 'id']),
     fetchAll<Db['storageLocations'][number]>(client, 'storage_locations', named, ['sort_order', 'id']),
@@ -663,6 +672,8 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     fetchAll<Db['copySignatures'][number]>(client, 'copy_signatures', COPY_SIGNATURE_COLUMNS, ['copy_id'], { optional: true }),
     // And again: his own photos (migration 0014).
     fetchAll<Db['myPhotos'][number]>(client, 'my_photos', MY_PHOTO_COLUMNS, ['id'], { optional: true }),
+    // And once more: pictures of receipts (migration 0015). Before it is applied the app opens with none.
+    fetchAll<Db['receipts'][number]>(client, 'receipts', RECEIPT_COLUMNS, ['id'], { optional: true }),
   ])
   return {
     brands,
@@ -695,6 +706,7 @@ export async function loadAll(client: SupabaseClient): Promise<Db> {
     huntItems: unlinkMissingFigures(huntItems, figures),
     copySignatures,
     myPhotos: settleMyPhotos(myPhotos.map(myPhotoFromRow), figures, copies),
+    receipts: settleReceipts(receipts.map(receiptFromRow), purchases, expenses),
   }
 }
 
@@ -954,8 +966,11 @@ const fileTooLarge = (problem: FileProblem): boolean => problem.status === 413 |
 export const MY_PHOTO_NOT_STORED = 'The photo could not be stored. Check your connection and try again.'
 export const MY_PHOTO_TOO_LARGE = 'That photo is too large to store, even after shrinking it. Try another picture.'
 export const MY_PHOTO_PLACE_GONE = 'The figure or the copy this photo was for is no longer in the app, so the photo was not added. The app has refreshed; please look again.'
-export const MY_PHOTO_NOT_FETCHED = 'That photo could not be fetched. Check your connection and try again.'
-export const MY_PHOTO_FILE_MISSING = 'The file for that photo is no longer in storage, so it cannot be downloaded.'
+/** What is said when a picture's file cannot be fetched, or is gone. `what` is what the picture is called ("photo", "receipt picture"). */
+export const pictureNotFetched = (what: string): string => `That ${what} could not be fetched. Check your connection and try again.`
+export const pictureFileMissing = (what: string): string => `The file for that ${what} is no longer in storage, so it cannot be downloaded.`
+export const MY_PHOTO_NOT_FETCHED = pictureNotFetched('photo')
+export const MY_PHOTO_FILE_MISSING = pictureFileMissing('photo')
 
 /** A picture shrunk and ready to store: the full picture, its thumbnail, and the full picture's size in pixels. */
 export type ReadyPicture = { full: Blob; thumb: Blob; width: number; height: number }
@@ -1090,9 +1105,10 @@ export async function saveMyPhoto(
 /**
  * The full-size picture's bytes, straight from the private bucket (for saving one photo, or
  * zipping several). Never from a link kept in memory: the page's security rules do not
- * allow fetching those.
+ * allow fetching those. `what` is what the picture is called when it cannot be fetched (one
+ * of his photos when left out; a receipt picture is fetched the same way).
  */
-export async function downloadMyPhoto(client: SupabaseClient, bucket: string, path: string): Promise<Uint8Array<ArrayBuffer>> {
+export async function downloadMyPhoto(client: SupabaseClient, bucket: string, path: string, what: string = 'photo'): Promise<Uint8Array<ArrayBuffer>> {
   let blob: Blob | null = null
   let problem: FileProblem | null = null
   try {
@@ -1104,11 +1120,387 @@ export async function downloadMyPhoto(client: SupabaseClient, bucket: string, pa
   }
   if (problem || !blob) {
     const missing = problem !== null && (problem.status === 404 || problem.statusCode === '404' || problem.code === 'NoSuchKey' || /not found/i.test(problem.message ?? ''))
-    throw new DataError(missing ? MY_PHOTO_FILE_MISSING : MY_PHOTO_NOT_FETCHED, problem)
+    throw new DataError(missing ? pictureFileMissing(what) : pictureNotFetched(what), problem)
   }
   const bytes = new Uint8Array(await blob.arrayBuffer())
-  if (bytes.length === 0) throw new DataError(MY_PHOTO_FILE_MISSING, null)
+  if (bytes.length === 0) throw new DataError(pictureFileMissing(what), null)
   return bytes
+}
+
+// ---------------------------------------------------------------------------------------
+// Pictures of receipts (migration 0015): reading them, adding one (the two files, then its
+// record, once however often it is tried), putting them on a purchase or an expense and
+// taking them off again "only where the row still is what this device saw", removing one.
+// There is no database function: every write is a plain write to the one table.
+// ---------------------------------------------------------------------------------------
+
+/**
+ * Receipt pictures as memory holds them: one whose purchase or expense is not in memory
+ * (removed on the other device between the two reads) is on nothing, exactly as the
+ * database leaves it when a purchase or an expense is removed. Without this such a receipt
+ * would show nowhere at all. Receipts that are fine are handed back as the same objects.
+ */
+export function settleReceipts(receipts: Receipt[], purchases: Array<{ id: string }>, expenses: Array<{ id: string }>): Receipt[] {
+  const purchaseIds = new Set(purchases.map((purchase) => purchase.id))
+  const expenseIds = new Set(expenses.map((expense) => expense.id))
+  return receipts.map((receipt) => {
+    if (receipt.purchase_id !== null && !purchaseIds.has(receipt.purchase_id)) return { ...receipt, purchase_id: null }
+    if (receipt.expense_id !== null && !expenseIds.has(receipt.expense_id)) return { ...receipt, expense_id: null }
+    return receipt
+  })
+}
+
+/** After a purchase is removed: its receipt pictures are kept, on nothing (what the database does). */
+export function receiptsWithoutPurchase(receipts: Receipt[], purchaseId: string): Receipt[] {
+  return receipts.map((receipt) => (receipt.purchase_id === purchaseId ? { ...receipt, purchase_id: null } : receipt))
+}
+
+/** After a supply expense is removed: its receipt pictures are kept, on nothing (what the database does). */
+export function receiptsWithoutExpense(receipts: Receipt[], expenseId: string): Receipt[] {
+  return receipts.map((receipt) => (receipt.expense_id === expenseId ? { ...receipt, expense_id: null } : receipt))
+}
+
+/** A receipt picture just saved put into memory: in place of the one with its id, or at the end. */
+export function withReceipt(receipts: Receipt[], saved: Receipt): Receipt[] {
+  return receipts.some((receipt) => receipt.id === saved.id) ? receipts.map((receipt) => (receipt.id === saved.id ? saved : receipt)) : [...receipts, saved]
+}
+
+/** Receipt pictures the database says it moved, moved in memory too. Others are handed back as the same objects. */
+export function withReceiptsMoved(receipts: Receipt[], ids: string[], to: ReceiptHome): Receipt[] {
+  const moved = new Set(ids)
+  return receipts.map((receipt) => (moved.has(receipt.id) ? { ...receipt, purchase_id: to.purchaseId, expense_id: to.expenseId } : receipt))
+}
+
+export const RECEIPTS_NOT_READY = 'Receipt pictures need a database update that has not been applied yet, so nothing was added or changed. Tell Claude: “the receipts table is missing”.'
+export const RECEIPT_NOT_STORED = 'The receipt picture could not be stored. Check your connection and try again.'
+export const RECEIPT_TOO_LARGE = 'That picture is too large to store, even after shrinking it. Try another picture.'
+export const RECEIPT_ONE_HOME = 'A receipt picture can be on a purchase or on a supply expense, not on both.'
+/** A receipt was not where this device believed it was: it was put somewhere, taken off or removed on the other device. */
+export const RECEIPT_CHANGED_ELSEWHERE = 'A receipt picture here was changed on your other device, so it was left as it is now. The app has refreshed; please look again.'
+/** The same, when the app could not read again to show what is true now. */
+export const RECEIPT_CHANGED_UNREAD = 'A receipt picture here was changed on your other device, so it was left as it is. The app could not refresh to show you; check your connection, then look again.'
+export const RECEIPT_RECORD_GONE = 'That purchase or expense is no longer in the app, so nothing was put on it. Your receipt pictures are safe. The app has refreshed; please look again.'
+
+/** True when the database has no receipts table yet (the app was published before migration 0015 was applied). */
+const receiptsTableMissing = (problem: Problem): boolean => problem.code === 'PGRST205' || problem.code === '42P01'
+
+/**
+ * True when the database turned a receipt away because the purchase or expense it names is
+ * not there (or is not his): "missing" (23503), or the table's rule that a receipt's
+ * purchase or expense must be the signed-in user's own (row-level security), which is asked
+ * before the database looks for the record.
+ */
+export const receiptRecordMissing = signedCopyMissing
+
+/** The most receipt pictures one guarded write names. */
+export const RECEIPTS_PER_WRITE = 50
+
+/** Where a new receipt picture goes: on a purchase, on a supply expense, or with neither onto "Not attached yet". `new_id` is made up once per picture. */
+export type NewReceipt = { new_id: string; purchaseId?: string | null; expenseId?: string | null }
+
+/**
+ * Adds a picture of a receipt: the two files into the private bucket (`bucket`), then its
+ * record. Returns the receipt as the database holds it. The same steps, in the same order,
+ * as `saveMyPhoto`.
+ *
+ * The receipt's id is made up once, before the first try, and names the files as well. So
+ * however often it is tried on a weak signal there is one receipt picture at most:
+ *  - a receipt with that id that this device already holds was saved by an earlier try: it
+ *    is handed back and nothing is sent;
+ *  - a file that is already there (an earlier try got that far) is fine: carry on;
+ *  - a record that is already there (the earlier try was saved, only its answer was lost)
+ *    is read and handed back, never added again.
+ *
+ * When the record cannot be added:
+ *  - the purchase or expense it was for is gone (removed on the other device): the picture
+ *    is NOT lost. Everything is read again and the receipt is added on nothing instead, so
+ *    it waits under "Not attached yet";
+ *  - the database gave no answer (the connection dropped): the receipt may have been saved,
+ *    so the files are kept and everything is read again (`reread`); if the receipt is there
+ *    it is handed back, otherwise the error says to try again (the same id, the same files);
+ *  - there is no receipts table yet: no record can be using the files, so they are removed
+ *    again and the message says what is missing;
+ *  - the database said no for another reason: the two files are removed again, but only once
+ *    it is certain that no record uses them (looked up by its id). If that cannot be looked
+ *    up they are left: an unused file in the private bucket harms nothing, and the next try
+ *    uses it.
+ */
+export async function saveReceipt(
+  client: SupabaseClient,
+  bucket: string,
+  userId: string,
+  picture: ReadyPicture,
+  input: NewReceipt,
+  memory: () => Pick<Db, 'receipts'>,
+  reread: () => Promise<unknown>,
+): Promise<Receipt> {
+  const id = input.new_id
+  const home: ReceiptHome = { purchaseId: input.purchaseId ?? null, expenseId: input.expenseId ?? null }
+  if (home.purchaseId !== null && home.expenseId !== null) throw new DataError(RECEIPT_ONE_HOME, null)
+  const held = () => memory().receipts.find((receipt) => receipt.id === id)
+  const already = held()
+  if (already) return already
+
+  let paths: { path: string; thumb_path: string }
+  try {
+    paths = receiptPaths(userId, id)
+  } catch (problem) {
+    throw new DataError(problem instanceof Error ? problem.message : RECEIPT_NOT_STORED, problem)
+  }
+  const files = client.storage.from(bucket)
+  const options = { contentType: 'image/jpeg', cacheControl: '31536000', upsert: false }
+  const upload = async (path: string, file: Blob): Promise<FileProblem | null> => {
+    try {
+      const { error } = await files.upload(path, file, options)
+      return error ? (error as FileProblem) : null
+    } catch (problem) {
+      return { message: problem instanceof Error ? problem.message : 'upload failed' }
+    }
+  }
+  const uploads = await Promise.all([upload(paths.path, picture.full), upload(paths.thumb_path, picture.thumb)])
+  const uploadProblem = uploads.find((problem) => problem !== null && !fileAlreadyThere(problem))
+  // The files are left as they are: an earlier try's record may already be using them, and the next try carries on from here.
+  if (uploadProblem) throw new DataError(fileTooLarge(uploadProblem) ? RECEIPT_TOO_LARGE : RECEIPT_NOT_STORED, uploadProblem)
+
+  const table = () => client.from('receipts')
+  const read = () => table().select(RECEIPT_COLUMNS).eq('id', id).maybeSingle()
+  const row = (where: ReceiptHome) => ({
+    id,
+    purchase_id: where.purchaseId,
+    expense_id: where.expenseId,
+    ...paths,
+    width: picture.width,
+    height: picture.height,
+    bytes: picture.full.size + picture.thumb.size,
+  })
+  const insert = (where: ReceiptHome) => table().insert(row(where)).select(RECEIPT_COLUMNS).single()
+  const removeFiles = async () => {
+    try {
+      await files.remove([paths.path, paths.thumb_path])
+    } catch {
+      // Only two unused files in the private bucket.
+    }
+  }
+
+  let { data, error } = await insert(home)
+  if (error && receiptRecordMissing(error) && isAttached({ purchase_id: home.purchaseId, expense_id: home.expenseId })) {
+    // The purchase or expense was removed on the other device. The picture is kept all the
+    // same: read again (the form then says its record is gone) and add it on nothing.
+    await reread().catch(() => {})
+    const landed = held()
+    if (landed) return landed
+    ;({ data, error } = await insert(NOT_ATTACHED))
+  }
+  if (error?.code === '23505') {
+    // Already there: saved by an earlier try whose answer never arrived.
+    const there = await read()
+    if (there.data) return receiptFromRow(there.data as unknown as Receipt)
+    if (there.error) {
+      // It could not be looked up (the signal went): read everything again instead.
+      await reread().catch(() => {})
+      const landed = held()
+      if (landed) return landed
+      throw new DataError(friendlyDataError(there.error), there.error)
+    }
+  }
+  if (error) {
+    if (!error.code) {
+      await reread().catch(() => {})
+      const landed = held()
+      if (landed) return landed
+      throw new DataError(friendlyDataError(error), error)
+    }
+    if (receiptsTableMissing(error)) {
+      // No table, so no record: the two files just stored can be nobody's.
+      await removeFiles()
+      throw new DataError(RECEIPTS_NOT_READY, error)
+    }
+    const there = await read()
+    if (there.data) return receiptFromRow(there.data as unknown as Receipt)
+    if (!there.error) await removeFiles()
+    throw new DataError(friendlyDataError(error), error)
+  }
+  return receiptFromRow(data as unknown as Receipt)
+}
+
+/**
+ * A move of receipt pictures: onto a purchase or an expense, or off one. `from` is where the
+ * screen he tapped showed EVERY one of them (on nothing, for "Put on a purchase…"; on that
+ * purchase, for "Take it off this purchase"); `to` is where they go.
+ */
+export type ReceiptMove = { ids: string[]; from: ReceiptHome; to: ReceiptHome }
+
+/**
+ * True when what a move asks for is already so in `receipts`: every picture named is on
+ * `to`. A picture this device does not hold counts as fine only with `ifThere` (the pictures
+ * of a form that was just saved: one still on its way lands on the record by itself).
+ */
+export function receiptMoveDone(receipts: Receipt[], move: ReceiptMove, ifThere = false): boolean {
+  const byId = new Map(receipts.map((receipt) => [receipt.id, receipt]))
+  return eachOnce(move.ids).every((id) => {
+    const receipt = byId.get(id)
+    return receipt ? sameHome(homeOf(receipt), move.to) : ifThere
+  })
+}
+
+/**
+ * Moves receipt pictures, but ONLY the ones that still are where this device saw them
+ * (`move.from`): the change is one write with that condition in it, so a phone holding old
+ * data can never take a receipt off the purchase the computer just put it on, or put it on
+ * another.
+ *
+ * `device.moved(ids)` is told which pictures the database says it moved, so memory follows
+ * without reading everything again. When the database moved fewer than asked (some were not
+ * where this device believed), everything is read again (`device.reread`), then:
+ *  - what was asked for is so all the same (the other device did the very same thing, or an
+ *    earlier try landed and its answer was lost): it counts as done;
+ *  - a picture that the read shows on `move.from` after all (its own add landed in between)
+ *    gets the same guarded write once more;
+ *  - otherwise a DataError says a receipt was changed on the other device. Nothing was
+ *    forced; the screen has redrawn from what is really there.
+ * The purchase or expense itself being gone is said as that. No answer at all: read again,
+ * and when the read shows it was done, it was; otherwise the error says to try again, which
+ * is safe (the same guarded write).
+ *
+ * `ifThere`: pictures that are not in the database at all are no problem (see `receiptMoveDone`),
+ * and neither is a database that has no receipts table yet (then there are none).
+ */
+export async function sendReceiptMove(
+  client: SupabaseClient,
+  move: ReceiptMove,
+  device: { memory: () => Pick<Db, 'receipts'>; reread: () => Promise<unknown>; moved: (ids: string[]) => void },
+  options: { ifThere?: boolean } = {},
+): Promise<void> {
+  const ids = eachOnce(move.ids)
+  if (ids.length === 0 || sameHome(move.from, move.to)) return
+  if (move.to.purchaseId !== null && move.to.expenseId !== null) throw new DataError(RECEIPT_ONE_HOME, null)
+  const ifThere = options.ifThere ?? false
+  const readAgain = () =>
+    device.reread().then(
+      () => true,
+      () => false,
+    )
+  const done = () => receiptMoveDone(device.memory().receipts, { ...move, ids }, ifThere)
+
+  /**
+   * One guarded write for some of the pictures. Gives how many it moved, or null when there
+   * is nothing more to do: no answer came but a read shows that everything asked for is so,
+   * or (with `ifThere`) there is no receipts table yet.
+   */
+  const sendGuarded = async (part: string[]): Promise<number | null> => {
+    const all = client.from('receipts').update({ purchase_id: move.to.purchaseId, expense_id: move.to.expenseId }).in('id', part)
+    const onPurchase = move.from.purchaseId === null ? all.is('purchase_id', null) : all.eq('purchase_id', move.from.purchaseId)
+    const where = move.from.expenseId === null ? onPurchase.is('expense_id', null) : onPurchase.eq('expense_id', move.from.expenseId)
+    const { data, error } = await where.select('id')
+    if (error) {
+      if (receiptsTableMissing(error)) {
+        // With no receipts table no receipt can exist, so the pictures of a form that was just saved have nothing to
+        // be put on: its Save ends as usual. (Adding the picture itself has already said what is missing.)
+        if (ifThere) return null
+        throw new DataError(RECEIPTS_NOT_READY, error)
+      }
+      if (receiptRecordMissing(error) && isAttached({ purchase_id: move.to.purchaseId, expense_id: move.to.expenseId })) {
+        await device.reread().catch(() => {})
+        throw new DataError(RECEIPT_RECORD_GONE, error)
+      }
+      // No answer: it may have been done. Look before saying it failed.
+      if (!error.code && (await readAgain()) && done()) return null
+      throw new DataError(friendlyDataError(error), error)
+    }
+    const moved = ((data ?? []) as Array<{ id: string }>).map((row) => row.id)
+    if (moved.length > 0) device.moved(moved)
+    return moved.length
+  }
+
+  // A long list goes in several writes (the ids travel in the request's address, which has a length limit). Each
+  // write is guarded the same way, so a list that stops part-way has moved only what it said it moved.
+  let movedInAll = 0
+  for (let from = 0; from < ids.length; from += RECEIPTS_PER_WRITE) {
+    const moved = await sendGuarded(ids.slice(from, from + RECEIPTS_PER_WRITE))
+    if (moved === null) return
+    movedInAll += moved
+  }
+  if (movedInAll === ids.length) return
+  // Some were not where this device believed they were (or are not there at all).
+  if (!(await readAgain())) {
+    // With `ifThere` every picture that WAS still on nothing has been moved; the rest are on their way, already
+    // here, or were put elsewhere on the other device. There is nothing more to do, and nothing certain to report.
+    if (ifThere) return
+    throw new DataError(RECEIPT_CHANGED_UNREAD, null)
+  }
+  if (done()) return
+  // A picture that IS where the guard asks now was not there a moment ago: its own add landed between the write
+  // and the read (a picture still on its way when its form was saved), or it was put back. That is not "changed
+  // on your other device": the same guarded write, once more, for just those. Nothing is forced; a picture that
+  // was put somewhere else is not named again and is still reported below.
+  const held = new Map(device.memory().receipts.map((receipt) => [receipt.id, receipt]))
+  const again = ids.filter((id) => {
+    const receipt = held.get(id)
+    return receipt !== undefined && sameHome(homeOf(receipt), move.from)
+  })
+  for (let from = 0; from < again.length; from += RECEIPTS_PER_WRITE) {
+    if ((await sendGuarded(again.slice(from, from + RECEIPTS_PER_WRITE))) === null) return
+  }
+  if (done()) return
+  throw new DataError(RECEIPT_CHANGED_ELSEWHERE, null)
+}
+
+/** Said in the list of pictures being added when a receipt picture was saved but could not be put on the purchase or expense it was added for. */
+export function receiptNotPutOn(wanted: ReceiptHome): string {
+  return `The picture is saved, under “Not attached yet”, but it could not be put on its ${wanted.expenseId !== null ? 'expense' : 'purchase'}. Tap Try again.`
+}
+
+/**
+ * The last step of adding a receipt picture that was meant for a purchase or an expense but
+ * was first recorded on nothing (its form was not saved when the picture set off): once this
+ * device holds that record, the picture is put on it (`putOn`: the guarded move, which only
+ * moves a picture that is still on nothing). Returns the picture as memory holds it then.
+ *
+ * When the move fails the add is NOT reported as done: the picture is safe under "Not
+ * attached yet", but it is not where he was told it would be, so the error says exactly
+ * that, and the list of pictures being added shows it with "Try again". Trying again stores
+ * nothing a second time (the store hands back the picture it already holds) and only repeats
+ * this step. It is not an error when, after the failed move, there is nothing left to do:
+ * the picture is on something by now (this record, or his other device put it elsewhere), or
+ * the record is no longer here (removed on his other device: the picture waits under "Not
+ * attached yet", which is where it is).
+ */
+export async function putReceiptWhereMeant(saved: Receipt, wanted: ReceiptHome, memory: () => Pick<Db, 'receipts' | 'purchases' | 'expenses'>, putOn: (id: string) => Promise<void>): Promise<Receipt> {
+  const now = () => memory().receipts.find((receipt) => receipt.id === saved.id) ?? saved
+  if (!shouldPutOn(memory(), wanted, now())) return now()
+  try {
+    await putOn(saved.id)
+  } catch (problem) {
+    if (shouldPutOn(memory(), wanted, now())) throw new DataError(receiptNotPutOn(wanted), problem)
+  }
+  return now()
+}
+
+/**
+ * Removes a receipt picture's record, but ONLY while it still is where this device saw it
+ * (`seen`). Returns true when the record is gone (removed now, or already gone), so its two
+ * files can be removed next. A receipt that was put on a purchase or an expense on the other
+ * device since (or taken off one) is NOT removed: everything is read again and a DataError
+ * says it was changed elsewhere, so he decides again from what is true. With no answer at
+ * all the app reads again and looks: gone means removed.
+ */
+export async function removeReceiptRecord(client: SupabaseClient, id: string, seen: ReceiptHome, device: { memory: () => Pick<Db, 'receipts'>; reread: () => Promise<unknown> }): Promise<true> {
+  const readAgain = () =>
+    device.reread().then(
+      () => true,
+      () => false,
+    )
+  const one = client.from('receipts').delete().eq('id', id)
+  const onPurchase = seen.purchaseId === null ? one.is('purchase_id', null) : one.eq('purchase_id', seen.purchaseId)
+  const where = seen.expenseId === null ? onPurchase.is('expense_id', null) : onPurchase.eq('expense_id', seen.expenseId)
+  const { data, error } = await where.select('id')
+  if (!error && ((data ?? []) as unknown[]).length > 0) return true
+  if (error && receiptsTableMissing(error)) throw new DataError(RECEIPTS_NOT_READY, error)
+  if (error?.code) throw new DataError(friendlyDataError(error), error)
+  // Nothing was removed (it is not where this device saw it, or not there at all), or no answer came: look.
+  if (!(await readAgain())) throw new DataError(error ? friendlyDataError(error) : RECEIPT_CHANGED_UNREAD, error)
+  if (!device.memory().receipts.some((receipt) => receipt.id === id)) return true
+  throw new DataError(error ? friendlyDataError(error) : RECEIPT_CHANGED_ELSEWHERE, error)
 }
 
 /** The at-a-glance numbers work from a plain snapshot; this builds one from what is in memory. */

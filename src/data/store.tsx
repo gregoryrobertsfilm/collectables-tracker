@@ -9,6 +9,7 @@ import { computeStats, type Stats } from '../lib/inventory/stats'
 import { LISTING_SIZE, mainAfterRemoving } from '../lib/photos/mine'
 import { preparePicture } from '../lib/photos/resize'
 import { PHOTO_BUCKET, rememberLocalPicture } from '../lib/photos/urls'
+import { holdsRecord, homeOf, isAttached, NOT_ATTACHED, RECEIPT_SIZE, whereToAdd, type ReceiptHome } from '../lib/receipts/receipts'
 import type { SaleShare } from '../lib/sales/split'
 import { supabase } from '../lib/supabase'
 import {
@@ -42,20 +43,30 @@ import {
   packagePresetFromRow,
   PHOTO_COLUMNS,
   PLATFORM_COLUMNS,
+  putReceiptWhereMeant,
+  RECEIPT_ONE_HOME,
+  receiptsWithoutExpense,
   RELEASE_COLUMNS,
+  removeReceiptRecord,
   SALE_COLUMNS,
   SALE_COPY_COLUMNS,
   saveMyPhoto,
   saveNewRelease,
+  saveReceipt,
   saveReleaseBarcode,
   saveSignature,
   sendLinkedSync,
   sendMyPhotoChange,
+  sendReceiptMove,
+  settleReceipts,
   snapshotFromDb,
   STORAGE_ALIAS_COLUMNS,
   VARIANT_COLUMNS,
   withMyPhoto,
+  withReceipt,
+  withReceiptsMoved,
   type MyPhotoChange,
+  type ReceiptMove,
 } from './inventory'
 import { renameInSavedQuery, repairSavedQuery, rewriteSavedFilters, type RenamableGroup } from './saved-filters'
 import {
@@ -81,6 +92,7 @@ import {
   type PackagePreset,
   type Photo,
   type Platform,
+  type Receipt,
   type Release,
   type Sale,
   type SaleStatus,
@@ -340,8 +352,42 @@ export type Actions = {
   orderMyPhotos: (ids: string[]) => Promise<void>
   /** Removes one of his photos: its record, then its two files. If it was the main photo, the next one takes its place. */
   removeMyPhoto: (id: string) => Promise<void>
-  /** The full-size picture's bytes, for saving or zipping. */
-  fetchMyPhoto: (photo: MyPhoto) => Promise<Uint8Array<ArrayBuffer>>
+  /**
+   * The full-size picture's bytes, for saving or zipping: one of his own photos, or a receipt picture (anything
+   * kept in his private folder). `what` is what it is called if it cannot be fetched ("photo" when left out).
+   */
+  fetchMyPhoto: (photo: { path: string }, what?: string) => Promise<Uint8Array<ArrayBuffer>>
+  /**
+   * Adds a picture of a receipt: shrinks it so small print stays readable, stores it privately and records it.
+   * It goes on the purchase or the supply expense given, or with neither onto "Not attached yet". `new_id` is made
+   * up once per picture, before the first try, so trying again on a weak signal can never add the picture twice.
+   *
+   * The purchase or expense may be one that is NOT SAVED yet (a new record's form knows the id its record will
+   * have): the picture then waits on nothing, and is put on the record once it exists, by this action if the
+   * record was saved while the picture was on its way, otherwise by the form's own `attachReceipts` after its Save.
+   * A record that was removed on the other device never loses the picture either: it is kept, on nothing.
+   * When the picture was stored but could NOT be put on the record that is here by now, this throws (the picture
+   * is safe under "Not attached yet"); calling it again with the same `new_id` stores nothing and only tries that step again.
+   */
+  addReceipt: (file: Blob, input: { new_id: string; purchaseId?: string | null; expenseId?: string | null }) => Promise<Receipt>
+  /**
+   * Puts receipt pictures that are on NOTHING onto a purchase or a supply expense. Only pictures that still are
+   * on nothing are moved: one the other device has put somewhere since is left where it is, the app reads again
+   * and says so. `ifThere`: pictures that are not in the database (still being added, or given up on) are no
+   * problem; used by a form that was just saved, for the pictures chosen before its first Save.
+   */
+  attachReceipts: (ids: string[], to: ReceiptHome, options?: { ifThere?: boolean }) => Promise<void>
+  /**
+   * Takes one receipt picture off its purchase or expense, back to "Not attached yet". `from` is what the screen
+   * showed it on: if it has been moved since (on the other device) nothing is changed, the app reads again and says so.
+   */
+  detachReceipt: (id: string, from: ReceiptHome) => Promise<void>
+  /**
+   * Removes one receipt picture for good: its record, then its two files. Only while it still is where this
+   * device shows it: one that was put on a purchase or taken off one on the other device since is kept, the app
+   * reads again and says so.
+   */
+  removeReceipt: (id: string) => Promise<void>
   /**
    * Makes the app match a data file, by ID, in one all-or-nothing step. Returns what the database changed.
    * Refused, with the data read again, when the sync was worked out before this device heard of a renamed storage place.
@@ -872,6 +918,39 @@ export function DataProvider({ children }: { children: ReactNode }) {
       }
     }
 
+    /**
+     * Moves receipt pictures onto a purchase or an expense, or off one, in the database (one
+     * guarded write: only the ones that still are where this device saw them) and then in memory.
+     */
+    async function moveReceipts(move: ReceiptMove, options?: { ifThere?: boolean }) {
+      let movedSome = false
+      try {
+        await sendReceiptMove(
+          client(),
+          move,
+          {
+            memory: () => latest.current,
+            reread: refresh,
+            // Memory's own rule holds here too: a receipt whose purchase or expense this device does not hold (the
+            // read after that record's save failed) is kept as "not attached" until the next read, instead of
+            // pointing at a record no list walks, which would show it nowhere at all.
+            moved: (ids) => {
+              movedSome = true
+              setDb((current) => ({ ...current, receipts: settleReceipts(withReceiptsMoved(current.receipts, ids, move.to), current.purchases, current.expenses) }))
+            },
+          },
+          options,
+        )
+      } finally {
+        // Pictures were put on a record this device still does not hold: memory is behind (it shows them as not
+        // attached), so catch up now, or as soon as the app can read again.
+        if (movedSome && isAttached({ purchase_id: move.to.purchaseId, expense_id: move.to.expenseId }) && !holdsRecord(latest.current, move.to)) {
+          loadedAt.current = 1
+          await refresh().catch(() => setBehind(true))
+        }
+      }
+    }
+
     return {
       async createPurchase(input) {
         checkPurchase(input.total_cents, input.copies, input.new_copies)
@@ -958,7 +1037,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       async deleteExpense(id) {
         const { error: problem } = await client().from('expenses').delete().eq('id', id)
         if (problem) fail(problem)
-        setDb((current) => ({ ...current, expenses: current.expenses.filter((expense) => expense.id !== id) }))
+        // Its receipt pictures are kept: the database has put them back on nothing, and memory follows.
+        setDb((current) => ({ ...current, expenses: current.expenses.filter((expense) => expense.id !== id), receipts: receiptsWithoutExpense(current.receipts, id) }))
       },
 
       async addPhoto(figureId, file) {
@@ -1112,8 +1192,55 @@ export function DataProvider({ children }: { children: ReactNode }) {
         }
       },
 
-      async fetchMyPhoto(photo) {
-        return downloadMyPhoto(client(), PHOTO_BUCKET, photo.path)
+      async fetchMyPhoto(photo, what) {
+        return downloadMyPhoto(client(), PHOTO_BUCKET, photo.path, what)
+      },
+
+      async addReceipt(file, input) {
+        const wanted: ReceiptHome = { purchaseId: input.purchaseId ?? null, expenseId: input.expenseId ?? null }
+        if (wanted.purchaseId !== null && wanted.expenseId !== null) throw new DataError(RECEIPT_ONE_HOME, null)
+        // An earlier try of this very picture was saved (only its answer was lost): nothing more to store.
+        let saved = latest.current.receipts.find((receipt) => receipt.id === input.new_id)
+        if (!saved) {
+          // Shrink first: if the file is not a picture, nothing is uploaded.
+          const picture = await preparePicture(file, { fullSize: RECEIPT_SIZE })
+          const { data: auth } = await client().auth.getSession()
+          const userId = auth.session?.user.id
+          if (!userId) throw new DataError('Your sign-in has expired. Sign in again, then add the receipt picture.', null)
+          // A purchase or expense this device does not hold is one that is not saved yet: the picture waits on nothing until it is.
+          const where = whereToAdd(latest.current, wanted)
+          saved = await saveReceipt(client(), PHOTO_BUCKET, userId, picture, { new_id: input.new_id, ...where }, () => latest.current, refresh)
+          // Show it straight away from the files just made, without waiting for a signed link.
+          rememberLocalPicture(saved.path, picture.full)
+          rememberLocalPicture(saved.thumb_path, picture.thumb)
+          const landed = saved
+          setDb((current) => ({ ...current, receipts: withReceipt(current.receipts, landed) }))
+        }
+        // It was meant for a purchase or expense, it is on nothing, and that record is here by now (its form was
+        // saved while the picture was on its way): put it on. Only if it is still on nothing. If that cannot be
+        // done the picture is safe under "Not attached yet", but the add is not called done: the list of pictures
+        // being added says so, and "Try again" repeats only this step (see putReceiptWhereMeant).
+        return putReceiptWhereMeant(saved, wanted, () => latest.current, (id) => moveReceipts({ ids: [id], from: NOT_ATTACHED, to: wanted }))
+      },
+
+      async attachReceipts(ids, to, options) {
+        if (!isAttached({ purchase_id: to.purchaseId, expense_id: to.expenseId })) throw new DataError('Choose the purchase or the expense to put the receipt on.', null)
+        await moveReceipts({ ids, from: NOT_ATTACHED, to }, options)
+      },
+
+      async detachReceipt(id, from) {
+        await moveReceipts({ ids: [id], from, to: NOT_ATTACHED })
+      },
+
+      async removeReceipt(id) {
+        const receipt = latest.current.receipts.find((item) => item.id === id)
+        if (!receipt) return
+        // Only while it still is where this device shows it (see removeReceiptRecord).
+        await removeReceiptRecord(client(), id, homeOf(receipt), { memory: () => latest.current, reread: refresh })
+        // The record is gone, so the picture no longer shows anywhere: memory says so at once. The
+        // files go next; if that fails they are only unused files in the private bucket.
+        setDb((current) => ({ ...current, receipts: current.receipts.filter((item) => item.id !== id) }))
+        await client().storage.from(PHOTO_BUCKET).remove([receipt.path, receipt.thumb_path]).catch(() => {})
       },
 
       async readAgain() {

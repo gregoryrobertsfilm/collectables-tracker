@@ -233,11 +233,20 @@ describe('storage used', () => {
   it('says how much of the free storage his photos take, with a bar and what the number counts', () => {
     const { html, text } = toText(<StorageCard db={{ myPhotos: [photo('a', { bytes: 120_000_000 })] }} />)
     expect(text).toContain('Storage used Your photos use about 120 MB of the 1 GB that is free.')
-    expect(text).toContain('This adds up the sizes recorded for your own photos. Reference pictures are small and not counted.')
+    expect(text).toContain('This adds up the sizes recorded for your own photos and your receipt pictures. Reference pictures are small and not counted.')
     expect(html).toContain('aria-label="12 percent of the free storage is used"')
     expect(html).toContain('class="h-full rounded-full bg-accent" style="width:12%"')
     expect(html).not.toContain('text-warn')
     expect(text).not.toContain('To make room')
+  })
+
+  it('counts his receipt pictures too (they share the free gigabyte), and can carry one more line', () => {
+    const receipts = [{ id: 'r', purchase_id: null, expense_id: null, path: 'u1/receipts/r.jpg', thumb_path: 'u1/receipts/r_t.jpg', width: 800, height: 2400, bytes: 30_000_000, created_at: '2026-12-01T10:00:00Z' }]
+    const { html, text } = toText(<StorageCard db={{ myPhotos: [photo('a', { bytes: 120_000_000 })], receipts }} note="Your 1 receipt picture uses about 30 MB." />)
+    expect(text).toContain('Storage used Your photos and receipt pictures use about 150 MB of the 1 GB that is free. Your 1 receipt picture uses about 30 MB.')
+    expect(html).toContain('aria-label="15 percent of the free storage is used"')
+    // The Photos screen itself counts them as well.
+    expect(draw({ ...db, receipts }).text).toContain('Your photos and receipt pictures use about 32 MB of the 1 GB that is free.')
   })
 
   it('turns to a warning above 80%, and says how to make room', () => {

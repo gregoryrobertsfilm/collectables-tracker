@@ -17,7 +17,7 @@ import { EMPTY_DB, type Db } from './types'
  * touched. Add to this whenever a migration adds a function.
  */
 const MIGRATIONS = fileURLToPath(new URL('../../supabase/migrations/', import.meta.url))
-const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql', '0008_photos.sql', '0009_purchases_and_expenses.sql', '0010_sale_split.sql', '0011_listing_text.sql', '0012_hunt_signed_links.sql', '0013_sync_refunded_copies.sql', '0014_my_photos.sql']
+const FILES = ['0001_core.sql', '0002_import_batch.sql', '0003_tags_and_saved_filters.sql', '0004_listing_saving.sql', '0005_sales_and_tasks.sql', '0006_brands_and_sync.sql', '0007_sync_fixes.sql', '0008_photos.sql', '0009_purchases_and_expenses.sql', '0010_sale_split.sql', '0011_listing_text.sql', '0012_hunt_signed_links.sql', '0013_sync_refunded_copies.sql', '0014_my_photos.sql', '0015_receipts.sql']
 const U1 = '11111111-1111-1111-1111-111111111111'
 const U2 = '22222222-2222-2222-2222-222222222222'
 
@@ -84,36 +84,46 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     // 0014 adds one table, four functions and a trigger, and must change nothing that was there. Everything there
     // is in the app's tables AND in the file storage (columns, rules, functions with who may run them, policies,
     // indexes, triggers, each table's lock and rights, the buckets), leaving out what 0014 itself adds.
-    const mpExisting = async (): Promise<string> => ((await db.query(`
+    // (One picture of everything, used for 0014 and again for 0015: `table`, `functions` and `version` are what the
+    // migration under test adds itself, and are left out.)
+    const everythingBut = async (table: string, functions: string[], version: string): Promise<string> => ((await db.query(`
       select (select string_agg(c.table_schema || '.' || c.table_name || '.' || c.column_name || ' ' || c.data_type || ' ' || c.is_nullable || ' ' || coalesce(c.column_default, '-'), E'\n' order by c.table_schema, c.table_name, c.ordinal_position)
-              from information_schema.columns c where c.table_schema in ('public', 'storage') and c.table_name <> 'my_photos')
+              from information_schema.columns c where c.table_schema in ('public', 'storage') and c.table_name <> $1)
           || E'\n' ||
              (select string_agg(t.relname || ' ' || k.conname || ' ' || pg_get_constraintdef(k.oid), E'\n' order by t.relname, k.conname)
-              from pg_constraint k join pg_class t on t.oid = k.conrelid where k.connamespace in ('public'::regnamespace, 'storage'::regnamespace) and t.relname <> 'my_photos')
+              from pg_constraint k join pg_class t on t.oid = k.conrelid where k.connamespace in ('public'::regnamespace, 'storage'::regnamespace) and t.relname <> $1)
           || E'\n' ||
              (select string_agg(p.pronamespace::regnamespace::text || '.' || p.proname || ' ' || pg_get_function_identity_arguments(p.oid) || ' ' || md5(pg_get_functiondef(p.oid)) || ' ' || coalesce(p.proacl::text, '-')
                                 || ' ' || p.prosecdef::text || ' ' || coalesce(p.proconfig::text, '-') || ' ' || p.proowner::regrole::text || ' ' || p.prorettype::regtype::text, E'\n' order by p.proname, p.oid)
               from pg_proc p where p.pronamespace in ('public'::regnamespace, 'storage'::regnamespace) and p.prokind = 'f'
-                and p.proname not in ('assign_my_photos', 'set_main_my_photo', 'set_my_photo_copy', 'order_my_photos', 'my_photos_left_figure'))
+                and p.proname <> all ($2::text[]))
           || E'\n' ||
              (select string_agg(o.schemaname || '.' || o.tablename || ' ' || o.policyname || ' ' || o.permissive || ' ' || o.cmd || ' ' || o.roles::text || ' ' || coalesce(o.qual, '-') || ' ' || coalesce(o.with_check, '-'),
                                 E'\n' order by o.schemaname, o.tablename, o.policyname)
-              from pg_policies o where o.schemaname in ('public', 'storage') and o.tablename <> 'my_photos')
+              from pg_policies o where o.schemaname in ('public', 'storage') and o.tablename <> $1)
           || E'\n' ||
-             (select string_agg(i.indexdef, E'\n' order by i.schemaname, i.indexname) from pg_indexes i where i.schemaname in ('public', 'storage') and i.tablename <> 'my_photos')
+             (select string_agg(i.indexdef, E'\n' order by i.schemaname, i.indexname) from pg_indexes i where i.schemaname in ('public', 'storage') and i.tablename <> $1)
           || E'\n' ||
              (select string_agg(c.relname || ' ' || pg_get_triggerdef(t.oid) || ' ' || t.tgenabled::text, E'\n' order by c.relname, t.tgname)
               from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace
-              where not t.tgisinternal and n.nspname in ('public', 'storage') and c.relname <> 'my_photos')
+              where not t.tgisinternal and n.nspname in ('public', 'storage') and c.relname <> $1)
           || E'\n' ||
              (select string_agg(n.nspname || '.' || c.relname || ' ' || c.relkind::text || ' ' || c.relrowsecurity::text || ' ' || c.relforcerowsecurity::text || ' ' || c.relowner::regrole::text || ' ' || coalesce(c.relacl::text, '-'),
                                 E'\n' order by n.nspname, c.relname)
-              from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname in ('public', 'storage') and c.relkind in ('r', 'v', 'S') and c.relname <> 'my_photos')
+              from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname in ('public', 'storage') and c.relkind in ('r', 'v', 'S') and c.relname <> $1)
           || E'\n' ||
              (select coalesce(string_agg(b.id || ' ' || coalesce(b.name, '-') || ' ' || b.public::text || ' ' || b.file_size_limit::text || ' ' || b.allowed_mime_types::text, E'\n' order by b.id), 'no buckets') from storage.buckets b)
           || E'\n' ||
-             (select string_agg(m.version, ' ' order by m.version) from public.schema_migrations m where m.version <> '0014_my_photos') as shape`)).rows as Row[])[0].shape
+             (select string_agg(m.version, ' ' order by m.version) from public.schema_migrations m where m.version <> $3) as shape`, [table, functions, version])).rows as Row[])[0].shape
+    const mpExisting = (): Promise<string> => everythingBut('my_photos', ['assign_my_photos', 'set_main_my_photo', 'set_my_photo_copy', 'order_my_photos', 'my_photos_left_figure'], '0014_my_photos')
+    // 0015 adds one table and NO function, and must change nothing that was there: the same picture of everything
+    // (the app's tables and the file storage: columns, rules, every function, policies, indexes, triggers, each
+    // table's lock and rights, the buckets), leaving out only the receipts table itself.
+    const rcExisting = (): Promise<string> => everythingBut('receipts', [], '0015_receipts')
     let mpExistingBefore = ''
+    // ...taken again just after 0014 (0015, which follows it, adds a table of its own).
+    let mpExistingAfter = ''
+    let rcExistingBefore = ''
     for (const file of FILES) {
       // Sites that already exist when 0005 runs (as in the real database) must get their fee presets.
       if (file.startsWith('0005')) await db.exec(`insert into public.platforms (owner_id, name) values ('${U2}', 'eBay'), ('${U2}', 'Vinted')`)
@@ -126,9 +136,13 @@ describe('the database changes, rehearsed on a throwaway database', () => {
         rfAfter = await rfEverything()
         mpExistingBefore = await mpExisting()
       }
+      if (file.startsWith('0015')) {
+        mpExistingAfter = await mpExisting()
+        rcExistingBefore = await rcExisting()
+      }
       await db.exec(readFileSync(MIGRATIONS + file, 'utf8'))
     }
-    const mpExistingAfter = await mpExisting()
+    const rcExistingAfter = await rcExisting()
     const presets = (await db.query(`select name, fee_bp, fee_fixed_cents, fee_on_tax from public.platforms order by name`)).rows as Row[]
 
     const failures: string[] = []
@@ -2194,6 +2208,204 @@ describe('the database changes, rehearsed on a throwaway database', () => {
     ok('0014 changed nothing that existed: every column, rule, function, policy, index, trigger, right and bucket is as it was', mpExistingBefore.length > 1000 && mpExistingAfter === mpExistingBefore,
       mpExistingAfter.split('\n').filter((line) => !mpExistingBefore.split('\n').includes(line)).concat(mpExistingBefore.split('\n').filter((line) => !mpExistingAfter.split('\n').includes(line))).join(' | '))
     ok('the migration for his own photos is recorded', (await q(`select count(*)::int n from public.schema_migrations where version = '0014_my_photos'`))[0].n === 1)
+
+    // ===================================================================================
+    // Pictures of receipts (0015)
+    // ===================================================================================
+    await as(U1)
+    const rcMissing = '15151515-1515-4515-8515-151515151515'
+    const rcPurchase = async (source: string, day: string | null = '2026-11-20'): Promise<string> => one(`insert into public.purchases (bought_on, source, total_cents) values ($1, $2, 4500) returning id`, [day, source])
+    const rcExpense = async (what: string): Promise<string> => one(`insert into public.expenses (spent_on, description, amount_cents) values ('2026-11-21', $1, 1899) returning id`, [what])
+    const rcP1 = await rcPurchase('Target'), rcP2 = await rcPurchase('Walmart', null)
+    const rcE1 = await rcExpense('Pop protectors'), rcE2 = await rcExpense('Bubble wrap')
+    // Where the app keeps receipt pictures: <user id>/receipts/<receipt id>.jpg (a short name stands in for the id here).
+    const rcPath = (name: string, user = U1): string => `${user}/receipts/${name}.jpg`
+    const rcThumb = (name: string, user = U1): string => `${user}/receipts/${name}_t.jpg`
+    const rcAdd = async (name: string, on: { purchase?: string; expense?: string } = {}): Promise<string> =>
+      one(`insert into public.receipts (purchase_id, expense_id, path, thumb_path, bytes) values ($1, $2, $3, $4, 700000) returning id`, [on.purchase ?? null, on.expense ?? null, rcPath(name), rcThumb(name)])
+    const rcRow = async (id: string): Promise<Row> => (await q('select * from public.receipts where id = $1', [id]))[0]
+    const rcCount = async (where = 'true', params?: unknown[]): Promise<number> => (await q(`select count(*)::int n from public.receipts where ${where}`, params))[0].n
+    // Every receipt I can see, by file name: P1, P2, E1, E2 for what it is on, - for nothing.
+    const rcNames: Record<string, string> = { [rcP1]: 'P1', [rcP2]: 'P2', [rcE1]: 'E1', [rcE2]: 'E2' }
+    const rcWhere = async (): Promise<string> =>
+      (await q(`select path, purchase_id, expense_id from public.receipts order by path`))
+        .map((r) => `${String(r.path).split('/').pop()!.replace('.jpg', '')}:${r.purchase_id ? (rcNames[r.purchase_id] ?? '?') : r.expense_id ? (rcNames[r.expense_id] ?? '?') : '-'}`).join(' ')
+    // Everything about every receipt I can see, with the mark the database puts on a row each time it is written.
+    const rcEverything = async (): Promise<string> => JSON.stringify(await q(`select id, owner_id, purchase_id, expense_id, path, thumb_path, width, height, bytes, updated_at::text as changed, xmin::text as written from public.receipts order by id`))
+    const rcRefused = async (name: string, run: () => Promise<unknown>, pattern: RegExp) => {
+      const before = await rcEverything()
+      await raises(name, run, pattern)
+      ok(`${name}: nothing was changed`, (await rcEverything()) === before)
+    }
+    // The app's own writes, as the database receives them. Putting receipts on a purchase or an expense, or taking them
+    // off, changes ONLY the rows that still are where the device saw them, and says which rows it changed.
+    const rcMove = async (ids: string[], from: { purchase?: string; expense?: string }, to: { purchase?: string; expense?: string }): Promise<string[]> =>
+      (await q(`update public.receipts set purchase_id = $2, expense_id = $3 where id = any($1::uuid[]) and purchase_id is not distinct from $4::uuid and expense_id is not distinct from $5::uuid returning id`,
+        [ids, to.purchase ?? null, to.expense ?? null, from.purchase ?? null, from.expense ?? null])).map((r) => r.id as string)
+    const rcRemove = async (id: string, seen: { purchase?: string; expense?: string }): Promise<number> =>
+      (await q(`delete from public.receipts where id = $1 and purchase_id is not distinct from $2::uuid and expense_id is not distinct from $3::uuid returning id`, [id, seen.purchase ?? null, seen.expense ?? null])).length
+
+    // --- receipts: the table's own rules
+    const rcFirst = await one(`insert into public.receipts (path, thumb_path, bytes) values ($1, $2, 1) returning id`, [rcPath('first'), rcThumb('first')])
+    let rc = await rcRow(rcFirst)
+    ok('a receipt picture needs only its two files and its size: it is mine and on nothing yet', rc.owner_id === U1 && rc.purchase_id === null && rc.expense_id === null && rc.width === null && rc.height === null
+      && rc.bytes === 1 && rc.created_at !== null && rc.updated_at !== null && /^[0-9a-f-]{36}$/.test(rc.id), JSON.stringify(rc))
+    // The app makes the id up before the upload starts, so a second try cannot add the picture twice.
+    const RC1 = '15000000-0000-4000-8000-000000000001'
+    const rcInsert = `insert into public.receipts (id, purchase_id, expense_id, path, thumb_path, width, height, bytes) values ($1, $2, $3, $4, $5, 800, 2400, 612345) returning id`
+    ok('the id the app made up is the receipt\'s id', (await one(rcInsert, [RC1, rcP1, null, rcPath(RC1), rcThumb(RC1)])) === RC1)
+    rc = await rcRow(RC1)
+    ok('a receipt picture added straight onto a purchase, with its pixel size', rc.purchase_id === rcP1 && rc.expense_id === null && rc.width === 800 && rc.height === 2400 && rc.bytes === 612345
+      && rc.path === rcPath(RC1) && rc.thumb_path === rcThumb(RC1), JSON.stringify(rc))
+    await rcRefused('the same id a second time adds no second receipt', () => q(rcInsert, [RC1, rcP1, null, rcPath('other'), rcThumb('other')]), /receipts_pkey|duplicate key/)
+    await rcRefused('the same file cannot be recorded twice', () => q(`insert into public.receipts (path, thumb_path, bytes) values ($1, $2, 5)`, [rcPath('first'), rcThumb('again')]), /receipts_owner_id_path_key|duplicate key/)
+    ok('what the app reads for each receipt is all there', (await q('select id, purchase_id, expense_id, path, thumb_path, width, height, bytes, created_at from public.receipts')).length === 2)
+    for (const [name, columns, values] of [
+      ['a blank path', 'path, thumb_path, bytes', `'   ', 't.jpg', 5`],
+      ['no path', 'thumb_path, bytes', `'t.jpg', 5`],
+      ['a blank thumbnail path', 'path, thumb_path, bytes', `'p.jpg', '', 5`],
+      ['no thumbnail path', 'path, bytes', `'p.jpg', 5`],
+      ['no size', 'path, thumb_path', `'p.jpg', 't.jpg'`],
+      ['a size of zero', 'path, thumb_path, bytes', `'p.jpg', 't.jpg', 0`],
+      ['a size below zero', 'path, thumb_path, bytes', `'p.jpg', 't.jpg', -5`],
+      ['a width of zero', 'path, thumb_path, bytes, width', `'p.jpg', 't.jpg', 5, 0`],
+      ['a height below zero', 'path, thumb_path, bytes, height', `'p.jpg', 't.jpg', 5, -1`],
+    ]) {
+      await rcRefused(`a receipt with ${name} is refused`, () => q(`insert into public.receipts (${columns}) values (${values})`), /violates check constraint|violates not-null constraint/)
+    }
+    await rcRefused('a receipt cannot be on a purchase AND on an expense', () => q(`insert into public.receipts (purchase_id, expense_id, path, thumb_path, bytes) values ($1, $2, 'p.jpg', 't.jpg', 5)`, [rcP1, rcE1]), /receipts_one_home/)
+    await rcRefused('nor be put on an expense while it is on a purchase', () => q(`update public.receipts set expense_id = $2 where id = $1`, [RC1, rcE1]), /receipts_one_home/)
+    await rcRefused('a purchase that does not exist is refused', () => q(`insert into public.receipts (purchase_id, path, thumb_path, bytes) values ($1, 'p.jpg', 't.jpg', 5)`, [rcMissing]), /row-level security|foreign key/)
+    await rcRefused('an expense that does not exist is refused', () => q(`insert into public.receipts (expense_id, path, thumb_path, bytes) values ($1, 'p.jpg', 't.jpg', 5)`, [rcMissing]), /row-level security|foreign key/)
+    await rcRefused('and a receipt cannot be moved onto a purchase that does not exist', () => q(`update public.receipts set purchase_id = $2 where id = $1`, [rcFirst, rcMissing]), /row-level security|foreign key/)
+    const rcStamp = (await rcRow(rcFirst)).updated_at
+    await q(`update public.receipts set width = 800, height = 2400 where id = $1`, [rcFirst])
+    ok('a change stamps the time it was made', new Date((await rcRow(rcFirst)).updated_at) >= new Date(rcStamp) && (await rcRow(rcFirst)).width === 800)
+
+    // --- several pictures per record; putting on and taking off, only where the row still is what the device saw
+    // (first and RC1 are there already: first on nothing, RC1 on P1)
+    const rcA = await rcAdd('a'), rcB = await rcAdd('b'), rcC = await rcAdd('c'), rcD = await rcAdd('d', { expense: rcE1 }), rcE = await rcAdd('e', { purchase: rcP1 })
+    ok('(where everything starts)', (await rcWhere()) === `${RC1}:P1 a:- b:- c:- d:E1 e:P1 first:-`, await rcWhere())
+    ok('a purchase can have several receipt pictures', (await rcCount('purchase_id = $1', [rcP1])) === 2)
+    ok('"Put on a purchase": the pictures that are on nothing go on it, and the database says which it moved', (await rcMove([rcA, rcB], {}, { purchase: rcP1 })).sort().join() === [rcA, rcB].sort().join()
+      && (await rcWhere()) === `${RC1}:P1 a:P1 b:P1 c:- d:E1 e:P1 first:-`, await rcWhere())
+    ok('"Put on an expense" works the same way', (await rcMove([rcC], {}, { expense: rcE1 })).join() === rcC && (await rcWhere()) === `${RC1}:P1 a:P1 b:P1 c:E1 d:E1 e:P1 first:-`, await rcWhere())
+    // A phone that still shows a and first as "not attached" (a was put on P1 on the computer since) asks for both on P2.
+    // The mark the database puts on a row each time it is written: the same mark means the row was not written at all.
+    const rcMark = async (id: string): Promise<string> => (await q('select xmin::text || \' \' || updated_at::text as mark from public.receipts where id = $1', [id]))[0].mark
+    let rcBefore = await rcMark(rcA)
+    ok('a device with old data moves only what still is where it saw it: the receipt the computer attached stays put', (await rcMove([rcA, rcFirst], {}, { purchase: rcP2 })).join() === rcFirst
+      && (await rcWhere()) === `${RC1}:P1 a:P1 b:P1 c:E1 d:E1 e:P1 first:P2`, await rcWhere())
+    ok('...and that receipt was not written at all', (await rcMark(rcA)) === rcBefore)
+    ok('"Take it off this purchase": back to nothing', (await rcMove([rcFirst], { purchase: rcP2 }, {})).join() === rcFirst && (await rcWhere()) === `${RC1}:P1 a:P1 b:P1 c:E1 d:E1 e:P1 first:-`, await rcWhere())
+    rcBefore = await rcMark(rcB)
+    ok('a take-off from a purchase the receipt is no longer on changes nothing', (await rcMove([rcB], { purchase: rcP2 }, {})).length === 0 && (await rcRow(rcB)).purchase_id === rcP1 && (await rcMark(rcB)) === rcBefore)
+    ok('nor does a take-off from an expense when it is on a purchase', (await rcMove([rcB], { expense: rcE1 }, {})).length === 0 && (await rcRow(rcB)).purchase_id === rcP1 && (await rcMark(rcB)) === rcBefore)
+    ok('the same move sent twice changes nothing more (a second try)', (await rcMove([rcFirst], { purchase: rcP2 }, {})).length === 0 && (await rcWhere()) === `${RC1}:P1 a:P1 b:P1 c:E1 d:E1 e:P1 first:-`)
+    ok('"Remove for good" removes only a receipt that still is where the device saw it', (await rcRemove(rcB, {})) === 0 && (await rcRow(rcB)) !== undefined && (await rcRemove(rcB, { purchase: rcP1 })) === 1 && (await rcRow(rcB)) === undefined)
+
+    // --- removing a purchase or an expense KEEPS its receipt pictures: they go back to nothing
+    const rcFiles = await rcCount()
+    const rcCostCopy = await one(`insert into public.copies (release_id, figure_id, bucket, status, cost_cents) values ($1, $2, 'for_sale', 'in_hand', 4500) returning id`, [mpRel, mpA])
+    await q(`insert into public.purchase_copies (copy_id, purchase_id) values ($1, $2)`, [rcCostCopy, rcP1])
+    await q('select public.delete_purchase($1)', [rcP1])
+    ok('removing a purchase (the way the app does) removes the purchase', (await q('select count(*)::int n from public.purchases where id = $1', [rcP1]))[0].n === 0)
+    ok('...and still sets its copies\' costs back to unknown, as before', (await q('select cost_cents from public.copies where id = $1', [rcCostCopy]))[0].cost_cents === null
+      && (await q('select count(*)::int n from public.purchase_copies where copy_id = $1', [rcCostCopy]))[0].n === 0)
+    ok('...and KEEPS every one of its receipt pictures, now on nothing', (await rcCount()) === rcFiles && (await rcWhere()) === `${RC1}:- a:- c:E1 d:E1 e:- first:-`, await rcWhere())
+    rc = await rcRow(RC1)
+    ok('...with its files, sizes and owner as they were', rc.owner_id === U1 && rc.path === rcPath(RC1) && rc.thumb_path === rcThumb(RC1) && rc.bytes === 612345 && rc.width === 800 && rc.height === 2400, JSON.stringify(rc))
+    await q('select public.delete_purchase($1)', [rcP1])
+    ok('removing it a second time (a second tap) changes nothing', (await rcWhere()) === `${RC1}:- a:- c:E1 d:E1 e:- first:-`)
+    await q(`delete from public.expenses where id = $1`, [rcE1])
+    ok('removing an expense KEEPS its receipt pictures too, now on nothing', (await rcCount()) === rcFiles && (await rcWhere()) === `${RC1}:- a:- c:- d:- e:- first:-`, await rcWhere())
+    ok('a receipt that lost its purchase can be put on another', (await rcMove([RC1, rcE], {}, { purchase: rcP2 })).length === 2 && (await rcWhere()) === `${RC1}:P2 a:- c:- d:- e:P2 first:-`, await rcWhere())
+    await rcMove([rcD], {}, { expense: rcE2 })
+    const rcMine = await rcEverything()
+    const rcMineCount = await rcCount()
+
+    // --- another signed-in user
+    await as(U2)
+    ok('another user sees none of my receipts', (await rcCount()) === 0)
+    ok('another user cannot move my receipt', (await q(`update public.receipts set purchase_id = null where id = $1 returning id`, [RC1])).length === 0)
+    ok('another user cannot remove my receipt', (await q(`delete from public.receipts where id = $1 returning id`, [RC1])).length === 0)
+    await raises('another user cannot add a receipt in my name', () => q(`insert into public.receipts (owner_id, path, thumb_path, bytes) values ($1, 'planted.jpg', 'planted_t.jpg', 5)`, [U1]), /row-level security/)
+    await raises('another user cannot hang a receipt of THEIRS on MY purchase', () => q(`insert into public.receipts (purchase_id, path, thumb_path, bytes) values ($1, $2, $3, 5)`, [rcP2, rcPath('x', U2), rcThumb('x', U2)]), /row-level security/)
+    await raises('...nor on MY expense', () => q(`insert into public.receipts (expense_id, path, thumb_path, bytes) values ($1, $2, $3, 5)`, [rcE2, rcPath('x', U2), rcThumb('x', U2)]), /row-level security/)
+    const rcTheirPurchase = await one(`insert into public.purchases (total_cents) values (5) returning id`)
+    const rcTheirExpense = await one(`insert into public.expenses (spent_on, description, amount_cents) values ('2026-11-22', 'Their tape', 5) returning id`)
+    const rcTheirs = await one(`insert into public.receipts (purchase_id, path, thumb_path, bytes) values ($1, $2, $3, 5) returning id`, [rcTheirPurchase, rcPath('theirs', U2), rcThumb('theirs', U2)])
+    const rcTheirLoose = await one(`insert into public.receipts (path, thumb_path, bytes) values ($1, $2, 5) returning id`, [rcPath('loose', U2), rcThumb('loose', U2)])
+    ok('their own receipt on their own purchase is theirs', (await rcRow(rcTheirs)).owner_id === U2 && (await rcCount()) === 2)
+    await raises('they cannot move a receipt of theirs onto MY purchase either', () => q(`update public.receipts set purchase_id = $2 where id = $1`, [rcTheirLoose, rcP2]), /row-level security/)
+    await raises('...or onto MY expense', () => q(`update public.receipts set expense_id = $2 where id = $1`, [rcTheirLoose, rcE2]), /row-level security/)
+    await raises('they cannot hand a receipt of theirs over to me', () => q(`update public.receipts set owner_id = $2 where id = $1`, [rcTheirLoose, U1]), /row-level security/)
+    ok('nothing of theirs was changed by any of that', (await rcRow(rcTheirLoose)).purchase_id === null && (await rcRow(rcTheirLoose)).expense_id === null && (await rcRow(rcTheirLoose)).owner_id === U2)
+    // The same path as one of mine is not "the same file": the rule is per owner.
+    ok('the "a file is recorded once" rule is per owner', (await one(`insert into public.receipts (path, thumb_path, bytes) values ($1, $2, 5) returning id`, [rcPath('first'), rcThumb('first')])).length === 36)
+    await as(U1)
+    await raises('and I cannot hang a receipt of mine on THEIR purchase', () => q(`update public.receipts set purchase_id = $2 where id = $1`, [rcA, rcTheirPurchase]), /row-level security/)
+    await raises('...or on THEIR expense', () => q(`update public.receipts set expense_id = $2 where id = $1`, [rcA, rcTheirExpense]), /row-level security/)
+    await raises('...not even with a new receipt', () => q(`insert into public.receipts (purchase_id, path, thumb_path, bytes) values ($1, 'mine-on-theirs.jpg', 'mine-on-theirs_t.jpg', 5)`, [rcTheirPurchase]), /row-level security/)
+    ok('my receipts are exactly as I left them', (await rcEverything()) === rcMine && (await rcCount()) === rcMineCount, await rcEverything())
+    // They remove their purchase and their expense: only THEIR receipt is touched.
+    await as(U2)
+    await q('select public.delete_purchase($1)', [rcTheirPurchase])
+    await q(`delete from public.expenses where id = $1`, [rcTheirExpense])
+    ok('their purchase removed: their receipt is kept, on nothing', (await rcRow(rcTheirs)).purchase_id === null && (await rcCount()) === 3)
+    await as(U1)
+    ok('...and mine are still exactly as I left them', (await rcEverything()) === rcMine)
+
+    // --- a visitor
+    await as('', 'anon')
+    for (const [name, call] of [
+      ['receipts', 'select * from public.receipts'],
+      ['receipts (counting)', 'select count(*) from public.receipts'],
+      ['receipts (adding)', `insert into public.receipts (owner_id, path, thumb_path, bytes) values ('${U1}', 'planted.jpg', 'planted_t.jpg', 5)`],
+      ['receipts (changing)', `update public.receipts set purchase_id = null`],
+      ['receipts (removing)', 'delete from public.receipts'],
+      ['receipts (emptying)', 'truncate public.receipts'],
+    ]) {
+      await raises(`anon cannot use ${name}`, () => q(call), /permission denied/)
+    }
+    await as('', 'authenticated')
+    ok('with no user id no receipt can be seen', (await rcCount()) === 0)
+    await raises('and none can be added', () => q(`insert into public.receipts (path, thumb_path, bytes) values ('planted.jpg', 'planted_t.jpg', 5)`), /owner_id|not-null|row-level security/)
+    await raises('and none can be emptied out by a signed-in user', () => q('truncate public.receipts'), /permission denied/)
+
+    await db.exec('reset role')
+    ok('everything of mine is still there once nobody is signed in', (await q(`select count(*)::int n from public.receipts where owner_id = $1`, [U1]))[0].n === rcMineCount)
+    const locks15 = await q(`select c.relname, c.relrowsecurity as rls, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies,
+      has_table_privilege('anon', c.oid, 'select, insert, update, delete, truncate, references, trigger') as anon_any,
+      has_table_privilege('authenticated', c.oid, 'truncate, references, trigger') as auth_more,
+      has_table_privilege('authenticated', c.oid, 'select') and has_table_privilege('authenticated', c.oid, 'insert') and has_table_privilege('authenticated', c.oid, 'update') and has_table_privilege('authenticated', c.oid, 'delete') as auth_everyday,
+      (select count(*)::int from aclexplode(c.relacl) a where a.grantee = 0) as everyone
+      from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relname = 'receipts'`)
+    ok('the table of receipt pictures is locked', locks15.length === 1 && locks15[0].rls === true && locks15[0].policies === 1 && locks15[0].anon_any === false && locks15[0].auth_more === false && locks15[0].auth_everyday === true
+      && locks15[0].everyone === 0, JSON.stringify(locks15))
+    const policies15 = await q(`select policyname, permissive, cmd, roles::text as roles, qual, with_check from pg_policies where schemaname = 'public' and tablename = 'receipts'`)
+    ok('its one policy compares the row\'s owner to the signed-in user, for reading and for writing', policies15.length === 1 && policies15[0].policyname === 'receipts_owner_only' && policies15[0].permissive === 'PERMISSIVE'
+      && policies15[0].cmd === 'ALL' && policies15[0].roles === '{authenticated}' && /auth\.uid\(\)/.test(policies15[0].qual) && /owner_id/.test(policies15[0].qual)
+      && !/purchases|expenses/.test(policies15[0].qual) && /auth\.uid\(\)/.test(policies15[0].with_check) && /owner_id/.test(policies15[0].with_check), JSON.stringify(policies15))
+    ok('...and, for writing, requires the purchase or the expense named to be the signed-in user\'s own', /purchases/.test(policies15[0].with_check) && /expenses/.test(policies15[0].with_check)
+      && /purchase_id IS NULL/i.test(policies15[0].with_check) && /expense_id IS NULL/i.test(policies15[0].with_check), policies15[0].with_check)
+    const triggers15 = await q(`select t.tgname, p.proname from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_proc p on p.oid = t.tgfoid
+      where not t.tgisinternal and c.relnamespace = 'public'::regnamespace and c.relname = 'receipts' order by t.tgname`)
+    ok('the table keeps its "last changed" time, and has no other trigger', triggers15.map((r) => `${r.tgname}:${r.proname}`).join() === 'receipts_set_updated_at:set_updated_at', JSON.stringify(triggers15))
+    const indexes15 = (await q(`select indexdef from pg_indexes where schemaname = 'public' and tablename = 'receipts' order by indexname`)).map((r) => String(r.indexdef))
+    ok('receipts can be looked up by purchase and by expense, and a file is recorded once', indexes15.length === 4
+      && indexes15.some((d) => /^CREATE INDEX receipts_purchase_id_idx .*\(purchase_id\)$/.test(d)) && indexes15.some((d) => /^CREATE INDEX receipts_expense_id_idx .*\(expense_id\)$/.test(d))
+      && indexes15.some((d) => /^CREATE UNIQUE INDEX receipts_owner_id_path_key .*\(owner_id, path\)$/.test(d)) && indexes15.some((d) => /^CREATE UNIQUE INDEX receipts_pkey .*\(id\)$/.test(d)), JSON.stringify(indexes15))
+    const links15 = await q(`select a.attname, k.confrelid::regclass::text as points_at, k.confdeltype::text as when_removed from pg_constraint k join pg_attribute a on a.attrelid = k.conrelid and a.attnum = k.conkey[1]
+      where k.conrelid = 'public.receipts'::regclass and k.contype = 'f' order by a.attname`)
+    ok('removing a purchase or an expense blanks the receipt\'s link to it; a user with receipts cannot be removed', links15.map((r) => `${r.attname}>${r.points_at}:${r.when_removed}`).join(' ')
+      === 'expense_id>expenses:n owner_id>auth.users:r purchase_id>purchases:n', JSON.stringify(links15))
+    const columns15 = (await q(`select column_name || ' ' || data_type || ' ' || is_nullable as c from information_schema.columns where table_schema = 'public' and table_name = 'receipts' order by ordinal_position`)).map((r) => String(r.c))
+    ok('the table has exactly these columns', columns15.join(', ') === 'id uuid NO, owner_id uuid NO, purchase_id uuid YES, expense_id uuid YES, path text NO, thumb_path text NO, width integer YES, height integer YES, bytes integer NO, '
+      + 'created_at timestamp with time zone NO, updated_at timestamp with time zone NO', columns15.join(', '))
+    ok('0015 changed nothing that existed: every column, rule, function, policy, index, trigger, right and bucket is as it was (and it adds no function)', rcExistingBefore.length > 1000 && rcExistingAfter === rcExistingBefore,
+      rcExistingAfter.split('\n').filter((line) => !rcExistingBefore.split('\n').includes(line)).concat(rcExistingBefore.split('\n').filter((line) => !rcExistingAfter.split('\n').includes(line))).join(' | '))
+    ok('the migration for receipt pictures is recorded', (await q(`select count(*)::int n from public.schema_migrations where version = '0015_receipts'`))[0].n === 1)
 
     expect(failures).toEqual([])
     await db.close()
